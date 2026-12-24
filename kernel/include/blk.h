@@ -1,0 +1,31 @@
+/*
+ * the crisp kernel — block device & SCSI storage interface
+ */
+#ifndef THE_CRISP_BLK_H
+#define THE_CRISP_BLK_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+#define BLK_SECTOR_SIZE  512U
+#define BLK_MAX_DEVS     8
+
+typedef struct blk_dev {
+    char     name[12];       /* e.g. "sd0", "sd0p4", "sd1" */
+    uint8_t  scsi_id;        /* 0..6 */
+    bool     present;
+    uint32_t start_lba;      /* partition offset in 512-byte sectors */
+    uint32_t num_sectors;    /* size in 512-byte sectors */
+    char     vendor[28];     /* INQUIRY vendor/product */
+} blk_dev_t;
+
+void       scsi_init(void);
+int        blk_count(void);
+blk_dev_t *blk_get(int index);
+blk_dev_t *blk_find(const char *name);
+
+int        blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf);
+int        blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf);
+
+#endif /* THE_CRISP_BLK_H */

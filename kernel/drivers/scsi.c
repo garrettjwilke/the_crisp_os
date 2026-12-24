@@ -1,0 +1,532 @@
+/*
+ * the crisp kernel — Mac Plus / SE / Classic NCR 5380 SCSI block driver
+ *
+ * Driven directly via memory-mapped 5380 registers at 0x580000 and
+ * pseudo-DMA DACK at 0x580260 (read) / 0x580201 (write).
+ * Scans SCSI IDs 0..6 at boot, parses Apple Partition Maps to expose
+ * the crisp filesystem root partition, and provides 512-byte sector I/O.
+ */
+#include "crisp.h"
+#include "blk.h"
+#include "kstring.h"
+
+/* NCR 5380 registers */
+#define S_RD(r)   (*(volatile uint8_t *)(0x00580000UL + ((uint32_t)(r) << 4)))
+#define S_WR(r)   (*(volatile uint8_t *)(0x00580001UL + ((uint32_t)(r) << 4)))
+#define DACK_RD   (*(volatile uint8_t *)0x00580260UL)
+#define DACK_WR   (*(volatile uint8_t *)0x00580201UL)
+
+#define R_CSD 0
+#define R_ICR 1
+#define R_MR  2
+#define R_TCR 3
+#define R_CSB 4
+#define R_BSR 5
+
+#define W_ODR  0
+#define W_ICR  1
+#define W_MR   2
+#define W_TCR  3
+#define W_SER  4
+#define W_SDS  5
+#define W_SDIR 7
+
+#define ICR_DBUS 0x01
+#define ICR_SEL  0x04
+#define ICR_BSY  0x08
+#define ICR_ACK  0x10
+#define ICR_LA   0x20
+#define ICR_AIP  0x40
+#define ICR_RST  0x80
+
+#define MR_ARB   0x01
+#define MR_DMA   0x02
+
+#define TCR_IO   0x01
+#define TCR_CD   0x02
+#define TCR_MSG  0x04
+
+#define CSB_SEL   0x02
+#define CSB_PHASE 0x1C
+#define CSB_REQ   0x20
+#define CSB_BSY   0x40
+
+#define BSR_PM   0x08
+#define BSR_DRQ  0x40
+
+#define PH_DATA_OUT 0
+#define PH_DATA_IN  TCR_IO
+#define PH_COMMAND  TCR_CD
+#define PH_STATUS   (TCR_CD | TCR_IO)
+#define PH_MSG_OUT  (TCR_MSG | TCR_CD)
+#define PH_MSG_IN   (TCR_MSG | TCR_CD | TCR_IO)
+
+#define HOST_ID 7
+
+static blk_dev_t g_devs[BLK_MAX_DEVS];
+static int       g_dev_count;
+
+/* ~1 us delay loop calibrated for 7.83 MHz 68000 */
+static inline void scsi_udelay(uint32_t us)
+{
+    while (us--) {
+        __asm__ __volatile__("nop; nop; nop");
+    }
+}
+
+static int scsi_wait(int reg, uint8_t mask, uint8_t want, uint32_t iters)
+{
+    while (iters--) {
+        if ((S_RD(reg) & mask) == want)
+            return 0;
+    }
+    return -1;
+}
+
+static void scsi_release(void)
+{
+    S_WR(W_ICR) = 0;
+    S_WR(W_MR)  = 0;
+    S_WR(W_TCR) = 0;
+    S_WR(W_ODR) = 0;
+}
+
+static void scsi_reset(void)
+{
+    S_WR(W_MR)  = 0;
+    S_WR(W_ICR) = ICR_RST;
+    scsi_udelay(50);
+    S_WR(W_ICR) = 0;
+    scsi_udelay(50000);
+}
+
+static int scsi_bus_free(void)
+{
+    for (uint32_t n = 0; n < 200000; n++) {
+        if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL)))
+            return 0;
+    }
+    scsi_reset();
+    return 0;
+}
+
+static int scsi_select(uint8_t id)
+{
+    for (int tries = 0; tries < 8; tries++) {
+        scsi_bus_free();
+        uint16_t sr = irq_save();
+        if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL))) {
+            S_WR(W_ODR) = (uint8_t)(1U << HOST_ID);
+            S_WR(W_MR)  = 0;
+            S_WR(W_MR)  = MR_ARB;
+            if (scsi_wait(R_ICR, ICR_AIP, ICR_AIP, 200) == 0) {
+                scsi_udelay(4);
+                if (!(S_RD(R_ICR) & ICR_LA)) {
+                    S_WR(W_TCR) = 0;
+                    S_WR(W_ICR) = ICR_BSY | ICR_SEL;
+                    S_WR(W_ODR) = (uint8_t)((1U << HOST_ID) | (1U << id));
+                    S_WR(W_ICR) = ICR_BSY | ICR_SEL | ICR_DBUS;
+                    S_WR(W_MR)  = 0;
+                    S_WR(W_SER) = 0;
+                    S_WR(W_ICR) = ICR_SEL | ICR_DBUS;
+                    irq_restore(sr);
+
+                    if (scsi_wait(R_CSB, CSB_BSY, CSB_BSY, 15000) != 0) {
+                        scsi_release();
+                        return -1;
+                    }
+                    S_WR(W_ICR) = 0;
+                    return 0;
+                }
+            }
+            S_WR(W_MR) = 0;
+        }
+        irq_restore(sr);
+        scsi_udelay(50);
+    }
+    return -1;
+}
+
+static int scsi_byte_out(uint8_t b)
+{
+    S_WR(W_ODR) = b;
+    S_WR(W_ICR) = ICR_DBUS;
+    S_WR(W_ICR) = ICR_DBUS | ICR_ACK;
+    if (scsi_wait(R_CSB, CSB_REQ, 0, 100000) != 0)
+        return -1;
+    S_WR(W_ICR) = 0;
+    return 0;
+}
+
+static int scsi_byte_in(uint8_t *b)
+{
+    *b = S_RD(R_CSD);
+    S_WR(W_ICR) = ICR_ACK;
+    if (scsi_wait(R_CSB, CSB_REQ, 0, 100000) != 0)
+        return -1;
+    S_WR(W_ICR) = 0;
+    return 0;
+}
+
+static int scsi_req_phase(uint32_t iters)
+{
+    while (iters--) {
+        uint8_t csb = S_RD(R_CSB);
+        if (!(csb & CSB_BSY))
+            return -2; /* bus free */
+        if (csb & CSB_REQ)
+            return (int)((csb & CSB_PHASE) >> 2);
+    }
+    return -1;
+}
+
+static int pdma_wait(void)
+{
+    for (uint32_t n = 0; n < 100000; n++) {
+        if (S_RD(R_BSR) & BSR_DRQ)
+            return 0;
+        uint8_t csb = S_RD(R_CSB);
+        if (!(csb & CSB_BSY) ||
+            ((csb & CSB_REQ) && !(S_RD(R_BSR) & (BSR_PM | BSR_DRQ))))
+            return -1;
+    }
+    return -1;
+}
+
+/* Fast pseudo-DMA transfer for 512-byte sector multiples */
+static int scsi_pdma_sectors(uint8_t *p, uint32_t bytes, bool out)
+{
+    int err = 0;
+    uint16_t sr = irq_save();
+    if (out) {
+        S_WR(W_TCR) = PH_DATA_OUT;
+        S_WR(W_MR)  = MR_DMA;
+        S_WR(W_ICR) = ICR_DBUS;
+        S_WR(W_SDS) = 0;
+    } else {
+        S_WR(W_TCR) = PH_DATA_IN;
+        S_WR(W_MR)  = MR_DMA;
+        S_WR(W_SDIR) = 0;
+    }
+    irq_restore(sr);
+
+    if (out) {
+        volatile uint8_t *bsr = &S_RD(R_BSR);
+        volatile uint8_t *dack = &DACK_WR;
+        while (bytes--) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            *dack = *p++;
+        }
+        for (uint32_t k = 0; k < 5000; k++) {
+            if ((S_RD(R_BSR) & BSR_DRQ) || !(S_RD(R_CSB) & CSB_BSY) ||
+                !(S_RD(R_BSR) & BSR_PM))
+                break;
+        }
+    } else {
+        volatile uint8_t *bsr = &S_RD(R_BSR);
+        volatile uint8_t *dack = &DACK_RD;
+        while (bytes >= 512) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            uint32_t cnt = 31; /* 32 x 16 = 512 bytes unrolled */
+            __asm__ __volatile__(
+                "1:\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "move.b (%2),(%0)+\n\t"
+                "dbra %1,1b\n\t"
+                : "+a"(p), "+d"(cnt)
+                : "a"(dack)
+                : "memory", "cc");
+            bytes -= 512;
+        }
+    }
+
+stop:
+    sr = irq_save();
+    S_WR(W_MR)  = 0;
+    S_WR(W_ICR) = 0;
+    irq_restore(sr);
+    return err;
+}
+
+static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
+                    uint8_t *buf, uint32_t len, bool out, bool use_pdma)
+{
+    if (scsi_select(id) != 0)
+        return -1;
+
+    int ci = 0;
+    uint32_t n = 0;
+    int status = -1;
+    uint8_t b;
+
+    for (;;) {
+        int ph = scsi_req_phase(500000);
+        if (ph == -2)
+            break; /* bus free -> done */
+        if (ph < 0)
+            goto fail;
+
+        S_WR(W_TCR) = (uint8_t)ph;
+        int r = 0;
+        switch (ph) {
+        case PH_COMMAND:
+            r = scsi_byte_out(ci < clen ? cdb[ci++] : 0);
+            break;
+        case PH_DATA_IN:
+            if (use_pdma && !out && n == 0 && len >= 512 && (len & 511) == 0) {
+                r = scsi_pdma_sectors(buf, len, false);
+                n = len;
+            } else {
+                r = scsi_byte_in(&b);
+                if (!out && n < len)
+                    buf[n++] = b;
+            }
+            break;
+        case PH_DATA_OUT:
+            if (use_pdma && out && n == 0 && len >= 512 && (len & 511) == 0) {
+                r = scsi_pdma_sectors(buf, len, true);
+                n = len;
+            } else {
+                r = scsi_byte_out((out && n < len) ? buf[n++] : 0);
+            }
+            break;
+        case PH_STATUS:
+            r = scsi_byte_in(&b);
+            status = b;
+            break;
+        case PH_MSG_OUT:
+            r = scsi_byte_out(0x08);
+            break;
+        case PH_MSG_IN:
+            r = scsi_byte_in(&b);
+            break;
+        default:
+            r = -1;
+            break;
+        }
+        if (r != 0)
+            goto fail;
+    }
+
+    scsi_release();
+    return status;
+
+fail:
+    scsi_reset();
+    return -1;
+}
+
+static uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
+{
+    if (!dev || !dev->present || count == 0)
+        return -1;
+    if (lba + count > dev->num_sectors)
+        return -1;
+
+    uint8_t *dst = (uint8_t *)buf;
+    uint32_t abs_lba = dev->start_lba + lba;
+
+    while (count > 0) {
+        uint32_t chunk = (count > 128) ? 128 : count;
+        uint8_t cdb[10];
+        kmemset(cdb, 0, sizeof(cdb));
+        cdb[0] = 0x28; /* READ(10) */
+        cdb[2] = (uint8_t)(abs_lba >> 24);
+        cdb[3] = (uint8_t)(abs_lba >> 16);
+        cdb[4] = (uint8_t)(abs_lba >> 8);
+        cdb[5] = (uint8_t)(abs_lba);
+        cdb[7] = (uint8_t)(chunk >> 8);
+        cdb[8] = (uint8_t)(chunk);
+
+        int st = scsi_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false, true);
+        if (st != 0)
+            return -1;
+
+        abs_lba += chunk;
+        dst += chunk * 512U;
+        count -= chunk;
+    }
+    return 0;
+}
+
+int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
+{
+    if (!dev || !dev->present || count == 0)
+        return -1;
+    if (lba + count > dev->num_sectors)
+        return -1;
+
+    const uint8_t *src = (const uint8_t *)buf;
+    uint32_t abs_lba = dev->start_lba + lba;
+
+    while (count > 0) {
+        uint32_t chunk = (count > 128) ? 128 : count;
+        uint8_t cdb[10];
+        kmemset(cdb, 0, sizeof(cdb));
+        cdb[0] = 0x2A; /* WRITE(10) */
+        cdb[2] = (uint8_t)(abs_lba >> 24);
+        cdb[3] = (uint8_t)(abs_lba >> 16);
+        cdb[4] = (uint8_t)(abs_lba >> 8);
+        cdb[5] = (uint8_t)(abs_lba);
+        cdb[7] = (uint8_t)(chunk >> 8);
+        cdb[8] = (uint8_t)(chunk);
+
+        int st = scsi_cmd(dev->scsi_id, cdb, 10, (uint8_t *)src, chunk * 512U, true, true);
+        if (st != 0)
+            return -1;
+
+        abs_lba += chunk;
+        src += chunk * 512U;
+        count -= chunk;
+    }
+    return 0;
+}
+
+static void scan_apm_partitions(blk_dev_t *parent)
+{
+    static uint8_t sec[512];
+    if (blk_read(parent, 0, 1, sec) != 0)
+        return;
+    /* Check Driver Descriptor Map 'ER' */
+    if (sec[0] != 'E' || sec[1] != 'R')
+        return;
+
+    /* Read APM entry 1 to get partition count */
+    if (blk_read(parent, 1, 1, sec) != 0)
+        return;
+    if (sec[0] != 'P' || sec[1] != 'M')
+        return;
+
+    uint32_t pcount = read_be32(sec + 4);
+    if (pcount > 16)
+        pcount = 16;
+
+    for (uint32_t i = 1; i <= pcount && g_dev_count < BLK_MAX_DEVS; i++) {
+        if (blk_read(parent, i, 1, sec) != 0)
+            break;
+        if (sec[0] != 'P' || sec[1] != 'M')
+            break;
+
+        const char *ptype = (const char *)(sec + 48);
+        if (kstrncmp(ptype, "Crisp_Root", 10) == 0 ||
+            kstrncmp(ptype, "Apple_UNIX_SVR2", 15) == 0) {
+            uint32_t pstart = read_be32(sec + 8);
+            uint32_t psize  = read_be32(sec + 12);
+            blk_dev_t *part = &g_devs[g_dev_count++];
+            kmemset(part, 0, sizeof(*part));
+            kstrcpy(part->name, "root");
+            part->scsi_id = parent->scsi_id;
+            part->present = true;
+            part->start_lba = pstart;
+            part->num_sectors = psize;
+            kstrcpy(part->vendor, "the crisp root");
+            kprintf("scsi:   found root partition on %s @ LBA %u (%u KB)\n",
+                    parent->name, pstart, psize >> 1);
+        }
+    }
+}
+
+void scsi_init(void)
+{
+    static uint8_t inq[36];
+    static uint8_t cap[8];
+    g_dev_count = 0;
+
+    scsi_release();
+
+    for (uint8_t id = 0; id < 7 && g_dev_count < BLK_MAX_DEVS; id++) {
+        uint8_t cdb_inq[6] = { 0x12, 0, 0, 0, 36, 0 }; /* INQUIRY */
+        kmemset(inq, 0, sizeof(inq));
+        int st = scsi_cmd(id, cdb_inq, 6, inq, sizeof(inq), false, false);
+        if (st != 0)
+            continue;
+
+        /* Only register direct-access block devices (type 0) */
+        if ((inq[0] & 0x1F) != 0)
+            continue;
+
+        uint8_t cdb_cap[10];
+        kmemset(cdb_cap, 0, sizeof(cdb_cap));
+        cdb_cap[0] = 0x25; /* READ CAPACITY(10) */
+        kmemset(cap, 0, sizeof(cap));
+        uint32_t sectors = 0;
+        if (scsi_cmd(id, cdb_cap, 10, cap, 8, false, false) == 0) {
+            sectors = read_be32(cap) + 1U;
+        }
+
+        blk_dev_t *d = &g_devs[g_dev_count++];
+        kmemset(d, 0, sizeof(*d));
+        d->name[0] = 's';
+        d->name[1] = 'd';
+        d->name[2] = (char)('0' + id);
+        d->name[3] = '\0';
+        d->scsi_id = id;
+        d->present = true;
+        d->start_lba = 0;
+        d->num_sectors = sectors;
+
+        /* Copy trimmed vendor + product string */
+        int j = 0;
+        for (int i = 8; i < 32 && j < 26; i++) {
+            char c = (char)inq[i];
+            if (c >= 0x20 && c <= 0x7E)
+                d->vendor[j++] = c;
+        }
+        while (j > 0 && d->vendor[j - 1] == ' ')
+            j--;
+        d->vendor[j] = '\0';
+
+        kprintf("scsi:   /dev/%s (ID %u): %s (%u KB)\n",
+                d->name, id, d->vendor[0] ? d->vendor : "SCSI Disk",
+                sectors >> 1);
+
+        scan_apm_partitions(d);
+    }
+}
+
+int blk_count(void)
+{
+    return g_dev_count;
+}
+
+blk_dev_t *blk_get(int index)
+{
+    if (index < 0 || index >= g_dev_count)
+        return NULL;
+    return &g_devs[index];
+}
+
+blk_dev_t *blk_find(const char *name)
+{
+    if (!name)
+        return NULL;
+    if (kstrncmp(name, "/dev/", 5) == 0)
+        name += 5;
+    for (int i = 0; i < g_dev_count; i++) {
+        if (kstrcmp(g_devs[i].name, name) == 0)
+            return &g_devs[i];
+    }
+    return NULL;
+}

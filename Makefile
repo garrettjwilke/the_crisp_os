@@ -34,11 +34,17 @@ KERNEL_ASM_SRCS := \
 KERNEL_C_SRCS := \
 	kernel/main.c \
 	kernel/kprintf.c \
-	kernel/shell_early.c \
+	kernel/shell.c \
+	kernel/lib/kstring.c \
 	kernel/drivers/fb_console.c \
 	kernel/drivers/via.c \
 	kernel/drivers/scc.c \
-	kernel/drivers/kbd.c
+	kernel/drivers/kbd.c \
+	kernel/drivers/scsi.c \
+	kernel/fs/vfs.c \
+	kernel/fs/devfs.c \
+	kernel/fs/crispfs.c \
+	kernel/fs/fat.c
 
 KERNEL_OBJS := \
 	$(patsubst %.S,$(BUILD)/%.o,$(KERNEL_ASM_SRCS)) \
@@ -94,12 +100,18 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 
 # ---- Disk images ----
 
-$(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) boot/mkimage.py
+ROOTFS_IMG := $(BUILD)/rootfs.crispfs
+
+$(ROOTFS_IMG): tools/mkcrispfs.py | $(BUILD)
+	python3 tools/mkcrispfs.py --out $(ROOTFS_IMG) --blocks 8192
+
+$(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(ROOTFS_IMG) boot/mkimage.py
 	python3 boot/mkimage.py \
 		--boot $(BOOT_BIN) \
 		--scsidrvr $(SCSIDRVR_BIN) \
 		--stage2 $(STAGE2_BIN) \
 		--kernel $(KERNEL_BIN) \
+		--rootfs $(ROOTFS_IMG) \
 		--dsk $(DISK_DSK) \
 		--hda $(DISK_HDA)
 

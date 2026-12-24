@@ -208,24 +208,35 @@ def apm_entry(count, start, size, name, kind, status, boot=b''):
     return e.ljust(512, b'\0')
 
 
-def build_hda(vol, drv_bin):
+def build_hda(vol, drv_bin, rootfs=None):
     code = bytearray(drv_bin)
     assert len(vol) % 512 == 0 and len(code) <= DRV_BLOCKS * 512
     vol_blocks = len(vol) // 512
+    root_blocks = (len(rootfs) // 512) if rootfs else 0
+    if rootfs:
+        assert len(rootfs) % 512 == 0
+
     idx = code.index(b'CRSPDRV0') + 8
     code[idx:idx + 8] = struct.pack('>II', HFS_START, vol_blocks)
     code = bytes(code).ljust((len(code) + 511) & ~511, b'\0')
-    total = HFS_START + vol_blocks
+
+    root_start = HFS_START + vol_blocks
+    total = root_start + root_blocks
+    pcount = 4 if rootfs else 3
 
     ddm = struct.pack('>2sHIHHIH', b'ER', 512, total, 1, 1, 0, 1)
     ddm += struct.pack('>IHH', DRV_START, len(code) // 512, 1)
     disk = bytearray(ddm.ljust(512, b'\0'))
-    disk += apm_entry(3, 1, MAP_BLOCKS, 'Apple', 'Apple_partition_map', 0x37)
-    disk += apm_entry(3, DRV_START, DRV_BLOCKS, 'Macintosh', 'Apple_Driver', 0x7F, code)
-    disk += apm_entry(3, HFS_START, vol_blocks, 'the crisp', 'Apple_HFS', 0x37)
+    disk += apm_entry(pcount, 1, MAP_BLOCKS, 'Apple', 'Apple_partition_map', 0x37)
+    disk += apm_entry(pcount, DRV_START, DRV_BLOCKS, 'Macintosh', 'Apple_Driver', 0x7F, code)
+    disk += apm_entry(pcount, HFS_START, vol_blocks, 'the crisp boot', 'Apple_HFS', 0x37)
+    if rootfs:
+        disk += apm_entry(pcount, root_start, root_blocks, 'the crisp root', 'Crisp_Root', 0x37)
     disk = disk.ljust(DRV_START * 512, b'\0')
     disk += code.ljust(DRV_BLOCKS * 512, b'\0')
     disk += vol
+    if rootfs:
+        disk += rootfs
     return bytes(disk)
 
 
@@ -235,6 +246,7 @@ def main():
     ap.add_argument('--scsidrvr', required=True)
     ap.add_argument('--stage2', required=True)
     ap.add_argument('--kernel', required=True)
+    ap.add_argument('--rootfs', default=None, help='Optional crispfs root partition image')
     ap.add_argument('--dsk', required=True)
     ap.add_argument('--hda', required=True)
     a = ap.parse_args()
@@ -243,16 +255,17 @@ def main():
     drv_bin = open(a.scsidrvr, 'rb').read()
     stage2 = open(a.stage2, 'rb').read()
     kernel = open(a.kernel, 'rb').read()
+    rootfs = open(a.rootfs, 'rb').read() if a.rootfs else None
 
     dsk, k_aligned = build_hfs_dsk(boot_code, stage2, kernel)
     open(a.dsk, 'wb').write(dsk)
 
-    hda = build_hda(dsk, drv_bin)
+    hda = build_hda(dsk, drv_bin, rootfs=rootfs)
     open(a.hda, 'wb').write(hda)
 
     print(f'the crisp image builder: kernel {len(kernel)} bytes ({k_aligned} aligned)')
     print(f'  wrote {a.dsk} ({len(dsk)} bytes, 800K bootable HFS floppy)')
-    print(f'  wrote {a.hda} ({len(hda)} bytes, bootable SCSI hard disk)')
+    print(f'  wrote {a.hda} ({len(hda)} bytes, bootable SCSI hard disk with crispfs root)')
 
 
 if __name__ == '__main__':

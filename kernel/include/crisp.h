@@ -147,7 +147,7 @@ void kbd_poll_tick(void);
 int  kbd_getc_nonblock(void);
 char kbd_getc(void);
 
-/* Early interactive console shell (kernel/shell_early.c) */
-void shell_early_run(const boot_info_t *bi, const fb_info_t *fb);
+/* Interactive Unix shell (kernel/shell.c) */
+void shell_run(const boot_info_t *bi, const fb_info_t *fb);
 
 #endif /* THE_CRISP_H */
