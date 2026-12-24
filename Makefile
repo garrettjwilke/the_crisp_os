@@ -18,21 +18,37 @@ LD      := $(CROSS)ld
 OBJCOPY := $(CROSS)objcopy
 OBJDUMP := $(CROSS)objdump
 SIZE    := $(CROSS)size
+STRIP   := $(CROSS)strip
 
 CPU     ?= 68000
+DEBUG   ?= 0
 BUILD   := build
-OBJROOT := $(BUILD)/obj_$(CPU)
 
-ifeq ($(CPU),68020)
-  HDA_NAME := HD00_the_crisp_os_020.hda
-  DSK_NAME := the_crisp_os_020.dsk
+# Release objects stay in build/obj_*; debug objects live in build/debug/
+# so `make debug` never rewrites HD00_the_crisp_os.hda.
+ifeq ($(DEBUG),1)
+  VARIANT_DIR := $(BUILD)/debug
+  OPT_FLAGS   := -Og -g -DCRISP_DEBUG=1
+  FRAME_FLAGS := -fno-omit-frame-pointer
+  HDA_NAME    := HD00_the_crisp_os_DEBUG.hda
+  DSK_NAME    := the_crisp_os_DEBUG.dsk
 else
-  HDA_NAME := HD00_the_crisp_os.hda
-  DSK_NAME := the_crisp_os.dsk
+  VARIANT_DIR := $(BUILD)
+  OPT_FLAGS   := -O2 -DNDEBUG
+  FRAME_FLAGS := -fomit-frame-pointer
+  ifeq ($(CPU),68020)
+    HDA_NAME := HD00_the_crisp_os_020.hda
+    DSK_NAME := the_crisp_os_020.dsk
+  else
+    HDA_NAME := HD00_the_crisp_os.hda
+    DSK_NAME := the_crisp_os.dsk
+  endif
 endif
 
-CFLAGS  := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
-           -fno-store-merging -fomit-frame-pointer --param=min-pagesize=0 \
+OBJROOT := $(VARIANT_DIR)/obj_$(CPU)
+
+CFLAGS  := -m$(CPU) $(OPT_FLAGS) -ffreestanding -fno-builtin -fno-stack-protector \
+           -fno-store-merging $(FRAME_FLAGS) --param=min-pagesize=0 \
            -Wall -Wextra -Werror -Isrc/kernel/include \
            -Isrc/kernel/net -Isrc/kernel/net/lwip/include
 ASFLAGS := -m$(CPU) -Isrc/boot -Isrc/kernel/include
@@ -46,6 +62,7 @@ KERNEL_BIN   := $(OBJROOT)/the_crisp.bin
 DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
+ROOTFS_IMG   := $(VARIANT_DIR)/rootfs.crispfs
 
 KERNEL_ASM_SRCS := \
 	src/kernel/arch/m68k/crt0.S \
@@ -61,10 +78,17 @@ KERNEL_C_SRCS := \
 	src/kernel/proc/proc.c \
 	src/kernel/proc/env.c \
 	src/kernel/proc/syscall.c \
+	src/kernel/api/dispatch.c \
+	src/kernel/api/rom.c \
+	src/kernel/api/gfx.c \
+	src/kernel/api/ui.c \
+	src/kernel/api/ipc.c \
 	src/kernel/drivers/fb_console.c \
 	src/kernel/drivers/via.c \
 	src/kernel/drivers/scc.c \
 	src/kernel/drivers/kbd.c \
+	src/kernel/drivers/mouse.c \
+	src/kernel/drivers/cursor.c \
 	src/kernel/drivers/scsi.c \
 	src/kernel/drivers/daynaport.c \
 	src/kernel/drivers/radius.c \
@@ -112,27 +136,36 @@ LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
 # Auto-discover every app folder in src/apps/<name>/ containing main.c
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
+GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
 APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(APP_NAMES))
 HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md)
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all build-arch clean distclean check-toolchain size disasm
+.PHONY: all release debug build-arch clean distclean check-toolchain size disasm
 
-# Default 'make' builds a single unified HD00_the_crisp_os.hda containing both
-# 68000 and 68020/Radius kernels + apps (auto-selected by stage 2 at boot!).
-all: check-toolchain
-	@$(MAKE) CPU=68000 build-arch
-	@$(MAKE) CPU=68020 build-arch
-	@$(MAKE) $(DISK_DSK) $(DISK_HDA) $(HOME_HDA) size
+# Default 'make' / 'make release' builds the stripped, optimized
+# HD00_the_crisp_os.hda with both 68000 and 68020/Radius kernels + apps.
+all: release
+
+release: check-toolchain
+	@$(MAKE) DEBUG=0 CPU=68000 build-arch
+	@$(MAKE) DEBUG=0 CPU=68020 build-arch
+	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda $(HOME_HDA) size
+
+# Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch HD00.
+debug: check-toolchain
+	@$(MAKE) DEBUG=1 CPU=68000 build-arch
+	@$(MAKE) DEBUG=1 CPU=68020 build-arch
+	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) size
 
 build-arch: $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(APP_TARGETS)
 
 check-toolchain:
 	@./scripts/setup-toolchain.sh --check "$(TOOLCHAIN)"
 
-$(BUILD) $(OBJROOT):
+$(sort $(BUILD) $(VARIANT_DIR) $(OBJROOT)):
 	@mkdir -p $@
 
 # ---- Bootloader (src/boot/, always 68000-safe for ROM handoff) ----
@@ -172,14 +205,17 @@ $(OBJROOT)/%.o: %.c | $(OBJROOT)
 $(KERNEL_ELF): $(KERNEL_OBJS) src/kernel/kernel.ld
 	$(LD) --no-warn-rwx-segments -T src/kernel/kernel.ld -Map=$(OBJROOT)/the_crisp.map \
 		$(KERNEL_OBJS) $(LIBGCC) -o $@
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $@
+endif
 
 $(KERNEL_BIN): $(KERNEL_ELF)
 	$(OBJCOPY) -O binary $< $@
 
 # ---- the crisp shared API & POSIX library (src/api/) ----
 
-APP_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
-              -fno-store-merging -fomit-frame-pointer -ffunction-sections -fdata-sections \
+APP_CFLAGS := -m$(CPU) $(OPT_FLAGS) -ffreestanding -fno-builtin -fno-stack-protector \
+              -fno-store-merging $(FRAME_FLAGS) -ffunction-sections -fdata-sections \
               -Wall -Wextra -Werror \
               -Isrc/api/include -Isrc/api -Isrc/kernel/include
 
@@ -207,7 +243,11 @@ $(OBJROOT)/src/api/tui.o: src/api/tui.c src/api/include/crisp_tui.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
+$(OBJROOT)/src/api/gui_libc.o: src/api/gui_libc.c src/api/include/crisp_gui.h src/kernel/include/crisp_api.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
@@ -218,32 +258,41 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/ap
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
 		$(OBJROOT)/src/api/crt0.o $(OBJROOT)/src/apps/$*/main.o $(LIBCRISP) $(LIBGCC) \
 		-o $(OBJROOT)/src/apps/$*/$*.elf
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0)
 
-# ---- Unified Disk Images (68000 + 68020/Radius in one HD00_the_crisp_os.hda) ----
-
-ROOTFS_IMG := $(BUILD)/rootfs.crispfs
+# ---- Unified Disk Images (68000 + 68020/Radius in one HDA) ----
 
 $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
-               $(patsubst %,$(BUILD)/obj_68000/bin/%,$(APP_NAMES)) \
-               $(patsubst %,$(BUILD)/obj_68020/bin/%,$(APP_NAMES)) \
-               $(BUILD)/obj_68000/the_crisp.bin $(BUILD)/obj_68020/the_crisp.bin | $(BUILD)
+               $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(APP_NAMES)) \
+               $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(APP_NAMES)) \
+               $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
+	@for d in $(VARIANT_DIR)/obj_68000/bin $(VARIANT_DIR)/obj_68020/bin; do \
+		for f in $$d/*; do \
+			[ -e "$$f" ] || continue; \
+			keep=0; \
+			for n in $(APP_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
+			[ $$keep -eq 1 ] || rm -f "$$f"; \
+		done; \
+	done
 	python3 scripts/mkcrispfs.py \
 		--out $(ROOTFS_IMG) \
 		--blocks 8192 \
-		--bin-dir $(BUILD)/obj_68000/bin \
-		--bin020-dir $(BUILD)/obj_68020/bin \
+		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
+		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
 		--help-dir docs/help \
 		--apps-dir src/apps
 
-$(DISK_DSK) $(DISK_HDA): $(BUILD)/obj_68000/boot.bin $(BUILD)/obj_68000/scsidrvr.bin $(BUILD)/obj_68000/stage2.bin \
-                         $(BUILD)/obj_68000/the_crisp.bin $(BUILD)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
+$(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
+                         $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
 	python3 scripts/mkimage.py \
-		--boot $(BUILD)/obj_68000/boot.bin \
-		--scsidrvr $(BUILD)/obj_68000/scsidrvr.bin \
-		--stage2 $(BUILD)/obj_68000/stage2.bin \
-		--kernel $(BUILD)/obj_68000/the_crisp.bin \
-		--kernel020 $(BUILD)/obj_68020/the_crisp.bin \
+		--boot $(VARIANT_DIR)/obj_68000/boot.bin \
+		--scsidrvr $(VARIANT_DIR)/obj_68000/scsidrvr.bin \
+		--stage2 $(VARIANT_DIR)/obj_68000/stage2.bin \
+		--kernel $(VARIANT_DIR)/obj_68000/the_crisp.bin \
+		--kernel020 $(VARIANT_DIR)/obj_68020/the_crisp.bin \
 		--rootfs $(ROOTFS_IMG) \
 		--dsk $(DISK_DSK) \
 		--hda $(DISK_HDA)
@@ -254,9 +303,9 @@ $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
 	fi
 
-size: $(BUILD)/obj_68000/the_crisp.elf $(BUILD)/obj_68020/the_crisp.elf
-	@echo "--- [the crisp unified image] ---"
-	@$(SIZE) $(BUILD)/obj_68000/the_crisp.elf $(BUILD)/obj_68020/the_crisp.elf
+size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
+	@echo "--- [the crisp $(if $(filter 1,$(DEBUG)),debug,release) image] ---"
+	@$(SIZE) $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
 	@ls -lh $(DISK_DSK) $(DISK_HDA) $(HOME_HDA)
 
 disasm: $(KERNEL_ELF)
@@ -264,7 +313,7 @@ disasm: $(KERNEL_ELF)
 
 # clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
 clean:
-	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/src $(BUILD)/bin \
+	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/src $(BUILD)/bin \
 		$(BUILD)/*.o $(BUILD)/*.bin $(BUILD)/*.elf $(BUILD)/*.map \
 		$(BUILD)/rootfs.crispfs $(BUILD)/the_crisp_os*.dsk $(BUILD)/HD00_the_crisp_os*.hda
 

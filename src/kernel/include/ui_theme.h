@@ -1,0 +1,26 @@
+/*
+ * the crisp OS — provisional window chrome metrics
+ *
+ * First-pass sketch only. Change these values to restyle every GUI app.
+ * Mac 1-bit: 0 = white, 1 = black.
+ */
+#ifndef THE_CRISP_UI_THEME_H
+#define THE_CRISP_UI_THEME_H
+
+#define UI_DESK_PATTERN     0x00000000UL  /* white desktop */
+#define UI_WIN_FILL         0x00U         /* white content */
+#define UI_FRAME_BLACK      1
+#define UI_BORDER           1
+#define UI_TITLE_H          19
+#define UI_TITLE_PAD_X      6
+#define UI_CLOSE_SIZE       11
+#define UI_CLOSE_INSET      5
+#define UI_TITLE_INVERT     0             /* plain white title bar */
+#define UI_WIN_DEFAULT_X    48
+#define UI_WIN_DEFAULT_Y    40
+#define UI_WIN_DEFAULT_W    280
+#define UI_WIN_DEFAULT_H    180
+#define UI_FONT_W           8
+#define UI_FONT_H           15
+
+#endif /* THE_CRISP_UI_THEME_H */

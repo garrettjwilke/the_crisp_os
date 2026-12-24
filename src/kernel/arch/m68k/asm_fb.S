@@ -86,6 +86,70 @@ scr_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a4
 	rts
 
+| void fb_fill_bytes_asm(void *dst, uint32_t nbytes, uint32_t pattern)
+| pattern is a byte value in the low 8 bits; fills nbytes with that byte.
+| d2 is callee-saved in the m68k ABI; -O2 callers keep loop state there.
+	.globl	fb_fill_bytes_asm
+fb_fill_bytes_asm:
+	move.l	%d2,-(%sp)		| save callee-saved d2
+	movea.l	8(%sp),%a0		| dst
+	move.l	12(%sp),%d0		| nbytes
+	move.l	16(%sp),%d1		| pattern byte
+	tst.l	%d0
+	beq.s	fillb_done
+	andi.l	#0xFF,%d1
+	move.l	%d1,%d2
+	lsl.l	#8,%d2
+	or.l	%d2,%d1
+	move.l	%d1,%d2
+	swap	%d2
+	or.l	%d2,%d1			| d1 = pattern repeated 4 times
+
+	| Align to even address
+	move.l	%a0,%d2
+	btst	#0,%d2
+	beq.s	fillb_aligned
+	move.b	%d1,(%a0)+
+	subq.l	#1,%d0
+	beq.s	fillb_done
+
+fillb_aligned:
+	move.l	%d0,%d2
+	lsr.l	#2,%d2			| longs
+	beq.s	fillb_tail
+	subq.l	#1,%d2
+fillb_long:
+	move.l	%d1,(%a0)+
+	dbra	%d2,fillb_long
+
+fillb_tail:
+	andi.l	#3,%d0
+	beq.s	fillb_done
+	subq.l	#1,%d0
+fillb_byte:
+	move.b	%d1,(%a0)+
+	dbra	%d0,fillb_byte
+
+fillb_done:
+	move.l	(%sp)+,%d2		| restore d2
+	rts
+
+| void fb_xor_bytes_asm(void *dst, const void *src, uint32_t nbytes)
+	.globl	fb_xor_bytes_asm
+fb_xor_bytes_asm:
+	movea.l	4(%sp),%a0		| dst
+	movea.l	8(%sp),%a1		| src
+	move.l	12(%sp),%d0		| nbytes
+	tst.l	%d0
+	beq.s	xorb_done
+	subq.l	#1,%d0
+xorb_loop:
+	move.b	(%a1)+,%d1
+	eor.b	%d1,(%a0)+
+	dbra	%d0,xorb_loop
+xorb_done:
+	rts
+
 | void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert)
 	.globl	fb_blit_glyph14_asm
 fb_blit_glyph14_asm:

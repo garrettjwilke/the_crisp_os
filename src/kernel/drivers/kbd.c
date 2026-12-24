@@ -7,6 +7,7 @@
 #include "crisp.h"
 #include "proc.h"
 #include "netif.h"
+#include "gui.h"
 
 #define KBD_RING_SIZE 64
 
@@ -184,14 +185,19 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
 #define ACR_SR_OUT_EXT  0x1C
 #define ACR_SR_OUT      0x10
 #define ADB_TALK0(a)    (((a) << 4) | 0x0C)
+#define ADB_DEVS        ((1U << 2) | (1U << 3)) /* keyboard (2), mouse (3) */
 
 static enum { ADB_IDLE, ADB_SENDING, ADB_READING } adb_state;
 static uint8_t  adb_reply[8];
 static int      adb_len;
 static bool     adb_timeout;
+static bool     adb_srq;
 static uint8_t  adb_sent;
+static uint8_t  adb_last_cmd;
 static uint8_t  adb_last_talk = ADB_TALK0(2);
+static uint8_t  adb_poll_cmd  = ADB_TALK0(2);
 static uint32_t adb_last_tick;
+static uint8_t  adb_poll_turn;
 
 static void adb_start(uint8_t cmd)
 {
@@ -201,6 +207,17 @@ static void adb_start(uint8_t cmd)
     adb_sent = cmd;
     adb_state = ADB_SENDING;
     adb_timeout = false;
+    adb_srq = false;
+}
+
+/* Next device to poll: keep current unless SRQ asks for the other device */
+static uint8_t adb_next_poll(void)
+{
+    unsigned int a = adb_poll_cmd >> 4;
+    if ((adb_srq && adb_last_cmd == adb_poll_cmd) || !(ADB_DEVS & (1U << a))) {
+        a = (a == 2) ? 3 : 2;
+    }
+    return ADB_TALK0(a);
 }
 
 static void adb_deliver(void)
@@ -213,6 +230,11 @@ static void adb_deliver(void)
                 continue;
             handle_mac_key(b & 0x7F, (b & 0x80) != 0);
         }
+    } else if (addr == 3 && adb_len >= 3) {
+        uint8_t pkt[2];
+        pkt[0] = adb_reply[1];
+        pkt[1] = adb_reply[2];
+        mouse_adb_report(pkt, 2);
     }
 }
 
@@ -227,10 +249,12 @@ static void adb_sr_irq(void)
     case ADB_IDLE:
         x = VIA_SR;
         adb_timeout = false;
+        adb_srq = false;
         if (status & ADB_CTLR_IRQ) {
             adb_len = 0;
             break;
         }
+        /* Autopoll report: command byte is already in SR. */
         adb_state = ADB_READING;
         adb_reply[0] = x;
         adb_len = 1;
@@ -239,9 +263,12 @@ static void adb_sr_irq(void)
 
     case ADB_SENDING:
         if (status == (ADB_ST_CMD | ADB_CTLR_IRQ)) {
+            adb_last_cmd  = adb_sent;
             adb_last_talk = adb_sent;
-            adb_reply[0] = adb_sent;
+            adb_poll_cmd  = adb_sent;
+            adb_reply[0]  = adb_sent;
         } else {
+            /* Autopoll collision: discard mouse only; never drop keyboard keys */
             adb_reply[0] = adb_last_talk;
             if ((adb_last_talk >> 4) != 2)
                 adb_timeout = true;
@@ -262,7 +289,7 @@ static void adb_sr_irq(void)
             if (status == ADB_ST_EVEN && adb_len == 1) {
                 adb_timeout = true;
             } else if (status == ADB_ST_ODD && adb_len == 2) {
-                /* SRQ from another device; ignore for Phase 0 */
+                adb_srq = true;
             } else {
                 adb_state = ADB_IDLE;
                 if (adb_timeout)
@@ -279,34 +306,42 @@ static void adb_sr_irq(void)
     }
 
     if (adb_state == ADB_IDLE) {
-        VIA_ACR &= ~ACR_SR_OUT;
-        (void)VIA_SR;
-        VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+        uint8_t cmd = adb_next_poll();
+        if (cmd != adb_last_cmd) {
+            adb_start(cmd);
+        } else {
+            VIA_ACR &= ~ACR_SR_OUT;
+            (void)VIA_SR;
+            VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+        }
     }
 }
 
 static void adb_poll_tick(void)
 {
-    uint32_t idle = via_get_ticks() - adb_last_tick;
+    uint32_t now = via_get_ticks();
+    uint32_t idle_ticks = now - adb_last_tick;
 
     if (adb_state != ADB_IDLE) {
-        if (idle >= 30) { /* 500 ms watchdog recovery */
+        if (idle_ticks >= 30) { /* 500 ms watchdog recovery */
             adb_state = ADB_IDLE;
             VIA_ACR &= ~ACR_SR_OUT;
             (void)VIA_SR;
             VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
-            adb_last_tick = via_get_ticks();
+            adb_last_tick = now;
         }
         return;
     }
 
-    if (idle < 2)
+    /* Do not interrupt active hardware autopoll; only kick if bus is quiet (~50 ms) */
+    if (idle_ticks < 3)
         return;
     if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
         return;
 
-    adb_last_tick = via_get_ticks();
-    adb_start(ADB_TALK0(2));
+    adb_last_tick = now;
+    adb_poll_turn ^= 1U;
+    adb_start(ADB_TALK0(adb_poll_turn ? 3 : 2));
 }
 
 /* =========================================================================
@@ -399,6 +434,9 @@ void kbd_init(bool use_adb)
         VIA_IFR = VIA_INT_SR;
         VIA_IER = VIA_IER_SET | VIA_INT_SR;
         adb_state = ADB_IDLE;
+        adb_last_cmd = 0;
+        adb_last_talk = ADB_TALK0(2);
+        adb_poll_cmd = ADB_TALK0(2);
         adb_last_tick = via_get_ticks();
         adb_start(ADB_TALK0(2));
     } else {

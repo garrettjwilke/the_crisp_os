@@ -13,6 +13,7 @@
 #include "kstring.h"
 #include "net.h"
 #include "netif.h"
+#include "gui.h"
 
 static proc_t           g_procs[PROC_MAX];
 static proc_t          *g_current;
@@ -165,6 +166,8 @@ static void proc_reap(proc_t *p)
     }
 
     sock_close_pid(p->pid);
+    ui_proc_exit(p->pid);
+    ipc_proc_exit(p->pid);
 
     /* Reclaim ALL allocations owned by this PID (image, stack, leaked mallocs!) */
     kalloc_free_pid(p->pid);
@@ -366,6 +369,7 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     slot->entry_addr = (uint32_t)(uintptr_t)(base + hdr.entry_off);
     slot->argc       = argc;
     slot->argv       = argv_copy ? argv_copy : argv;
+    slot->flags      = hdr.flags; /* 1 = GUI app; ui_init() takes the screen */
 
     const char *bn = kstrrchr(path, '/');
     bn = bn ? (bn + 1) : path;

@@ -34,7 +34,7 @@
   "init_args": {
     "audio_disabled": false,
     "monitor": null,
-    "mouse_mode": "Absolute",
+    "mouse_mode": "RelativeHw",
     "start_fastforward": false,
     "ram_size": null,
     "override_fdd_type": null,

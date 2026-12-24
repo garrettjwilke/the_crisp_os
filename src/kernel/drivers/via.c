@@ -6,6 +6,7 @@
  */
 #include "crisp.h"
 #include "proc.h"
+#include "gui.h"
 
 static volatile uint32_t g_vbl_ticks;
 static volatile uint32_t g_seconds;
@@ -39,18 +40,21 @@ void via_irq_handler(void)
     if (!ifr)
         return;
 
+    /* Service VIA Shift Register (ADB/kbd) BEFORE VBL polling, matching real Mac SE hardware */
+    if (ifr & VIA_INT_SR) {
+        kbd_via_sr_irq();
+    }
     if (ifr & VIA_INT_CA1) {
         VIA_IFR = VIA_INT_CA1;
         g_vbl_ticks++;
         g_vbl_fired = true;
+        mouse_poll_tick();
+        cursor_vbl();
         kbd_poll_tick();
     }
     if (ifr & VIA_INT_CA2) {
         VIA_IFR = VIA_INT_CA2;
         g_seconds++;
-    }
-    if (ifr & VIA_INT_SR) {
-        kbd_via_sr_irq();
     }
     if (ifr & VIA_INT_T2) {
         (void)VIA_T2CL; /* clears T2 flag */

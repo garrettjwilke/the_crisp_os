@@ -1,0 +1,70 @@
+/*
+ * the crisp kernel — resident graphics, window, mouse, and IPC internals
+ */
+#ifndef THE_CRISP_GUI_H
+#define THE_CRISP_GUI_H
+
+#include "crisp.h"
+#include "crisp_api.h"
+
+void     gfx_init(const fb_info_t *fb);
+void     gfx_get_info(gfx_info_t *out);
+void     gfx_clear(uint32_t pattern);
+void     gfx_set_clip(const gfx_rect_t *r);
+void     gfx_reset_clip(void);
+void     gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern);
+void     gfx_frame_rect(int x, int y, int w, int h);
+void     gfx_xor_dither_frame(int x, int y, int w, int h);
+void     gfx_hline(int x, int y, int w);
+void     gfx_vline(int x, int y, int h);
+void     gfx_invert_rect(int x, int y, int w, int h);
+void     gfx_draw_text(int x, int y, const char *s, int invert);
+int      gfx_measure_text(const char *s);
+int      gfx_font_height(void);
+fb_info_t *gfx_fb(void);
+
+void     ui_kernel_init(void);
+int      ui_init(void);
+int      ui_shutdown(void);
+int      ui_win_create(const ui_win_desc_t *desc);
+int      ui_win_destroy(int win);
+int      ui_win_move(int win, int x, int y);
+int      ui_poll_event(ui_event_t *out);
+int      ui_wait_event(ui_event_t *out);
+void     ui_post_key(uint16_t key);
+void     ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed);
+void     ui_proc_exit(uint16_t pid);
+bool     ui_gui_active(void);
+
+void     ipc_init(void);
+int      ipc_send(uint16_t dest_pid, const ipc_msg_t *msg);
+int      ipc_recv(ipc_msg_t *out, int wait);
+void     ipc_proc_exit(uint16_t pid);
+void     crisp_lock_acquire(volatile uint8_t *lock);
+void     crisp_lock_release(volatile uint8_t *lock);
+
+void     mouse_init(bool use_adb);
+void     mouse_poll_tick(void);
+void     mouse_adb_report(const uint8_t *data, int len);
+void     mouse_get(mouse_state_t *out);
+int16_t  mouse_x(void);
+int16_t  mouse_y(void);
+uint16_t mouse_buttons(void);
+
+void     cursor_init(void);
+void     cursor_show(void);
+void     cursor_hide(void);
+void     cursor_lock(void);
+void     cursor_unlock(void);
+void     cursor_vbl(void);
+bool     cursor_visible(void);
+void     cursor_enable(bool on);
+
+void     fb_console_suspend(void);
+void     fb_console_resume(void);
+void     fb_console_get_fb(fb_info_t *out);
+bool     fb_console_is_suspended(void);
+
+int32_t  api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+
+#endif /* THE_CRISP_GUI_H */

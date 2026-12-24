@@ -1036,9 +1036,7 @@ static int run_single(const char *stage, cmd_io_t *io)
         }
     } else if (kstrcmp(c, "reboot") == 0) {
         kputs("rebooting...\n");
-        irq_disable();
-        radius_prepare_reset();
-        __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
+        mach_reboot();
     } else {
         /* Support trailing '&' to spawn in background */
         bool wait_child = true;

@@ -12,17 +12,17 @@ Before running a multi-window desktop and multiple concurrent apps on a 4 MB no-
 - [x] **Per-process memory ownership & auto-reclaim**: every `kmalloc_pid` / slab allocation is tagged with its owning PID; `kalloc_free_pid(pid)` automatically frees 100% of a process's RAM on exit or `kill`.
 - [x] **Fragmentation resistance (slab pools)**: 64-byte and 128-byte fixed slab pools serve small allocations without fragmenting the main coalescing heap (movable handles still optional for future large bitmaps).
 - [x] **Per-app safety guards**: trailing `0xCAFEBABE` heap guard cookies + `0xDEADBEEF` stack overflow canaries checked on free/reap.
-- [ ] **Shared resident code in RAM**: keep common GUI/widget/font API routines resident once in RAM via `TRAP #1`.
+- [x] **Shared resident code in RAM**: keep common GUI/widget/font API routines resident once in RAM via `TRAP #1`.
 
 ### Fair CPU Scheduling & Multi-App Coordination
 - [x] **Preemptive 68k ASM timeslicing**: unified 60 Hz VIA VBL IRQ & `TRAP #2` exception-frame context switch (`d0-d7/a0-a6`) safe on both MC68000 (6-byte frame) and MC68020 (8-byte Format 0 frame), with `preempt_disable()`/`preempt_enable()` around SCSI I/O.
 - [x] **Zero-CPU idle sleeping & background jobs (`&`) + `kill`**: sleeping processes wait at 0% CPU via `stop #0x2000`; shell supports `cmd &`, `ps` (live ticks & per-PID RAM), and `kill <pid>`.
 - [x] **Priority tiers**: `PRIO_HIGH` (shell/desktop), `PRIO_NORMAL` (foreground apps), `PRIO_LOW` (background jobs).
-- [ ] **Fast shared IPC & synchronization**: lightweight message queues / shared-memory buffers and atomic lock primitives in 68k ASM for desktop-to-app coordination.
+- [x] **Fast shared IPC & synchronization**: lightweight message queues / shared-memory buffers and atomic lock primitives in 68k ASM for desktop-to-app coordination.
 
 ### Shared 68k ASM Core (`src/api/` & `src/kernel/arch/m68k/`)
 - [x] Hand-tuned 68000 ASM `memcpy` / `memset` (`src/api/asm_mem.S`) and `strlen` / `strcmp` (`src/api/asm_str.S`) shared by all apps via `libcrisp.a`.
-- [ ] Hand-tuned 68000 ASM 1-bit graphics/blitting routines exposed through the shared API.
+- [x] Hand-tuned 68000 ASM 1-bit graphics/blitting routines exposed through the shared API.
 
 ---
 
@@ -39,7 +39,7 @@ Before building a desktop environment or any GUI apps, we must design and build 
 ### Planned API Modules
 
 #### A. 68k ASM Graphics Engine (`gfx_*`)
-- [ ] **Display HAL abstraction**: unified surface/framebuffer struct supporting both the built-in 512×342 1-bit screen and external displays (e.g., Radius Full Page Display 640×864).
+- [x] **Display HAL abstraction**: unified surface/framebuffer struct supporting both the built-in 512×342 1-bit screen and external displays (e.g., Radius Full Page Display 640×864).
 - [ ] **Hand-tuned 68k ASM 1-bit primitives**:
   - Fast `BitBlt` with arbitrary bit-shift alignment and modes (`COPY`, `OR`, `XOR`, `AND`, `BIC`).
   - Clipping rectangle stack & dirty-rectangle tracking (only redraw what changed).
@@ -48,7 +48,7 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - Read **Chicago 12** and **Geneva 9/12** proportional fonts directly from the Mac ROM (zero RAM cost!) for UI chrome, menus, and buttons.
   - Built-in **Terminus** monospace font (8×14 and optional 6×12) for terminals and code editors.
   - Unified `gfx_draw_text()` and `gfx_measure_text()` with clipping.
-- [ ] **Hardware-synced Mouse Cursor**: VBL-synced cursor save/restore under mouse driver control so apps never fight over cursor drawing.
+- [x] **Hardware-synced Mouse Cursor**: VBL-synced cursor save/restore under mouse driver control so apps never fight over cursor drawing.
 
 #### B. Window Manager & Event System (`ui_*`)
 - [ ] **Window lifecycle**: `ui_win_create()`, `ui_win_destroy()`, `ui_win_move()`, `ui_win_resize()`, `ui_win_focus()`, `ui_win_invalidate(rect)`, z-order compositing, title bar close/minimize/shade boxes.
@@ -61,7 +61,7 @@ Before building a desktop environment or any GUI apps, we must design and build 
 - [ ] System clipboard service (text + file list copy/cut/paste across apps).
 
 #### D. Shared App Services (Home, XDG & MIME Types)
-- [ ] **ABI Versioning**: versioned jump table / `TRAP #1` dispatch so older binaries remain compatible as new API functions are added.
+- [x] **ABI Versioning**: versioned jump table / `TRAP #1` dispatch so older binaries remain compatible as new API functions are added.
 - [ ] **Home Directory & XDG Path Helpers**: single-user home (`/home`, faked cleanly with no multi-user login friction) with shared API helpers so every app automatically follows XDG conventions:
   - `XDG_CONFIG_HOME` (`/home/.config`) for app & desktop configs
   - `XDG_DATA_HOME` (`/home/.local/share`) for app data, icons, and Trash

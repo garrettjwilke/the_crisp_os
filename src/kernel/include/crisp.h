@@ -11,6 +11,12 @@
 
 #define CRISP_VERSION "0.1.0-alpha"
 
+#ifdef CRISP_DEBUG
+#define kdebug(...) kprintf(__VA_ARGS__)
+#else
+#define kdebug(...) ((void)0)
+#endif
+
 /* Memory-mapped I/O helpers */
 #define MMIO8(addr)  (*(volatile uint8_t  *)(addr))
 #define MMIO16(addr) (*(volatile uint16_t *)(addr))
@@ -112,6 +118,8 @@ typedef struct {
 /* 68k ASM framebuffer primitives (kernel/arch/m68k/asm_fb.S) */
 void fb_clear_asm(void *base, uint32_t longs, uint32_t pattern);
 void fb_scroll_asm(void *dst, const void *src, uint32_t longs);
+void fb_fill_bytes_asm(void *dst, uint32_t nbytes, uint32_t pattern);
+void fb_xor_bytes_asm(void *dst, const void *src, uint32_t nbytes);
 void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert);
 
 /* Console (kernel/drivers/fb_console.c) */
@@ -124,12 +132,17 @@ void fb_console_set_cursor(bool visible);
 void fb_console_set_cursor_block(bool block);
 void fb_console_get_size(uint16_t *cols, uint16_t *rows);
 void fb_console_toggle_theme(void);
+void fb_console_suspend(void);
+void fb_console_resume(void);
+void fb_console_get_fb(fb_info_t *out);
+bool fb_console_is_suspended(void);
 
 /* Formatted output (kernel/kprintf.c) */
 void kprintf(const char *fmt, ...);
 void kputc(char c);
 void kputs(const char *s);
 void panic(const char *msg);
+void mach_reboot(void) __attribute__((noreturn));
 
 /* VIA & timer (kernel/drivers/via.c) */
 void via_init(void);

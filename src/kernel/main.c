@@ -10,6 +10,7 @@
 #include "radius.h"
 #include "kstring.h"
 #include "netif.h"
+#include "gui.h"
 
 /* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
 static void mount_from_etc_mounts(void)
@@ -163,6 +164,9 @@ void kmain(void)
 
     kputs("========================================================\n");
     kprintf("  the crisp OS %s  |  the crisp kernel (m68k)\n", CRISP_VERSION);
+#ifdef CRISP_DEBUG
+    kputs("  DEBUG build: symbols kept, -Og, CRISP_DEBUG\n");
+#endif
     kputs("========================================================\n");
 
     uint32_t kbytes = (uint32_t)(_kernel_end - _kernel_start);
@@ -186,6 +190,14 @@ void kmain(void)
 
     via_init();
     kbd_init(use_adb);
+    kprintf("kbd:    %s (ROM 0x%04x)\n",
+            use_adb ? "ADB (Mac SE/Classic)" : "Mac Plus VIA",
+            (uint32_t)bi->rom_version);
+    gfx_init(&fb);
+    mouse_init(use_adb);
+    cursor_init();
+    ipc_init();
+    ui_kernel_init();
     irq_enable();
 
     scsi_init();
@@ -220,4 +232,48 @@ void kmain(void)
 
     kputs("\nType 'help' for commands (see /etc/mounts for auto-mounts).\n\n");
     shell_run(bi, &fb);
+}
+
+void __attribute__((noreturn)) mach_reboot(void)
+{
+    irq_disable();
+    radius_prepare_reset();
+
+    /*
+     * On real Macintosh Plus / SE / Classic hardware, executing the 68k
+     * `reset` instruction from RAM asserts /RESET, which immediately
+     * re-enables the ROM overlay at 0x000000..0x3FFFFF — yanking our own
+     * RAM code out from under the CPU before the next instruction fetch.
+     *
+     * Scan ROM (0x00400000) for Apple's own in-ROM reset trampoline:
+     *   4E70            reset
+     *   2078 0004       movea.l 0x00000004.w, %a0
+     *   4ED0            jmp (%a0)
+     * (e.g. 0x00401E40 in Mac SE ROM).
+     *
+     * Mirror the ROM reset PC into RAM 0x00000004 beforehand so that
+     * `movea.l 0x4.w, %a0` reads the right entry point whether ROM overlay
+     * stays active (Mac Plus), is cleared by the 0x40xxxx instruction fetch
+     * (Mac SE BBU), or is not emulated on `reset` (Snow).
+     *
+     * If not found, fall back to ROMBase + 0x0A (universal Mac cold-reset
+     * entry) without executing `reset` from RAM.
+     */
+    uint32_t rom_pc = MMIO32(MAC_ROM_BASE + 0x04UL);
+    MMIO32(0x00000004UL) = rom_pc;
+
+    uint32_t target = MAC_ROM_BASE + 0x0AUL;
+    const volatile uint16_t *rom = (const volatile uint16_t *)MAC_ROM_BASE;
+    for (uint32_t i = 0; i < 65532U; i++) {
+        if (rom[i]     == 0x4E70U &&
+            rom[i + 1] == 0x2078U &&
+            rom[i + 2] == 0x0004U &&
+            rom[i + 3] == 0x4ED0U) {
+            target = MAC_ROM_BASE + (i << 1);
+            break;
+        }
+    }
+
+    __asm__ __volatile__("jmp (%0)" : : "a"(target));
+    __builtin_unreachable();
 }

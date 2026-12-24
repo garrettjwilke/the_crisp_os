@@ -93,8 +93,9 @@ def main():
     ap.add_argument('elf')
     ap.add_argument('out')
     ap.add_argument('--stack', type=int, default=8192)
+    ap.add_argument('--flags', type=int, default=0)
     a = ap.parse_args()
-    convert(a.elf, a.out, stack_size=a.stack)
+    convert(a.elf, a.out, stack_size=a.stack, flags=a.flags)
 
 
 if __name__ == '__main__':

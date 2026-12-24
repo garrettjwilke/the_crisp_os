@@ -1,0 +1,211 @@
+/*
+ * the crisp kernel — mouse drivers
+ *
+ * SE/Classic: ADB address 3, register 0 (button + 7-bit X/Y deltas).
+ * Mac Plus: quadrature on SCC DCD (X1/Y1) and VIA PB4/PB5 (X2/Y2),
+ * button on VIA PB3 (active low).
+ *
+ * Snow Absolute mode writes Mac OS low-memory globals; we also consume
+ * those so the existing .snoww workspaces can point without a Mac OS ROM
+ * mouse driver. Relative hardware mode is the real path.
+ */
+#include "gui.h"
+#include "radius.h"
+
+#define ADDR_MTEMP_Y    0x0828UL
+#define ADDR_MTEMP_X    0x082AUL
+#define ADDR_CRSRNEW    0x08CEUL
+
+static bool     g_use_adb;
+static int16_t  g_x;
+static int16_t  g_y;
+static int16_t  g_posted_x;
+static int16_t  g_posted_y;
+static uint16_t g_buttons;
+static uint16_t g_prev_buttons;
+static uint8_t  g_plus_x;
+static uint8_t  g_plus_y;
+static uint16_t g_fb_w = MAC_FB_WIDTH;
+static uint16_t g_fb_h = MAC_FB_HEIGHT;
+
+static void clamp_pos(void)
+{
+    if (g_x < 0)
+        g_x = 0;
+    if (g_y < 0)
+        g_y = 0;
+    if (g_x >= (int16_t)g_fb_w)
+        g_x = (int16_t)(g_fb_w - 1U);
+    if (g_y >= (int16_t)g_fb_h)
+        g_y = (int16_t)(g_fb_h - 1U);
+}
+
+static int signed7(uint8_t v)
+{
+    int d = (int)(v & 0x7F);
+    if (d & 0x40)
+        d -= 128;
+    return d;
+}
+
+static uint8_t scc_rr0(uint8_t ch_ctl)
+{
+    uint8_t v;
+    SCC_WR(ch_ctl) = 0;
+    if (arch_is_68020())
+        (void)VIA_IFR;
+    else
+        __asm__ __volatile__("nop; nop");
+    v = SCC_RD(ch_ctl);
+    if (arch_is_68020())
+        (void)VIA_IFR;
+    else
+        __asm__ __volatile__("nop; nop");
+    return v;
+}
+
+static void plus_decode(uint8_t *state, uint8_t now, int *delta)
+{
+    uint8_t prev = *state;
+    uint8_t change = (uint8_t)(prev ^ now);
+    if (change & 1) {
+        /* X1/Y1 changed */
+        if (((now & 1) << 1) == (now & 2))
+            (*delta)--;
+        else
+            (*delta)++;
+    }
+    if (change & 2) {
+        if (((now & 1) << 1) != (now & 2))
+            (*delta)--;
+        else
+            (*delta)++;
+    }
+    *state = now;
+}
+
+static void poll_plus(void)
+{
+    uint8_t via = VIA_ORB;
+    uint8_t scc_a = scc_rr0(SCC_A_CTL);
+    uint8_t scc_b = scc_rr0(SCC_B_CTL);
+    uint8_t xbits = 0;
+    uint8_t ybits = 0;
+    int dx = 0;
+    int dy = 0;
+
+    /* Button: VIA PB3, 0 = down */
+    if (via & 0x08)
+        g_buttons &= (uint16_t)~1U;
+    else
+        g_buttons |= 1U;
+
+    /* X1 = SCC A DCD (bit 3), X2 = VIA PB4 */
+    if (scc_a & 0x08)
+        xbits |= 1;
+    if (via & 0x10)
+        xbits |= 2;
+    /* Y1 = SCC B DCD, Y2 = VIA PB5 */
+    if (scc_b & 0x08)
+        ybits |= 1;
+    if (via & 0x20)
+        ybits |= 2;
+
+    plus_decode(&g_plus_x, xbits, &dx);
+    plus_decode(&g_plus_y, ybits, &dy);
+    /* Snow: positive host Y is up; screen Y grows downward */
+    g_x = (int16_t)(g_x + dx);
+    g_y = (int16_t)(g_y - dy);
+    clamp_pos();
+}
+
+static void poll_snow_absolute(void)
+{
+    volatile uint8_t *crsr_new = (volatile uint8_t *)ADDR_CRSRNEW;
+    if (*crsr_new) {
+        int16_t y = *(volatile int16_t *)ADDR_MTEMP_Y;
+        int16_t x = *(volatile int16_t *)ADDR_MTEMP_X;
+        g_x = x;
+        g_y = y;
+        clamp_pos();
+        *crsr_new = 0;
+    }
+}
+
+void mouse_adb_report(const uint8_t *data, int len)
+{
+    int dx, dy;
+    if (!data || len < 2)
+        return;
+    /* Byte 0: bit7 = button (0=down), bits6-0 = Y; byte 1: bits6-0 = X */
+    if (data[0] & 0x80)
+        g_buttons &= (uint16_t)~1U;
+    else
+        g_buttons |= 1U;
+    dy = signed7(data[0]);
+    dx = signed7(data[1]);
+    g_x = (int16_t)(g_x + dx);
+    g_y = (int16_t)(g_y + dy);
+    clamp_pos();
+}
+
+void mouse_init(bool use_adb)
+{
+    fb_info_t fb;
+    g_use_adb = use_adb;
+    fb_console_get_fb(&fb);
+    if (fb.width)
+        g_fb_w = fb.width;
+    if (fb.height)
+        g_fb_h = fb.height;
+    g_x = (int16_t)(g_fb_w / 2U);
+    g_y = (int16_t)(g_fb_h / 2U);
+    g_posted_x = g_x;
+    g_posted_y = g_y;
+    g_buttons = 0;
+    g_prev_buttons = 0;
+    if (!use_adb) {
+        uint8_t via = VIA_ORB;
+        uint8_t scc_a = scc_rr0(SCC_A_CTL);
+        uint8_t scc_b = scc_rr0(SCC_B_CTL);
+        g_plus_x = 0;
+        g_plus_y = 0;
+        if (scc_a & 0x08)
+            g_plus_x |= 1;
+        if (via & 0x10)
+            g_plus_x |= 2;
+        if (scc_b & 0x08)
+            g_plus_y |= 1;
+        if (via & 0x20)
+            g_plus_y |= 2;
+    }
+}
+
+void mouse_poll_tick(void)
+{
+    if (!g_use_adb)
+        poll_plus();
+    poll_snow_absolute();
+
+    if (g_x != g_posted_x || g_y != g_posted_y || g_buttons != g_prev_buttons) {
+        ui_on_mouse(g_x, g_y, g_buttons,
+                    (g_x != g_posted_x || g_y != g_posted_y),
+                    g_buttons != g_prev_buttons);
+        g_posted_x = g_x;
+        g_posted_y = g_y;
+        g_prev_buttons = g_buttons;
+    }
+}
+
+void mouse_get(mouse_state_t *out)
+{
+    if (!out)
+        return;
+    out->x = g_x;
+    out->y = g_y;
+    out->buttons = g_buttons;
+}
+
+int16_t mouse_x(void) { return g_x; }
+int16_t mouse_y(void) { return g_y; }
+uint16_t mouse_buttons(void) { return g_buttons; }

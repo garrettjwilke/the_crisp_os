@@ -81,9 +81,19 @@ vec_trap0:
 	rte
 
 | ---- TRAP #1: the crisp shared GUI/GFX API ----
+| Input:  d0 = function #, d1..d4 = args 1..4
+| Output: d0 = return value
 
 vec_trap1:
-	moveq	#-1,%d0			| ENOSYS
+	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	move.l	%d4,-(%sp)
+	move.l	%d3,-(%sp)
+	move.l	%d2,-(%sp)
+	move.l	%d1,-(%sp)
+	move.l	%d0,-(%sp)
+	jsr	api_dispatch
+	lea	20(%sp),%sp
+	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 	rte
 
 | ---- TRAP #2: unified yield / scheduler switch ----

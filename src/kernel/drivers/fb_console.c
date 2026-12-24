@@ -22,6 +22,7 @@ static bool      g_dark = true;
 static bool      g_reverse = false;
 static bool      g_cursor_on = true;
 static bool      g_cursor_block = false; /* false = underline (default), true = block */
+static bool      g_suspended = false;
 
 /* VT100 CSI parser state */
 static enum { ESC_NONE, ESC_GOT_ESC, ESC_CSI } g_esc_state;
@@ -91,13 +92,43 @@ void fb_console_set_cursor(bool visible)
 
 void fb_console_clear(void)
 {
-    if (!g_fb.base)
+    if (!g_fb.base || g_suspended)
         return;
     g_cursor_drawn = false;
     uint32_t total_longs = ((uint32_t)g_fb.stride * g_fb.height) >> 2;
     fb_clear_asm(g_fb.base, total_longs, g_dark ? 0xFFFFFFFFUL : 0x00000000UL);
     g_cx = 0;
     g_cy = 0;
+    if (g_cursor_on)
+        draw_cursor_cell(true);
+}
+
+void fb_console_get_fb(fb_info_t *out)
+{
+    if (out)
+        *out = g_fb;
+}
+
+bool fb_console_is_suspended(void)
+{
+    return g_suspended;
+}
+
+void fb_console_suspend(void)
+{
+    if (g_suspended)
+        return;
+    if (g_cursor_on)
+        draw_cursor_cell(false);
+    g_suspended = true;
+}
+
+void fb_console_resume(void)
+{
+    if (!g_suspended)
+        return;
+    g_suspended = false;
+    g_cursor_drawn = false;
     if (g_cursor_on)
         draw_cursor_cell(true);
 }
@@ -213,7 +244,7 @@ static void handle_csi(char cmd)
 
 void fb_console_putc(char c)
 {
-    if (!g_fb.base)
+    if (!g_fb.base || g_suspended)
         return;
 
     /* VT100 / ANSI escape state machine */
@@ -315,7 +346,7 @@ void fb_console_putc(char c)
 
 void fb_console_write(const char *buf, uint32_t len)
 {
-    if (!g_fb.base || len == 0)
+    if (!g_fb.base || g_suspended || len == 0)
         return;
     bool had_cursor = g_cursor_on;
     if (had_cursor)
@@ -330,7 +361,7 @@ void fb_console_write(const char *buf, uint32_t len)
 
 void fb_console_puts(const char *s)
 {
-    if (!g_fb.base)
+    if (!g_fb.base || g_suspended)
         return;
     bool had_cursor = g_cursor_on;
     if (had_cursor)

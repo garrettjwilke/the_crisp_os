@@ -1,0 +1,60 @@
+{
+  "log_open": false,
+  "disassembly_open": false,
+  "registers_open": false,
+  "breakpoints_open": false,
+  "memory_open": false,
+  "watchpoints_open": false,
+  "instruction_history_open": false,
+  "systrap_history_open": false,
+  "peripheral_debug_open": false,
+  "terminal_open": [
+    false,
+    false
+  ],
+  "viewport_scale": 2.0,
+  "rom_path": "../../mac68k-linux/roms/MacSE.ROM",
+  "display_card_rom_path": null,
+  "pram_path": null,
+  "extension_rom_path": null,
+  "scsi_targets": [
+    {
+      "Disk": "../build/HD00_the_crisp_os_DEBUG.hda"
+    },
+    "None",
+    {
+      "Disk": "../build/HD20_the_crisp_home.hda"
+    },
+    "None",
+    "Ethernet",
+    "None",
+    "None"
+  ],
+  "windows": {},
+  "init_args": {
+    "audio_disabled": false,
+    "monitor": null,
+    "mouse_mode": "RelativeHw",
+    "start_fastforward": false,
+    "ram_size": null,
+    "override_fdd_type": null,
+    "pmmu_enabled": false,
+    "fpu_enabled": false,
+    "vram_size": null,
+    "overclock": null
+  },
+  "model": "SE",
+  "scaling_algorithm": "Linear",
+  "pause_on_state_load": false,
+  "shared_dir": null,
+  "disassembly_labels": true,
+  "floppy_images": [],
+  "custom_datetime": null,
+  "framebuffer_mode": "Centered",
+  "shader_enabled": false,
+  "ethernet_link_type": "NAT",
+  "serial_bridges": [
+    null,
+    null
+  ]
+}

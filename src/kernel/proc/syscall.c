@@ -310,9 +310,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return vfs_umount((const char *)(uintptr_t)a1);
 
     case SYS_REBOOT:
-        irq_disable();
-        radius_prepare_reset();
-        __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
+        mach_reboot();
         return 0;
 
     case SYS_PIPE:

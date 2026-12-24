@@ -24,6 +24,7 @@
 #include "crisp_net.h"
 #include "crisp_tui.h"
 #include "crisp_tty.h"
+#include "crisp_gui.h"
 
 void     yield(void);
 void     sleep_ticks(uint32_t ticks);

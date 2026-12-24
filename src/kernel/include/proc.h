@@ -45,6 +45,7 @@ typedef struct proc {
     uint32_t     entry_addr;
     int          argc;
     char       **argv;
+    uint32_t     flags;       /* CRX1 flags: 0 = console, 1 = GUI */
 } proc_t;
 
 void    proc_init(void);

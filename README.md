@@ -31,16 +31,17 @@ the_crisp_os/
 1. Create a folder `src/apps/<name>/` containing:
    - `main.c` (includes standard headers from `src/api/include/`, links against `libcrisp.a`)
    - `help.md` (its **help-thingy** documentation page — required for every CLI app!)
-2. Run `make`. The build automatically compiles `/bin/<name>` and installs `/etc/help/<name>.md` onto `build/HD00_the_crisp_os.hda`.
+2. Run `make` for the stripped release image, or `make debug` for the unstripped Snow debug image. The build automatically compiles `/bin/<name>` and installs `/etc/help/<name>.md` onto `build/HD00_the_crisp_os.hda` or `build/HD00_the_crisp_os_DEBUG.hda`.
 
 ## Quick Start
 
 ```sh
 ./scripts/setup-toolchain.sh --check
-make
+make          # release: stripped, optimized HD00_the_crisp_os.hda
+make debug    # debug:   symbols, -Og, HD00_the_crisp_os_DEBUG.hda
 ```
 
-Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
+Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
 
 ## Networking
 
