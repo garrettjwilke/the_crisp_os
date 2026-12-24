@@ -147,18 +147,26 @@ class CrispFSBuilder:
 
 
 def main():
+    import os
     ap = argparse.ArgumentParser(description='Create a crispfs root partition image')
     ap.add_argument('--out', required=True)
     ap.add_argument('--blocks', type=int, default=8192, help='Total 512B blocks (default 8192 = 4 MB)')
+    ap.add_argument('--bin-dir', default=None, help='Directory of compiled CRX1 binaries to install in /bin')
     a = ap.parse_args()
 
     fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=512)
-    fs.mkdir(1, 'bin')
+    bin_dir = fs.mkdir(1, 'bin')
     fs.mkdir(1, 'dev')
     etc = fs.mkdir(1, 'etc')
     home = fs.mkdir(1, 'home')
     fs.mkdir(1, 'mnt')
     fs.mkdir(1, 'tmp')
+
+    if a.bin_dir and os.path.isdir(a.bin_dir):
+        for name in sorted(os.listdir(a.bin_dir)):
+            full = os.path.join(a.bin_dir, name)
+            if os.path.isfile(full):
+                fs.add_file(bin_dir, name, open(full, 'rb').read())
 
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'

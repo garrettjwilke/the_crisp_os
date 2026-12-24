@@ -58,11 +58,23 @@ vec_irq_nmi:
 	| Programmer's switch: clean return for now
 	rte
 
-| ---- TRAP stubs (to be expanded in Phase 2 & Phase 4) ----
+| ---- TRAP #0: the crisp Unix syscall ABI ----
+| Input:  d0 = syscall #, d1..d4 = args 1..4
+| Output: d0 = return value
 
 vec_trap0:
-	moveq	#-1,%d0			| ENOSYS
+	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	move.l	%d4,-(%sp)
+	move.l	%d3,-(%sp)
+	move.l	%d2,-(%sp)
+	move.l	%d1,-(%sp)
+	move.l	%d0,-(%sp)
+	jsr	syscall_dispatch
+	lea	20(%sp),%sp
+	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 	rte
+
+| ---- TRAP #1: the crisp shared GUI/GFX API (Phase 4) ----
 
 vec_trap1:
 	moveq	#-1,%d0			| ENOSYS

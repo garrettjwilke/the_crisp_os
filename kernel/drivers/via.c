@@ -5,6 +5,7 @@
  * dispatches VIA Shift Register (keyboard/ADB) and Timer 2 interrupts.
  */
 #include "crisp.h"
+#include "proc.h"
 
 static volatile uint32_t g_vbl_ticks;
 static volatile uint32_t g_seconds;
@@ -32,6 +33,7 @@ void via_irq_handler(void)
         VIA_IFR = VIA_INT_CA1;
         g_vbl_ticks++;
         kbd_poll_tick();
+        proc_tick();
     }
     if (ifr & VIA_INT_CA2) {
         VIA_IFR = VIA_INT_CA2;

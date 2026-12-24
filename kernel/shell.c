@@ -12,6 +12,8 @@
 #include "crisp.h"
 #include "vfs.h"
 #include "blk.h"
+#include "proc.h"
+#include "kalloc.h"
 #include "kstring.h"
 
 #define LINE_MAX    160
@@ -661,12 +663,37 @@ static void run_single(char *stage, cmd_io_t *io)
         cmd_mem(io, argc, argv);
     } else if (kstrcmp(c, "clear") == 0) {
         fb_console_clear();
+    } else if (kstrcmp(c, "ps") == 0) {
+        static const char *st_names[] = { "UNUSED", "RUNNABLE", "RUNNING", "SLEEP", "ZOMBIE" };
+        io_puts(io, "  PID  PPID  STATE     MEM(KB)  NAME\n");
+        for (int i = 0; i < PROC_MAX; i++) {
+            proc_t *pr = proc_get(i);
+            if (!pr || pr->state == PROC_UNUSED)
+                continue;
+            io_printf(io, "%5u %5u  %s  %7u  %s\n",
+                      pr->pid, pr->ppid, st_names[pr->state],
+                      (pr->image_size + pr->stack_size) >> 10, pr->name);
+        }
     } else if (kstrcmp(c, "reboot") == 0) {
         kputs("rebooting...\n");
         irq_disable();
         __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
     } else {
-        io_printf(io, "the crisp: %s: command not found\n", c);
+        /* Try executing as a standalone CRX1 binary (direct path or /bin/<cmd>) */
+        char bin_path[VFS_MAX_PATH];
+        if (kstrchr(c, '/')) {
+            kstrncpy(bin_path, c, sizeof(bin_path) - 1);
+            bin_path[sizeof(bin_path) - 1] = '\0';
+        } else {
+            kstrcpy(bin_path, "/bin/");
+            kstrncpy(bin_path + 5, c, sizeof(bin_path) - 6);
+            bin_path[sizeof(bin_path) - 1] = '\0';
+        }
+        int rc = proc_spawn(bin_path, argc, argv, true);
+        if (rc == -1)
+            io_printf(io, "the crisp: %s: command not found\n", c);
+        else if (rc < -1)
+            io_printf(io, "the crisp: %s: exec error (%d)\n", bin_path, rc);
     }
 
     if (io->redir_fd >= 0) {

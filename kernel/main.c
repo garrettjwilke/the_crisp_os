@@ -4,6 +4,8 @@
 #include "crisp.h"
 #include "blk.h"
 #include "vfs.h"
+#include "kalloc.h"
+#include "proc.h"
 
 void kmain(void)
 {
@@ -27,11 +29,15 @@ void kmain(void)
     kputs("========================================================\n");
 
     uint32_t kbytes = (uint32_t)(_kernel_end - _kernel_start);
-    uint32_t free_kb = ((uint32_t)(uintptr_t)fb.base - (uint32_t)(uintptr_t)_kernel_end) >> 10;
+    uint32_t heap_end = (uint32_t)(uintptr_t)fb.base - 0x4000UL;
+    uint32_t heap_size = heap_end - (uint32_t)(uintptr_t)_kernel_end;
+    kalloc_init(_kernel_end, heap_size);
+    proc_init();
+
     bool use_adb = (bi->rom_version != MAC_ROM_VER_PLUS);
 
-    kprintf("kernel: %u bytes @ %p | free ram: %u KB\n",
-            kbytes, _kernel_start, free_kb);
+    kprintf("kernel: %u bytes @ %p | heap: %u KB\n",
+            kbytes, _kernel_start, heap_size >> 10);
 
     via_init();
     kbd_init(use_adb);

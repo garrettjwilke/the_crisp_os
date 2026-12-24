@@ -29,6 +29,7 @@ DISK_HDA     := $(BUILD)/HD00_the_crisp_os.hda
 KERNEL_ASM_SRCS := \
 	kernel/arch/m68k/crt0.S \
 	kernel/arch/m68k/vectors.S \
+	kernel/arch/m68k/switch.S \
 	kernel/arch/m68k/asm_fb.S
 
 KERNEL_C_SRCS := \
@@ -36,6 +37,9 @@ KERNEL_C_SRCS := \
 	kernel/kprintf.c \
 	kernel/shell.c \
 	kernel/lib/kstring.c \
+	kernel/mm/kalloc.c \
+	kernel/proc/proc.c \
+	kernel/proc/syscall.c \
 	kernel/drivers/fb_console.c \
 	kernel/drivers/via.c \
 	kernel/drivers/scc.c \
@@ -98,12 +102,37 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/kernel.ld
 $(KERNEL_BIN): $(KERNEL_ELF)
 	$(OBJCOPY) -O binary $< $@
 
+# ---- Userland libc & standalone /bin CRX1 apps ----
+
+USER_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+               -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
+               -Iuser/libc -Ikernel/include
+
+USER_BINS := hello free bench
+USER_BIN_TARGETS := $(addprefix $(BUILD)/bin/,$(USER_BINS))
+
+$(BUILD)/user/libc/crt0.o: user/libc/crt0.S | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(BUILD)/user/libc/libc.o: user/libc/libc.c user/libc/crisp_user.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/bin/%: user/bin/%.c $(BUILD)/user/libc/crt0.o $(BUILD)/user/libc/libc.o user/user.ld tools/elf2crisp.py
+	@mkdir -p $(BUILD)/bin $(BUILD)/user/bin
+	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/user/bin/$*.o
+	$(LD) -q --no-warn-rwx-segments -T user/user.ld \
+		$(BUILD)/user/libc/crt0.o $(BUILD)/user/bin/$*.o $(BUILD)/user/libc/libc.o $(LIBGCC) \
+		-o $(BUILD)/user/bin/$*.elf
+	python3 tools/elf2crisp.py $(BUILD)/user/bin/$*.elf $@
+
 # ---- Disk images ----
 
 ROOTFS_IMG := $(BUILD)/rootfs.crispfs
 
-$(ROOTFS_IMG): tools/mkcrispfs.py | $(BUILD)
-	python3 tools/mkcrispfs.py --out $(ROOTFS_IMG) --blocks 8192
+$(ROOTFS_IMG): tools/mkcrispfs.py $(USER_BIN_TARGETS) | $(BUILD)
+	python3 tools/mkcrispfs.py --out $(ROOTFS_IMG) --blocks 8192 --bin-dir $(BUILD)/bin
 
 $(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(ROOTFS_IMG) boot/mkimage.py
 	python3 boot/mkimage.py \
