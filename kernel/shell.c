@@ -13,6 +13,7 @@
 #include "vfs.h"
 #include "blk.h"
 #include "proc.h"
+#include "env.h"
 #include "kalloc.h"
 #include "kstring.h"
 
@@ -609,9 +610,25 @@ static void run_single(char *stage, cmd_io_t *io)
     } else if (kstrcmp(c, "ls") == 0) {
         cmd_ls(io, argc, argv);
     } else if (kstrcmp(c, "cd") == 0) {
-        const char *target = (argc >= 2) ? argv[1] : "/";
+        const char *target = (argc >= 2) ? argv[1] : env_get("HOME");
+        if (!target) target = "/";
         if (vfs_chdir(target) != 0)
             io_printf(io, "cd: %s: no such directory\n", target);
+    } else if (kstrcmp(c, "env") == 0) {
+        char k[ENV_KEY_MAX], v[ENV_VAL_MAX];
+        for (int i = 0; env_at(i, k, sizeof(k), v, sizeof(v)) == 0; i++)
+            io_printf(io, "%s=%s\n", k, v);
+    } else if (kstrcmp(c, "export") == 0) {
+        for (int i = 1; i < argc; i++) {
+            char *eq = kstrchr(argv[i], '=');
+            if (eq) {
+                *eq = '\0';
+                env_set(argv[i], eq + 1);
+            }
+        }
+    } else if (kstrcmp(c, "unset") == 0) {
+        for (int i = 1; i < argc; i++)
+            env_unset(argv[i]);
     } else if (kstrcmp(c, "pwd") == 0) {
         io_printf(io, "%s\n", vfs_getcwd());
     } else if (kstrcmp(c, "cat") == 0) {
@@ -679,17 +696,34 @@ static void run_single(char *stage, cmd_io_t *io)
         irq_disable();
         __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
     } else {
-        /* Try executing as a standalone CRX1 binary (direct path or /bin/<cmd>) */
+        /* Try executing as a standalone CRX1 binary via PATH (or direct path) */
         char bin_path[VFS_MAX_PATH];
+        int rc = -1;
         if (kstrchr(c, '/')) {
             kstrncpy(bin_path, c, sizeof(bin_path) - 1);
             bin_path[sizeof(bin_path) - 1] = '\0';
+            rc = proc_spawn(bin_path, argc, argv, true);
         } else {
-            kstrcpy(bin_path, "/bin/");
-            kstrncpy(bin_path + 5, c, sizeof(bin_path) - 6);
-            bin_path[sizeof(bin_path) - 1] = '\0';
+            const char *path_env = env_get("PATH");
+            if (!path_env) path_env = "/bin";
+            const char *pp = path_env;
+            while (*pp) {
+                const char *sep = kstrchr(pp, ':');
+                size_t dlen = sep ? (size_t)(sep - pp) : kstrlen(pp);
+                if (dlen > 0 && dlen + 1 + kstrlen(c) < sizeof(bin_path)) {
+                    kmemcpy(bin_path, pp, dlen);
+                    bin_path[dlen] = '/';
+                    kstrcpy(bin_path + dlen + 1, c);
+                    vfs_stat_t st;
+                    if (vfs_stat(bin_path, &st) == 0 && S_ISREG(st.mode)) {
+                        rc = proc_spawn(bin_path, argc, argv, true);
+                        break;
+                    }
+                }
+                if (!sep) break;
+                pp = sep + 1;
+            }
         }
-        int rc = proc_spawn(bin_path, argc, argv, true);
         if (rc == -1)
             io_printf(io, "the crisp: %s: command not found\n", c);
         else if (rc < -1)
@@ -702,8 +736,45 @@ static void run_single(char *stage, cmd_io_t *io)
     }
 }
 
-static void execute_line(char *line)
+static void expand_vars(const char *in, char *out, size_t cap)
 {
+    size_t pos = 0;
+    while (*in && pos + 1 < cap) {
+        if (*in == '$') {
+            in++;
+            char name[ENV_KEY_MAX];
+            size_t n = 0;
+            bool braced = (*in == '{');
+            if (braced) in++;
+            while (*in && n + 1 < sizeof(name) &&
+                   ((*in >= 'A' && *in <= 'Z') || (*in >= 'a' && *in <= 'z') ||
+                    (*in >= '0' && *in <= '9') || *in == '_')) {
+                name[n++] = *in++;
+            }
+            if (braced && *in == '}') in++;
+            name[n] = '\0';
+            const char *val = env_get(name);
+            if (val) {
+                while (*val && pos + 1 < cap)
+                    out[pos++] = *val++;
+            }
+        } else {
+            out[pos++] = *in++;
+        }
+    }
+    out[pos] = '\0';
+}
+
+static void execute_line(char *raw_line)
+{
+    static char line[LINE_MAX * 2];
+    expand_vars(raw_line, line, sizeof(line));
+
+    /* Strip comments starting with '#' */
+    char *hash = kstrchr(line, '#');
+    if (hash && (hash == line || hash[-1] == ' '))
+        *hash = '\0';
+
     /* Split by '|' into pipeline stages */
     char *stages[MAX_STAGES];
     int nstages = 0;

@@ -1,0 +1,41 @@
+/* the crisp OS — POSIX <stdio.h> */
+#ifndef _CRISP_STDIO_H
+#define _CRISP_STDIO_H
+
+#include <stddef.h>
+#include <stdarg.h>
+
+#define EOF (-1)
+
+typedef struct _CRISP_FILE {
+    int fd;
+    int eof;
+    int err;
+} FILE;
+
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
+
+FILE  *fopen(const char *path, const char *mode);
+int    fclose(FILE *fp);
+size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp);
+size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp);
+int    fgetc(FILE *fp);
+int    fputc(int c, FILE *fp);
+char  *fgets(char *s, int size, FILE *fp);
+int    fputs(const char *s, FILE *fp);
+int    fflush(FILE *fp);
+int    feof(FILE *fp);
+
+int    getchar(void);
+int    putchar(int c);
+int    puts(const char *s);
+
+int    vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+int    snprintf(char *buf, size_t size, const char *fmt, ...);
+int    fprintf(FILE *fp, const char *fmt, ...);
+int    printf(const char *fmt, ...);
+void   perror(const char *s);
+
+#endif

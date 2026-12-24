@@ -5,6 +5,7 @@ CROSS     := $(TOOLCHAIN)/bin/m68k-elf-
 
 CC      := $(CROSS)gcc
 AS      := $(CROSS)as
+AR      := $(CROSS)ar
 LD      := $(CROSS)ld
 OBJCOPY := $(CROSS)objcopy
 OBJDUMP := $(CROSS)objdump
@@ -39,6 +40,7 @@ KERNEL_C_SRCS := \
 	kernel/lib/kstring.c \
 	kernel/mm/kalloc.c \
 	kernel/proc/proc.c \
+	kernel/proc/env.c \
 	kernel/proc/syscall.c \
 	kernel/drivers/fb_console.c \
 	kernel/drivers/via.c \
@@ -102,28 +104,32 @@ $(KERNEL_ELF): $(KERNEL_OBJS) kernel/kernel.ld
 $(KERNEL_BIN): $(KERNEL_ELF)
 	$(OBJCOPY) -O binary $< $@
 
-# ---- Userland libc & standalone /bin CRX1 apps ----
+# ---- Userland POSIX libcrisp.a & standalone /bin CRX1 apps ----
 
 USER_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
                -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
-               -Iuser/libc -Ikernel/include
+               -Iuser/include -Iuser/libc -Ikernel/include
 
-USER_BINS := hello free bench
+USER_BINS := hello free bench sh edit
 USER_BIN_TARGETS := $(addprefix $(BUILD)/bin/,$(USER_BINS))
+LIBCRISP := $(BUILD)/libcrisp.a
 
 $(BUILD)/user/libc/crt0.o: user/libc/crt0.S | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(BUILD)/user/libc/libc.o: user/libc/libc.c user/libc/crisp_user.h | $(BUILD)
+$(BUILD)/user/libc/posix_libc.o: user/libc/posix_libc.c | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/bin/%: user/bin/%.c $(BUILD)/user/libc/crt0.o $(BUILD)/user/libc/libc.o user/user.ld tools/elf2crisp.py
+$(LIBCRISP): $(BUILD)/user/libc/posix_libc.o
+	$(AR) rcs $@ $<
+
+$(BUILD)/bin/%: user/bin/%.c $(BUILD)/user/libc/crt0.o $(LIBCRISP) user/user.ld tools/elf2crisp.py
 	@mkdir -p $(BUILD)/bin $(BUILD)/user/bin
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/user/bin/$*.o
 	$(LD) -q --no-warn-rwx-segments -T user/user.ld \
-		$(BUILD)/user/libc/crt0.o $(BUILD)/user/bin/$*.o $(BUILD)/user/libc/libc.o $(LIBGCC) \
+		$(BUILD)/user/libc/crt0.o $(BUILD)/user/bin/$*.o $(LIBCRISP) $(LIBGCC) \
 		-o $(BUILD)/user/bin/$*.elf
 	python3 tools/elf2crisp.py $(BUILD)/user/bin/$*.elf $@
 

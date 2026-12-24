@@ -1,8 +1,13 @@
 /*
  * the crisp kernel — 1-bit framebuffer text console (Terminus 8x14 + 68k ASM)
  *
- * Mac 1-bit framebuffer convention: 0 = white pixel, 1 = black pixel.
- * 512x342 gives a crisp 64x24 Unix terminal with a centered 3px top/bottom margin.
+ * Supports VT100/ANSI escape sequences for full-screen POSIX terminal apps:
+ *   ESC [ H / ESC [ r;c H   cursor position (1-based)
+ *   ESC [ 2 J               clear entire screen
+ *   ESC [ K / ESC [ 0 K     clear from cursor to end of line
+ *   ESC [ 7 m               reverse video on
+ *   ESC [ 0 m / ESC [ m     normal video
+ *   ESC [ ? 25 l / h        hide / show cursor
  */
 #include "crisp.h"
 #include "font_terminus_8x14.h"
@@ -14,7 +19,15 @@ static uint16_t  g_top_pad;
 static uint16_t  g_cx;
 static uint16_t  g_cy;
 static bool      g_dark = true;
+static bool      g_reverse = false;
 static bool      g_cursor_on = false;
+
+/* VT100 CSI parser state */
+static enum { ESC_NONE, ESC_GOT_ESC, ESC_CSI } g_esc_state;
+static uint16_t g_csi_params[4];
+static uint8_t  g_csi_nparams;
+static bool     g_csi_priv;
+static bool     g_csi_has_digit;
 
 static inline uint8_t *cell_ptr(uint16_t col, uint16_t row)
 {
@@ -22,12 +35,24 @@ static inline uint8_t *cell_ptr(uint16_t col, uint16_t row)
     return g_fb.base + y * g_fb.stride + col;
 }
 
+static inline uint32_t glyph_invert_flag(bool rev)
+{
+    bool inv = g_dark ? !rev : rev;
+    return inv ? 1U : 0U;
+}
+
 static void draw_cursor_cell(bool on)
 {
     if (!g_fb.base)
         return;
-    uint32_t invert = on ? (g_dark ? 0U : 1U) : (g_dark ? 1U : 0U);
+    uint32_t invert = glyph_invert_flag(on ? !g_reverse : g_reverse);
     fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[0], g_fb.stride, invert);
+}
+
+void fb_console_get_size(uint16_t *cols, uint16_t *rows)
+{
+    if (cols) *cols = g_cols;
+    if (rows) *rows = g_rows;
 }
 
 void fb_console_set_cursor(bool visible)
@@ -58,7 +83,9 @@ void fb_console_init(const fb_info_t *fb)
     g_top_pad = (fb->height - g_rows * CONSOLE_FONT_H) / 2U;
     g_cx = 0;
     g_cy = 0;
+    g_reverse = false;
     g_cursor_on = false;
+    g_esc_state = ESC_NONE;
     fb_console_clear();
 }
 
@@ -73,10 +100,106 @@ static void scroll_up(void)
     fb_clear_asm(last_row, row_bytes >> 2, g_dark ? 0xFFFFFFFFUL : 0x00000000UL);
 }
 
+static void clear_to_eol(void)
+{
+    uint32_t inv = glyph_invert_flag(false);
+    for (uint16_t x = g_cx; x < g_cols; x++)
+        fb_blit_glyph14_asm(cell_ptr(x, g_cy), font_terminus_8x14[0], g_fb.stride, inv);
+}
+
+static void handle_csi(char cmd)
+{
+    if (g_csi_has_digit && g_csi_nparams < 4)
+        g_csi_nparams++;
+
+    if (g_csi_priv) {
+        if (g_csi_nparams >= 1 && g_csi_params[0] == 25) {
+            if (cmd == 'l') fb_console_set_cursor(false);
+            else if (cmd == 'h') fb_console_set_cursor(true);
+        }
+        return;
+    }
+
+    switch (cmd) {
+    case 'H':
+    case 'f': {
+        uint16_t r = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? (uint16_t)(g_csi_params[0] - 1) : 0;
+        uint16_t c = (g_csi_nparams >= 2 && g_csi_params[1] > 0) ? (uint16_t)(g_csi_params[1] - 1) : 0;
+        if (r >= g_rows) r = (uint16_t)(g_rows - 1);
+        if (c >= g_cols) c = (uint16_t)(g_cols - 1);
+        g_cy = r;
+        g_cx = c;
+        break;
+    }
+    case 'J':
+        if (g_csi_nparams == 0 || g_csi_params[0] == 2)
+            fb_console_clear();
+        break;
+    case 'K':
+        clear_to_eol();
+        break;
+    case 'm':
+        if (g_csi_nparams == 0 || g_csi_params[0] == 0)
+            g_reverse = false;
+        else if (g_csi_params[0] == 7)
+            g_reverse = true;
+        break;
+    default:
+        break;
+    }
+}
+
 void fb_console_putc(char c)
 {
     if (!g_fb.base)
         return;
+
+    /* VT100 / ANSI escape state machine */
+    if (g_esc_state == ESC_NONE && c == 0x1B) {
+        g_esc_state = ESC_GOT_ESC;
+        return;
+    }
+    if (g_esc_state == ESC_GOT_ESC) {
+        if (c == '[') {
+            g_esc_state = ESC_CSI;
+            g_csi_nparams = 0;
+            g_csi_params[0] = 0;
+            g_csi_priv = false;
+            g_csi_has_digit = false;
+        } else {
+            g_esc_state = ESC_NONE;
+        }
+        return;
+    }
+    if (g_esc_state == ESC_CSI) {
+        if (c == '?') {
+            g_csi_priv = true;
+            return;
+        }
+        if (c >= '0' && c <= '9') {
+            if (g_csi_nparams < 4) {
+                g_csi_params[g_csi_nparams] = (uint16_t)(g_csi_params[g_csi_nparams] * 10U + (uint16_t)(c - '0'));
+                g_csi_has_digit = true;
+            }
+            return;
+        }
+        if (c == ';') {
+            if (g_csi_nparams < 3) {
+                g_csi_nparams++;
+                g_csi_params[g_csi_nparams] = 0;
+            }
+            g_csi_has_digit = false;
+            return;
+        }
+        bool had_cursor = g_cursor_on;
+        if (had_cursor)
+            draw_cursor_cell(false);
+        handle_csi(c);
+        g_esc_state = ESC_NONE;
+        if (had_cursor && g_cursor_on)
+            draw_cursor_cell(true);
+        return;
+    }
 
     bool had_cursor = g_cursor_on;
     if (had_cursor)
@@ -94,13 +217,13 @@ void fb_console_putc(char c)
         if (g_cx > 0) {
             g_cx--;
             fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[0],
-                                g_fb.stride, g_dark ? 1U : 0U);
+                                g_fb.stride, glyph_invert_flag(g_reverse));
         }
     } else if (c == '\t') {
         uint16_t next = (g_cx + 8U) & ~7U;
         while (g_cx < next && g_cx < g_cols) {
             fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[0],
-                                g_fb.stride, g_dark ? 1U : 0U);
+                                g_fb.stride, glyph_invert_flag(g_reverse));
             g_cx++;
         }
         if (g_cx >= g_cols) {
@@ -114,7 +237,7 @@ void fb_console_putc(char c)
         unsigned char uc = (unsigned char)c;
         uint8_t idx = (uc >= 0x20 && uc <= 0x7F) ? (uint8_t)(uc - 0x20) : (uint8_t)('?' - 0x20);
         fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[idx],
-                            g_fb.stride, g_dark ? 1U : 0U);
+                            g_fb.stride, glyph_invert_flag(g_reverse));
         if (++g_cx >= g_cols) {
             g_cx = 0;
             if (++g_cy >= g_rows) {

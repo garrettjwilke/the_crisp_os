@@ -1,5 +1,5 @@
 /*
- * the crisp kernel — TRAP #0 Unix syscall numbers & shared ABI structs
+ * the crisp kernel — TRAP #0 Unix/POSIX syscall numbers & shared ABI structs
  */
 #ifndef THE_CRISP_SYSCALL_H
 #define THE_CRISP_SYSCALL_H
@@ -26,11 +26,33 @@
 #define SYS_FREE     18
 #define SYS_MEMINFO  19
 #define SYS_SPAWN    20
+#define SYS_GETENV   21
+#define SYS_SETENV   22
+#define SYS_UNSETENV 23
+#define SYS_ENV_AT   24
+#define SYS_IOCTL    25
+#define SYS_STATFS   26
+#define SYS_MOUNT    27
+#define SYS_UMOUNT   28
+#define SYS_REBOOT   29
+#define SYS_PIPE     30
 
 /* Standard file descriptors */
 #define STDIN_FD     0
 #define STDOUT_FD    1
 #define STDERR_FD    2
+
+/* ioctl requests */
+#define TIOCGWINSZ       0x5413UL
+#define CRISP_TTY_RAW    0x5480UL
+#define CRISP_TTY_COOKED 0x5481UL
+
+typedef struct {
+    uint16_t ws_row;
+    uint16_t ws_col;
+    uint16_t ws_xpixel;
+    uint16_t ws_ypixel;
+} crisp_winsize_t;
 
 /* CRX1 relocatable executable header (32 bytes, big-endian) */
 #define CRX1_MAGIC   0x43525831UL  /* "CRX1" */

@@ -1,0 +1,595 @@
+/*
+ * the crisp OS — POSIX C library (libcrisp.a)
+ *
+ * Implements standard POSIX/C99 functions on top of TRAP #0 syscalls:
+ *   <string.h>, <stdlib.h>, <unistd.h>, <fcntl.h>, <sys/stat.h>,
+ *   <sys/ioctl.h>, <dirent.h>, <stdio.h>, <errno.h>.
+ */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include "errno.h"
+#include "ctype.h"
+#include "string.h"
+#include "stdlib.h"
+#include "unistd.h"
+#include "fcntl.h"
+#include "sys/stat.h"
+#include "sys/ioctl.h"
+#include "dirent.h"
+#include "stdio.h"
+#include "../../kernel/include/syscall.h"
+
+/* Raw TRAP #0 stubs from crt0.S */
+extern int32_t sys_call0(uint32_t num);
+extern int32_t sys_call1(uint32_t num, uint32_t a1);
+extern int32_t sys_call2(uint32_t num, uint32_t a1, uint32_t a2);
+extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
+extern int32_t sys_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+
+int errno = 0;
+
+/* =========================================================================
+ * <string.h>
+ * ========================================================================= */
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d < s) {
+        while (n--) *d++ = *s++;
+    } else if (d > s) {
+        d += n; s += n;
+        while (n--) *--d = *--s;
+    }
+    return dst;
+}
+
+void *memset(void *dst, int c, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    while (n--) *d++ = (uint8_t)c;
+    return dst;
+}
+
+int memcmp(const void *a, const void *b, size_t n)
+{
+    const uint8_t *pa = (const uint8_t *)a, *pb = (const uint8_t *)b;
+    while (n--) {
+        if (*pa != *pb) return (int)*pa - (int)*pb;
+        pa++; pb++;
+    }
+    return 0;
+}
+
+size_t strlen(const char *s)
+{
+    size_t n = 0;
+    while (*s++) n++;
+    return n;
+}
+
+int strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+int strncmp(const char *a, const char *b, size_t n)
+{
+    while (n && *a && *a == *b) { a++; b++; n--; }
+    return n ? ((int)(unsigned char)*a - (int)(unsigned char)*b) : 0;
+}
+
+char *strcpy(char *dst, const char *src)
+{
+    char *r = dst;
+    while ((*dst++ = *src++) != '\0') ;
+    return r;
+}
+
+char *strncpy(char *dst, const char *src, size_t n)
+{
+    char *r = dst;
+    while (n && *src) { *dst++ = *src++; n--; }
+    while (n--) *dst++ = '\0';
+    return r;
+}
+
+char *strcat(char *dst, const char *src)
+{
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strchr(const char *s, int c)
+{
+    char ch = (char)c;
+    for (; *s; s++) {
+        if (*s == ch) return (char *)s;
+    }
+    return ch == '\0' ? (char *)s : NULL;
+}
+
+char *strrchr(const char *s, int c)
+{
+    char ch = (char)c;
+    const char *last = NULL;
+    for (; *s; s++) {
+        if (*s == ch) last = s;
+    }
+    return ch == '\0' ? (char *)s : (char *)last;
+}
+
+char *strstr(const char *h, const char *n)
+{
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++) {
+        if (*h == *n && strncmp(h, n, nl) == 0)
+            return (char *)h;
+    }
+    return NULL;
+}
+
+char *strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+/* =========================================================================
+ * <stdlib.h>
+ * ========================================================================= */
+void *malloc(size_t size)
+{
+    return (void *)(uintptr_t)sys_call1(SYS_MALLOC, (uint32_t)size);
+}
+
+void *calloc(size_t nmemb, size_t size)
+{
+    size_t tot = nmemb * size;
+    void *p = malloc(tot);
+    if (p) memset(p, 0, tot);
+    return p;
+}
+
+void *realloc(void *ptr, size_t size)
+{
+    if (!ptr) return malloc(size);
+    if (size == 0) { free(ptr); return NULL; }
+    void *np = malloc(size);
+    if (!np) return NULL;
+    memcpy(np, ptr, size);
+    free(ptr);
+    return np;
+}
+
+void free(void *ptr)
+{
+    if (ptr)
+        sys_call1(SYS_FREE, (uint32_t)(uintptr_t)ptr);
+}
+
+void _exit(int status)
+{
+    sys_call1(SYS_EXIT, (uint32_t)status);
+    for (;;) {}
+}
+
+void exit(int status) { _exit(status); }
+void abort(void) { _exit(134); }
+int  abs(int x) { return x < 0 ? -x : x; }
+
+long strtol(const char *s, char **endptr, int base)
+{
+    while (isspace((unsigned char)*s)) s++;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    else if (*s == '+') { s++; }
+
+    if (base == 0) {
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+        else if (s[0] == '0') { base = 8; s++; }
+        else base = 10;
+    } else if (base == 16 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+    }
+
+    long val = 0;
+    while (*s) {
+        int d;
+        if (*s >= '0' && *s <= '9') d = *s - '0';
+        else if (*s >= 'a' && *s <= 'z') d = *s - 'a' + 10;
+        else if (*s >= 'A' && *s <= 'Z') d = *s - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        val = val * base + d;
+        s++;
+    }
+    if (endptr) *endptr = (char *)s;
+    return neg ? -val : val;
+}
+
+int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
+
+static char g_getenv_buf[96];
+
+char *getenv(const char *name)
+{
+    if (!name) return NULL;
+    int r = sys_call3(SYS_GETENV, (uint32_t)(uintptr_t)name,
+                      (uint32_t)(uintptr_t)g_getenv_buf, sizeof(g_getenv_buf));
+    return (r >= 0) ? g_getenv_buf : NULL;
+}
+
+int setenv(const char *name, const char *value, int overwrite)
+{
+    if (!overwrite && getenv(name) != NULL)
+        return 0;
+    return sys_call2(SYS_SETENV, (uint32_t)(uintptr_t)name, (uint32_t)(uintptr_t)value);
+}
+
+int unsetenv(const char *name)
+{
+    return sys_call1(SYS_UNSETENV, (uint32_t)(uintptr_t)name);
+}
+
+/* =========================================================================
+ * <unistd.h>, <fcntl.h>, <sys/stat.h>, <sys/ioctl.h>, <dirent.h>
+ * ========================================================================= */
+ssize_t read(int fd, void *buf, size_t count)
+{
+    return (ssize_t)sys_call3(SYS_READ, (uint32_t)fd, (uint32_t)(uintptr_t)buf, (uint32_t)count);
+}
+
+ssize_t write(int fd, const void *buf, size_t count)
+{
+    return (ssize_t)sys_call3(SYS_WRITE, (uint32_t)fd, (uint32_t)(uintptr_t)buf, (uint32_t)count);
+}
+
+int open(const char *pathname, int flags, ...)
+{
+    return sys_call2(SYS_OPEN, (uint32_t)(uintptr_t)pathname, (uint32_t)flags);
+}
+
+int close(int fd) { return sys_call1(SYS_CLOSE, (uint32_t)fd); }
+
+off_t lseek(int fd, off_t offset, int whence)
+{
+    return (off_t)sys_call3(SYS_LSEEK, (uint32_t)fd, (uint32_t)offset, (uint32_t)whence);
+}
+
+int pipe(int fds[2])
+{
+    return sys_call1(SYS_PIPE, (uint32_t)(uintptr_t)fds);
+}
+
+int unlink(const char *pathname) { return sys_call1(SYS_UNLINK, (uint32_t)(uintptr_t)pathname); }
+int chdir(const char *path)      { return sys_call1(SYS_CHDIR, (uint32_t)(uintptr_t)path); }
+
+char *getcwd(char *buf, size_t size)
+{
+    int r = sys_call2(SYS_GETCWD, (uint32_t)(uintptr_t)buf, (uint32_t)size);
+    return (r >= 0) ? buf : NULL;
+}
+
+pid_t getpid(void) { return (pid_t)sys_call0(SYS_GETPID); }
+int   isatty(int fd) { return (fd >= 0 && fd <= 2) ? 1 : 0; }
+
+unsigned sleep(unsigned seconds)
+{
+    sys_call1(SYS_SLEEP, (uint32_t)(seconds * 60U));
+    return 0;
+}
+
+int usleep(uint32_t usec)
+{
+    uint32_t ticks = usec / 16666U;
+    if (ticks == 0 && usec > 0) ticks = 1;
+    sys_call1(SYS_SLEEP, ticks);
+    return 0;
+}
+
+int stat(const char *pathname, struct stat *st)
+{
+    return sys_call2(SYS_STAT, (uint32_t)(uintptr_t)pathname, (uint32_t)(uintptr_t)st);
+}
+
+int mkdir(const char *pathname, uint32_t mode)
+{
+    (void)mode;
+    return sys_call1(SYS_MKDIR, (uint32_t)(uintptr_t)pathname);
+}
+
+int ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    va_start(ap, request);
+    uint32_t arg = va_arg(ap, uint32_t);
+    va_end(ap);
+    return sys_call3(SYS_IOCTL, (uint32_t)fd, (uint32_t)request, arg);
+}
+
+DIR *opendir(const char *name)
+{
+    struct stat st;
+    if (stat(name, &st) != 0 || !S_ISDIR(st.st_mode))
+        return NULL;
+    DIR *d = (DIR *)malloc(sizeof(DIR));
+    if (!d) return NULL;
+    strncpy(d->path, name, sizeof(d->path) - 1);
+    d->path[sizeof(d->path) - 1] = '\0';
+    d->index = 0;
+    return d;
+}
+
+struct dirent *readdir(DIR *dirp)
+{
+    if (!dirp) return NULL;
+    if (sys_call3(SYS_READDIR, (uint32_t)(uintptr_t)dirp->path, dirp->index,
+                  (uint32_t)(uintptr_t)&dirp->cur) != 0)
+        return NULL;
+    dirp->index++;
+    return &dirp->cur;
+}
+
+int closedir(DIR *dirp)
+{
+    free(dirp);
+    return 0;
+}
+
+int crisp_spawn(const char *path, int argc, char **argv, int wait)
+{
+    return sys_call4(SYS_SPAWN, (uint32_t)(uintptr_t)path, (uint32_t)argc,
+                     (uint32_t)(uintptr_t)argv, wait ? 1U : 0U);
+}
+
+int crisp_spawnp(const char *file, int argc, char **argv, int wait)
+{
+    if (!file || !file[0]) return -1;
+    if (strchr(file, '/'))
+        return crisp_spawn(file, argc, argv, wait);
+
+    const char *path_env = getenv("PATH");
+    if (!path_env) path_env = "/bin";
+
+    char full[128];
+    const char *p = path_env;
+    while (*p) {
+        const char *sep = strchr(p, ':');
+        size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+        if (dlen > 0 && dlen + 1 + strlen(file) < sizeof(full)) {
+            memcpy(full, p, dlen);
+            full[dlen] = '/';
+            strcpy(full + dlen + 1, file);
+            struct stat st;
+            if (stat(full, &st) == 0 && S_ISREG(st.st_mode))
+                return crisp_spawn(full, argc, argv, wait);
+        }
+        if (!sep) break;
+        p = sep + 1;
+    }
+    return -1;
+}
+
+/* =========================================================================
+ * <stdio.h>
+ * ========================================================================= */
+static FILE g_stdin_file  = { STDIN_FILENO,  0, 0 };
+static FILE g_stdout_file = { STDOUT_FILENO, 0, 0 };
+static FILE g_stderr_file = { STDERR_FILENO, 0, 0 };
+
+FILE *stdin  = &g_stdin_file;
+FILE *stdout = &g_stdout_file;
+FILE *stderr = &g_stderr_file;
+
+FILE *fopen(const char *path, const char *mode)
+{
+    int flags = O_RDONLY;
+    if (mode[0] == 'w') flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (mode[0] == 'a') flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (mode[0] == 'r' && mode[1] == '+') flags = O_RDWR;
+
+    int fd = open(path, flags);
+    if (fd < 0) return NULL;
+    FILE *fp = (FILE *)malloc(sizeof(FILE));
+    if (!fp) { close(fd); return NULL; }
+    fp->fd = fd;
+    fp->eof = 0;
+    fp->err = 0;
+    return fp;
+}
+
+int fclose(FILE *fp)
+{
+    if (!fp) return EOF;
+    int r = close(fp->fd);
+    if (fp != stdin && fp != stdout && fp != stderr)
+        free(fp);
+    return r;
+}
+
+size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp)
+{
+    if (!fp || size == 0 || nmemb == 0) return 0;
+    ssize_t n = read(fp->fd, ptr, size * nmemb);
+    if (n <= 0) { fp->eof = 1; return 0; }
+    return (size_t)n / size;
+}
+
+size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp)
+{
+    if (!fp || size == 0 || nmemb == 0) return 0;
+    ssize_t n = write(fp->fd, ptr, size * nmemb);
+    if (n <= 0) { fp->err = 1; return 0; }
+    return (size_t)n / size;
+}
+
+int fgetc(FILE *fp)
+{
+    unsigned char c;
+    if (read(fp->fd, &c, 1) != 1) { fp->eof = 1; return EOF; }
+    return (int)c;
+}
+
+int fputc(int c, FILE *fp)
+{
+    unsigned char ch = (unsigned char)c;
+    return (write(fp->fd, &ch, 1) == 1) ? c : EOF;
+}
+
+char *fgets(char *s, int size, FILE *fp)
+{
+    if (size <= 0) return NULL;
+    int i = 0;
+    while (i + 1 < size) {
+        int c = fgetc(fp);
+        if (c == EOF) {
+            if (i == 0) return NULL;
+            break;
+        }
+        s[i++] = (char)c;
+        if (c == '\n') break;
+    }
+    s[i] = '\0';
+    return s;
+}
+
+int fputs(const char *s, FILE *fp)
+{
+    size_t n = strlen(s);
+    return (write(fp->fd, s, n) == (ssize_t)n) ? 0 : EOF;
+}
+
+int fflush(FILE *fp) { (void)fp; return 0; }
+int feof(FILE *fp)   { return fp ? fp->eof : 1; }
+int getchar(void)    { return fgetc(stdin); }
+int putchar(int c)   { return fputc(c, stdout); }
+
+int puts(const char *s)
+{
+    if (fputs(s, stdout) == EOF) return EOF;
+    return fputc('\n', stdout);
+}
+
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
+{
+    size_t pos = 0;
+    #define EMIT(ch) do { if (pos + 1 < size) buf[pos] = (ch); pos++; } while (0)
+
+    for (; *fmt; fmt++) {
+        if (*fmt != '%') { EMIT(*fmt); continue; }
+        fmt++;
+        char pad = ' ';
+        int width = 0;
+        if (*fmt == '0') { pad = '0'; fmt++; }
+        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+        if (*fmt == 'l') fmt++;
+
+        switch (*fmt) {
+        case 'c':
+            EMIT((char)va_arg(ap, int));
+            break;
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            int slen = (int)strlen(s);
+            while (slen < width) { EMIT(pad); width--; }
+            while (*s) EMIT(*s++);
+            break;
+        }
+        case 'd':
+        case 'i': {
+            int32_t v = va_arg(ap, int32_t);
+            uint32_t u = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
+            char tmp[16]; int n = 0;
+            if (u == 0) tmp[n++] = '0';
+            else while (u) { tmp[n++] = (char)('0' + (u % 10U)); u /= 10U; }
+            if (v < 0) tmp[n++] = '-';
+            while (n < width) tmp[n++] = pad;
+            while (n > 0) EMIT(tmp[--n]);
+            break;
+        }
+        case 'u':
+        case 'x':
+        case 'X': {
+            uint32_t u = va_arg(ap, uint32_t);
+            uint32_t base = (*fmt == 'u') ? 10U : 16U;
+            const char *digs = (*fmt == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+            char tmp[16]; int n = 0;
+            if (u == 0) tmp[n++] = '0';
+            else while (u) { tmp[n++] = digs[u % base]; u /= base; }
+            while (n < width) tmp[n++] = pad;
+            while (n > 0) EMIT(tmp[--n]);
+            break;
+        }
+        case '%':
+            EMIT('%');
+            break;
+        default:
+            EMIT(*fmt);
+            break;
+        }
+    }
+    if (size > 0) buf[pos < size ? pos : size - 1] = '\0';
+    return (int)pos;
+    #undef EMIT
+}
+
+int snprintf(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int fprintf(FILE *fp, const char *fmt, ...)
+{
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    size_t len = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
+    write(fp->fd, tmp, len);
+    return n;
+}
+
+int printf(const char *fmt, ...)
+{
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    size_t len = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
+    write(STDOUT_FILENO, tmp, len);
+    return n;
+}
+
+void perror(const char *s)
+{
+    if (s && s[0]) fprintf(stderr, "%s: error %d\n", s, errno);
+    else fprintf(stderr, "error %d\n", errno);
+}
+
+/* Extra crisp helpers */
+void yield(void) { sys_call0(SYS_YIELD); }
+void sleep_ticks(uint32_t ticks) { sys_call1(SYS_SLEEP, ticks); }
+uint32_t get_ticks(void) { return (uint32_t)sys_call0(SYS_TICKS); }
+int meminfo(sys_meminfo_t *out) { return sys_call1(SYS_MEMINFO, (uint32_t)(uintptr_t)out); }

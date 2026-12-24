@@ -70,7 +70,19 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
         return;
     }
 
-    if (key_up || keycode >= 64)
+    if (key_up)
+        return;
+
+    /* Mac arrow keys -> standard VT100 escape sequences */
+    if (keycode >= 0x3B && keycode <= 0x3E) {
+        static const char arrow_ch[4] = { 'D', 'C', 'B', 'A' }; /* L, R, D, U */
+        ring_push(0x1B);
+        ring_push('[');
+        ring_push(arrow_ch[keycode - 0x3B]);
+        return;
+    }
+
+    if (keycode >= 64)
         return;
 
     char c = g_shift ? mac_ascii_hi[keycode] : mac_ascii_lo[keycode];

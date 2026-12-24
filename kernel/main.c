@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "kalloc.h"
 #include "proc.h"
+#include "env.h"
 
 void kmain(void)
 {
@@ -33,6 +34,7 @@ void kmain(void)
     uint32_t heap_size = heap_end - (uint32_t)(uintptr_t)_kernel_end;
     kalloc_init(_kernel_end, heap_size);
     proc_init();
+    env_init();
 
     bool use_adb = (bi->rom_version != MAC_ROM_VER_PLUS);
 

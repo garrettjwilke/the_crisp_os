@@ -1,17 +1,47 @@
 /*
- * the crisp kernel — TRAP #0 Unix syscall dispatcher
+ * the crisp kernel — TRAP #0 Unix/POSIX syscall dispatcher
  */
 #include "crisp.h"
 #include "syscall.h"
 #include "proc.h"
+#include "env.h"
 #include "vfs.h"
 #include "kalloc.h"
 #include "kstring.h"
 
+/* Lightweight kernel pipe pool (FD numbers 64..79) */
+#define PIPE_MAX      4
+#define PIPE_BUF_SIZE 1024
+#define PIPE_FD_BASE  64
+
+typedef struct {
+    bool     used;
+    uint16_t rpos;
+    uint16_t wpos;
+    uint16_t count;
+    uint8_t  buf[PIPE_BUF_SIZE];
+} kpipe_t;
+
+static kpipe_t g_pipes[PIPE_MAX];
+
+static int pipe_create(int fds[2])
+{
+    for (int i = 0; i < PIPE_MAX; i++) {
+        if (!g_pipes[i].used) {
+            g_pipes[i].used = true;
+            g_pipes[i].rpos = 0;
+            g_pipes[i].wpos = 0;
+            g_pipes[i].count = 0;
+            fds[0] = PIPE_FD_BASE + i * 2;     /* read end */
+            fds[1] = PIPE_FD_BASE + i * 2 + 1; /* write end */
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
-    (void)a4;
-
     switch (num) {
     case SYS_EXIT:
         proc_exit((int)a1);
@@ -27,6 +57,19 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             buf[0] = kbd_getc();
             return 1;
         }
+        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
+            int idx = (fd - PIPE_FD_BASE) / 2;
+            kpipe_t *p = &g_pipes[idx];
+            if (!p->used)
+                return -1;
+            uint32_t got = 0;
+            while (got < len && p->count > 0) {
+                buf[got++] = (char)p->buf[p->rpos];
+                p->rpos = (uint16_t)((p->rpos + 1U) % PIPE_BUF_SIZE);
+                p->count--;
+            }
+            return (int32_t)got;
+        }
         if (fd >= 3)
             return vfs_read(fd - 3, buf, len);
         return -1;
@@ -41,6 +84,19 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
                 kputc(buf[i]);
             return (int32_t)len;
         }
+        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
+            int idx = (fd - PIPE_FD_BASE) / 2;
+            kpipe_t *p = &g_pipes[idx];
+            if (!p->used)
+                return -1;
+            uint32_t put = 0;
+            while (put < len && p->count < PIPE_BUF_SIZE) {
+                p->buf[p->wpos] = (uint8_t)buf[put++];
+                p->wpos = (uint16_t)((p->wpos + 1U) % PIPE_BUF_SIZE);
+                p->count++;
+            }
+            return (int32_t)put;
+        }
         if (fd >= 3)
             return vfs_write(fd - 3, buf, len);
         return -1;
@@ -53,6 +109,11 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
 
     case SYS_CLOSE: {
         int fd = (int)a1;
+        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
+            int idx = (fd - PIPE_FD_BASE) / 2;
+            g_pipes[idx].used = false;
+            return 0;
+        }
         return (fd >= 3) ? vfs_close(fd - 3) : -1;
     }
 
@@ -123,6 +184,66 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_SPAWN:
         return proc_spawn((const char *)(uintptr_t)a1, (int)a2,
                           (char **)(uintptr_t)a3, a4 != 0);
+
+    case SYS_GETENV: {
+        const char *val = env_get((const char *)(uintptr_t)a1);
+        char *out = (char *)(uintptr_t)a2;
+        uint32_t cap = a3;
+        if (!val || !out || cap == 0)
+            return -1;
+        kstrncpy(out, val, cap - 1);
+        out[cap - 1] = '\0';
+        return (int32_t)kstrlen(out);
+    }
+
+    case SYS_SETENV:
+        return env_set((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
+
+    case SYS_UNSETENV:
+        return env_unset((const char *)(uintptr_t)a1);
+
+    case SYS_ENV_AT: {
+        char *kout = (char *)(uintptr_t)a2;
+        char *vout = (char *)(uintptr_t)a3;
+        return env_at((int)a1, kout, ENV_KEY_MAX, vout, ENV_VAL_MAX);
+    }
+
+    case SYS_IOCTL: {
+        uint32_t req = a2;
+        if (req == TIOCGWINSZ) {
+            crisp_winsize_t *ws = (crisp_winsize_t *)(uintptr_t)a3;
+            if (!ws)
+                return -1;
+            uint16_t cols = 64, rows = 24;
+            fb_console_get_size(&cols, &rows);
+            ws->ws_col = cols;
+            ws->ws_row = rows;
+            ws->ws_xpixel = (uint16_t)(cols * 8U);
+            ws->ws_ypixel = (uint16_t)(rows * 14U);
+            return 0;
+        }
+        if (req == CRISP_TTY_RAW || req == CRISP_TTY_COOKED)
+            return 0;
+        return -1;
+    }
+
+    case SYS_STATFS:
+        return vfs_statfs((const char *)(uintptr_t)a1, (vfs_statfs_t *)(uintptr_t)a2);
+
+    case SYS_MOUNT:
+        return vfs_mount((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2,
+                         (const char *)(uintptr_t)a3);
+
+    case SYS_UMOUNT:
+        return vfs_umount((const char *)(uintptr_t)a1);
+
+    case SYS_REBOOT:
+        irq_disable();
+        __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
+        return 0;
+
+    case SYS_PIPE:
+        return pipe_create((int *)(uintptr_t)a1);
 
     default:
         return -1;

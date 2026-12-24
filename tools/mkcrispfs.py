@@ -178,6 +178,12 @@ def main():
                 'arch=m68k\n'
                 'rootfs=crispfs\n'
                 'console=fb0\n')
+    fs.add_file(etc, 'demo.sh',
+                '# the crisp POSIX sh demo script\n'
+                'echo "Running demo.sh on $OS ($SHELL)"\n'
+                'echo "PATH=$PATH"\n'
+                '[ -f /etc/motd ] && echo "Found /etc/motd!"\n'
+                'free\n')
     fs.add_file(home, 'README',
                 'the crisp OS quick start:\n'
                 '  ls -l /\n'
