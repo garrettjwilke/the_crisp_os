@@ -26,6 +26,7 @@ KERNEL_ELF   := $(BUILD)/the_crisp.elf
 KERNEL_BIN   := $(BUILD)/the_crisp.bin
 DISK_DSK     := $(BUILD)/the_crisp_os.dsk
 DISK_HDA     := $(BUILD)/HD00_the_crisp_os.hda
+HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
 
 KERNEL_ASM_SRCS := \
 	kernel/arch/m68k/crt0.S \
@@ -58,9 +59,9 @@ KERNEL_OBJS := \
 
 LIBGCC := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 
-.PHONY: all clean check-toolchain size disasm
+.PHONY: all clean distclean check-toolchain size disasm
 
-all: check-toolchain $(DISK_DSK) $(DISK_HDA) size
+all: check-toolchain $(DISK_DSK) $(DISK_HDA) $(HOME_HDA) size
 
 check-toolchain:
 	@./scripts/setup-toolchain.sh --check "$(TOOLCHAIN)"
@@ -110,7 +111,7 @@ USER_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
                -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
                -Iuser/include -Iuser/libc -Ikernel/include
 
-USER_BINS := hello free bench sh edit
+USER_BINS := hello free bench sh edit setup
 USER_BIN_TARGETS := $(addprefix $(BUILD)/bin/,$(USER_BINS))
 LIBCRISP := $(BUILD)/libcrisp.a
 
@@ -150,12 +151,24 @@ $(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN)
 		--dsk $(DISK_DSK) \
 		--hda $(DISK_HDA)
 
+# Dedicated home disk: created ONLY if missing so OS rebuilds never wipe user data!
+$(HOME_HDA): tools/mkcrispfs.py | $(BUILD)
+	@if [ ! -f "$(HOME_HDA)" ]; then \
+		python3 tools/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
+	fi
+
 size: $(KERNEL_ELF) $(KERNEL_BIN)
 	@$(SIZE) $(KERNEL_ELF)
-	@ls -lh $(KERNEL_BIN) $(DISK_DSK) $(DISK_HDA)
+	@ls -lh $(KERNEL_BIN) $(DISK_DSK) $(DISK_HDA) $(HOME_HDA)
 
 disasm: $(KERNEL_ELF)
 	$(OBJDUMP) -d -S $(KERNEL_ELF) | less
 
+# clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
 clean:
+	rm -rf $(BUILD)/kernel $(BUILD)/user $(BUILD)/bin $(BUILD)/*.o $(BUILD)/*.bin \
+		$(BUILD)/*.elf $(BUILD)/*.map $(BUILD)/rootfs.crispfs $(DISK_DSK) $(DISK_HDA)
+
+# distclean removes everything including HD20_the_crisp_home.hda
+distclean:
 	rm -rf $(BUILD)

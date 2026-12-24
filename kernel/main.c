@@ -7,6 +7,131 @@
 #include "kalloc.h"
 #include "proc.h"
 #include "env.h"
+#include "kstring.h"
+
+/* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
+static void mount_from_etc_mounts(void)
+{
+    int fd = vfs_open("/etc/mounts", O_RDONLY);
+    if (fd < 0)
+        return;
+
+    char buf[1024];
+    int n = vfs_read(fd, buf, sizeof(buf) - 1);
+    vfs_close(fd);
+    if (n <= 0)
+        return;
+    buf[n] = '\0';
+
+    char *p = buf;
+    while (*p) {
+        char *nl = kstrchr(p, '\n');
+        if (nl) *nl = '\0';
+
+        /* Trim leading whitespace */
+        while (*p == ' ' || *p == '\t' || *p == '\r')
+            p++;
+
+        if (*p && *p != '#') {
+            char *dev = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r') p++;
+            if (*p) *p++ = '\0';
+            while (*p == ' ' || *p == '\t') p++;
+
+            char *mp = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r') p++;
+            if (*p) *p++ = '\0';
+            while (*p == ' ' || *p == '\t') p++;
+
+            char *fstype = NULL;
+            if (*p && *p != '#' && *p != '\r') {
+                fstype = p;
+                while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '#') p++;
+                *p = '\0';
+                if (kstrcmp(fstype, "auto") == 0)
+                    fstype = NULL;
+            }
+
+            if (dev[0] && mp[0]) {
+                if (blk_find(dev)) {
+                    vfs_mkdir(mp); /* ok if already exists */
+                    if (vfs_mount(dev, mp, fstype) == 0) {
+                        kprintf("mounts: %s -> %s (%s)\n",
+                                dev, mp, fstype ? fstype : "auto");
+                    } else {
+                        kprintf("mounts: failed %s -> %s\n", dev, mp);
+                    }
+                }
+            }
+        }
+
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+}
+
+static bool load_home_user(char *user_out, size_t cap)
+{
+    int fd = vfs_open("/home/.crisp_user", O_RDONLY);
+    if (fd < 0)
+        return false;
+    int n = vfs_read(fd, user_out, (uint32_t)(cap - 1));
+    vfs_close(fd);
+    if (n <= 0)
+        return false;
+    user_out[n] = '\0';
+    while (n > 0 && (user_out[n - 1] == '\n' || user_out[n - 1] == '\r' || user_out[n - 1] == ' '))
+        user_out[--n] = '\0';
+    return n > 0;
+}
+
+static void init_home_and_xdg(void)
+{
+    if (!vfs_is_mounted("/home")) {
+        env_set("HOME_MOUNTED", "0");
+        env_set("USER", "the crisp");
+        env_set("HOME", "/");
+        kputs("home:   NOT MOUNTED (attach HD20_the_crisp_home.hda on SCSI ID 2)\n");
+        return;
+    }
+
+    char user[32];
+    if (!load_home_user(user, sizeof(user))) {
+        /* Fresh home disk: run standalone /bin/setup CLI tool! */
+        char *argv[2] = { "/bin/setup", NULL };
+        proc_spawn("/bin/setup", 1, argv, true);
+        if (!load_home_user(user, sizeof(user))) {
+            kputs("home:   setup skipped; staying in /home\n");
+            env_set("HOME_MOUNTED", "1");
+            env_set("HOME", "/home");
+            vfs_chdir("/home");
+            return;
+        }
+    }
+
+    char home[64], cfg[80], data[80], cache[80], path[128];
+    kstrcpy(home, "/home/");
+    kstrncpy(home + 6, user, sizeof(home) - 7);
+    home[sizeof(home) - 1] = '\0';
+
+    kstrcpy(cfg, home);   kstrcpy(cfg + kstrlen(cfg), "/.config");
+    kstrcpy(data, home);  kstrcpy(data + kstrlen(data), "/.local/share");
+    kstrcpy(cache, home); kstrcpy(cache + kstrlen(cache), "/.cache");
+    kstrcpy(path, home);  kstrcpy(path + kstrlen(path), "/.local/bin:/bin:/usr/bin:/mnt/bin");
+
+    env_set("USER",            user);
+    env_set("HOME",            home);
+    env_set("HOME_MOUNTED",    "1");
+    env_set("XDG_CONFIG_HOME", cfg);
+    env_set("XDG_DATA_HOME",   data);
+    env_set("XDG_CACHE_HOME",  cache);
+    env_set("PATH",            path);
+
+    if (vfs_chdir(home) != 0)
+        vfs_chdir("/home");
+    kprintf("home:   user '%s' -> %s (XDG ready)\n", user, home);
+}
 
 void kmain(void)
 {
@@ -45,21 +170,23 @@ void kmain(void)
     kbd_init(use_adb);
     irq_enable();
 
-    /* Phase 1: SCSI bus scan & VFS mount */
     scsi_init();
     vfs_init();
 
-    if (vfs_mount("root", "/", "crispfs") == 0) {
+    if (vfs_mount("root", "/", "crispfs") == 0)
         kputs("vfs:    mounted the crisp filesystem (crispfs) on /\n");
-    } else {
+    else
         kputs("vfs:    warning: no crispfs root partition found\n");
-    }
 
-    if (vfs_mount(NULL, "/dev", "devfs") == 0) {
+    if (vfs_mount(NULL, "/dev", "devfs") == 0)
         kputs("vfs:    mounted devfs on /dev\n");
-    }
 
-    /* Show /etc/motd if present on root filesystem */
+    /* Auto-mount disks listed in /etc/mounts (e.g. HD20_the_crisp_home.hda -> /home) */
+    mount_from_etc_mounts();
+
+    /* Initialize user home directory & XDG env (runs /bin/setup on fresh home disk) */
+    init_home_and_xdg();
+
     int fd = vfs_open("/etc/motd", O_RDONLY);
     if (fd >= 0) {
         char buf[256];
@@ -72,6 +199,6 @@ void kmain(void)
         vfs_close(fd);
     }
 
-    kputs("\nType 'help' for commands (supports |, >, >>).\n\n");
+    kputs("\nType 'help' for commands (see /etc/mounts for auto-mounts).\n\n");
     shell_run(bi, &fb);
 }

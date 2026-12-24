@@ -57,7 +57,10 @@ typedef struct {
     crisp_sb_t  sb;
 } crisp_state_t;
 
-static crisp_state_t g_crisp_state;
+#define CRISPFS_MAX_MOUNTS  4
+
+static crisp_state_t g_crisp_states[CRISPFS_MAX_MOUNTS];
+static bool          g_crisp_used[CRISPFS_MAX_MOUNTS];
 static uint8_t       g_sec_buf[512];
 static uint8_t       g_ind_buf[512];
 
@@ -336,9 +339,35 @@ static int crispfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     if (kmemcmp(sb->magic, CRISPFS_MAGIC, 8) != 0)
         return -1;
 
-    g_crisp_state.dev = dev;
-    g_crisp_state.sb = *sb;
-    mnt->fs_data = &g_crisp_state;
+    int slot = -1;
+    for (int i = 0; i < CRISPFS_MAX_MOUNTS; i++) {
+        if (!g_crisp_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+        return -1;
+
+    g_crisp_used[slot] = true;
+    g_crisp_states[slot].dev = dev;
+    g_crisp_states[slot].sb = *sb;
+    mnt->fs_data = &g_crisp_states[slot];
+    return 0;
+}
+
+static int crispfs_umount(vfs_mount_t *mnt)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    if (!st)
+        return 0;
+    for (int i = 0; i < CRISPFS_MAX_MOUNTS; i++) {
+        if (&g_crisp_states[i] == st) {
+            g_crisp_used[i] = false;
+            mnt->fs_data = NULL;
+            break;
+        }
+    }
     return 0;
 }
 
@@ -594,7 +623,7 @@ static int crispfs_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
 const fs_ops_t crispfs_ops = {
     .name     = "crispfs",
     .mount    = crispfs_mount,
-    .umount   = NULL,
+    .umount   = crispfs_umount,
     .stat     = crispfs_stat,
     .readdir  = crispfs_readdir,
     .read     = crispfs_read,

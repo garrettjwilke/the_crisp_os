@@ -20,7 +20,8 @@ static uint16_t  g_cx;
 static uint16_t  g_cy;
 static bool      g_dark = true;
 static bool      g_reverse = false;
-static bool      g_cursor_on = false;
+static bool      g_cursor_on = true;
+static bool      g_cursor_block = false; /* false = underline (default), true = block */
 
 /* VT100 CSI parser state */
 static enum { ESC_NONE, ESC_GOT_ESC, ESC_CSI } g_esc_state;
@@ -41,12 +42,31 @@ static inline uint32_t glyph_invert_flag(bool rev)
     return inv ? 1U : 0U;
 }
 
+/* Toggle cursor by XORing directly on the framebuffer so the character under
+ * the cursor stays visible and is restored losslessly when turned off. */
+static bool g_cursor_drawn = false;
+
 static void draw_cursor_cell(bool on)
 {
-    if (!g_fb.base)
+    if (!g_fb.base || g_cursor_drawn == on)
         return;
-    uint32_t invert = glyph_invert_flag(on ? !g_reverse : g_reverse);
-    fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[0], g_fb.stride, invert);
+    g_cursor_drawn = on;
+    uint8_t *p = cell_ptr(g_cx, g_cy);
+    int start_row = g_cursor_block ? 0 : 12;
+    for (int r = start_row; r < (int)CONSOLE_FONT_H; r++)
+        p[r * g_fb.stride] ^= 0xFFU;
+}
+
+void fb_console_set_cursor_block(bool block)
+{
+    if (g_cursor_block == block)
+        return;
+    bool was_on = g_cursor_on;
+    if (was_on)
+        draw_cursor_cell(false);
+    g_cursor_block = block;
+    if (was_on)
+        draw_cursor_cell(true);
 }
 
 void fb_console_toggle_theme(void)
@@ -73,6 +93,7 @@ void fb_console_clear(void)
 {
     if (!g_fb.base)
         return;
+    g_cursor_drawn = false;
     uint32_t total_longs = ((uint32_t)g_fb.stride * g_fb.height) >> 2;
     fb_clear_asm(g_fb.base, total_longs, g_dark ? 0xFFFFFFFFUL : 0x00000000UL);
     g_cx = 0;
@@ -90,7 +111,8 @@ void fb_console_init(const fb_info_t *fb)
     g_cx = 0;
     g_cy = 0;
     g_reverse = false;
-    g_cursor_on = false;
+    g_cursor_on = true;
+    g_cursor_block = false;
     g_esc_state = ESC_NONE;
     fb_console_clear();
 }
@@ -176,6 +198,13 @@ static void handle_csi(char cmd)
             g_reverse = false;
         else if (g_csi_params[0] == 7)
             g_reverse = true;
+        break;
+    case 'q':
+        /* DECSCUSR: 1/2 = block, 3/4 = underline */
+        if (g_csi_nparams >= 1 && (g_csi_params[0] == 1 || g_csi_params[0] == 2))
+            fb_console_set_cursor_block(true);
+        else
+            fb_console_set_cursor_block(false);
         break;
     default:
         break;

@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <ctype.h>
+#include <crisp_tty.h>
 #include "../../kernel/include/syscall.h"
 
 extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
@@ -218,26 +219,6 @@ static void exec_line(const char *raw)
     }
 }
 
-static void read_tty_line(char *buf, size_t cap)
-{
-    size_t len = 0;
-    for (;;) {
-        int c = getchar();
-        if (c == EOF || c == '\n' || c == '\r') {
-            putchar('\n');
-            buf[len] = '\0';
-            return;
-        }
-        if ((c == '\b' || c == 0x7F) && len > 0) {
-            len--;
-            putchar('\b');
-        } else if (isprint(c) && len + 1 < cap) {
-            buf[len++] = (char)c;
-            putchar(c);
-        }
-    }
-}
-
 int main(int argc, char **argv)
 {
     /* sh -c "commands" */
@@ -268,10 +249,12 @@ int main(int argc, char **argv)
     printf("the crisp POSIX sh (pid=%d, type 'exit' to return)\n", (int)getpid());
     char line[256];
     char cwd[128];
+    char prompt[144];
     for (;;) {
         if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
-        printf("sh:%s$ ", cwd);
-        read_tty_line(line, sizeof(line));
+        snprintf(prompt, sizeof(prompt), "sh:%s$ ", cwd);
+        if (crisp_readline(prompt, line, sizeof(line), NULL) < 0)
+            continue;
         exec_line(line);
     }
 }

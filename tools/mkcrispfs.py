@@ -148,17 +148,26 @@ class CrispFSBuilder:
 
 def main():
     import os
-    ap = argparse.ArgumentParser(description='Create a crispfs root partition image')
+    ap = argparse.ArgumentParser(description='Create a crispfs partition image')
     ap.add_argument('--out', required=True)
     ap.add_argument('--blocks', type=int, default=8192, help='Total 512B blocks (default 8192 = 4 MB)')
+    ap.add_argument('--inodes', type=int, default=512, help='Total inodes (default 512)')
     ap.add_argument('--bin-dir', default=None, help='Directory of compiled CRX1 binaries to install in /bin')
+    ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     a = ap.parse_args()
 
-    fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=512)
+    fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=a.inodes)
+    if a.empty:
+        raw = fs.finalize()
+        open(a.out, 'wb').write(raw)
+        print(f'mkcrispfs: wrote empty {a.out} ({len(raw) // 1024} KB, {a.blocks} blocks, crispfs)')
+        return
+
     bin_dir = fs.mkdir(1, 'bin')
     fs.mkdir(1, 'dev')
     etc = fs.mkdir(1, 'etc')
     home = fs.mkdir(1, 'home')
+    fs.mkdir(1, 'apps')
     fs.mkdir(1, 'mnt')
     fs.mkdir(1, 'tmp')
 
@@ -178,6 +187,16 @@ def main():
                 'arch=m68k\n'
                 'rootfs=crispfs\n'
                 'console=fb0\n')
+    fs.add_file(etc, 'mounts',
+                '# the crisp OS - automatic boot mounts\n'
+                '# Format: <device> <mountpoint> [fstype]\n'
+                '#   fstype can be crispfs, fat, or auto\n'
+                '# Examples:\n'
+                '#   /dev/sd1  /apps  crispfs\n'
+                '#   /dev/sd2  /home  crispfs\n'
+                '#   /dev/sd3  /mnt   fat\n'
+                '\n'
+                '/dev/sd2  /home  crispfs\n')
     fs.add_file(etc, 'demo.sh',
                 '# the crisp POSIX sh demo script\n'
                 'echo "Running demo.sh on $OS ($SHELL)"\n'

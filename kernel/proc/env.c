@@ -16,12 +16,13 @@ static env_var_t g_env[ENV_MAX_VARS];
 void env_init(void)
 {
     kmemset(g_env, 0, sizeof(g_env));
-    env_set("PATH",  "/bin:/usr/bin:/mnt/bin");
-    env_set("HOME",  "/home");
-    env_set("SHELL", "/bin/sh");
-    env_set("TERM",  "vt100");
-    env_set("USER",  "root");
-    env_set("OS",    "the crisp");
+    env_set("PATH",         "/bin:/usr/bin:/mnt/bin");
+    env_set("HOME",         "/");
+    env_set("SHELL",        "/bin/sh");
+    env_set("TERM",         "vt100");
+    env_set("USER",         "the crisp");
+    env_set("OS",           "the crisp");
+    env_set("HOME_MOUNTED", "0");
 }
 
 const char *env_get(const char *key)

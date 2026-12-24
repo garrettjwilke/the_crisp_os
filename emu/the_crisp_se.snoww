@@ -22,7 +22,9 @@
       "Disk": "../build/HD00_the_crisp_os.hda"
     },
     "None",
-    "None",
+    {
+      "Disk": "../build/HD20_the_crisp_home.hda"
+    },
     "None",
     "None",
     "None",

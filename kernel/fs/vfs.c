@@ -229,6 +229,17 @@ const vfs_mount_t *vfs_get_mount(int index)
     return &g_mounts[index];
 }
 
+bool vfs_is_mounted(const char *mountpoint)
+{
+    char mp[VFS_MAX_PATH];
+    vfs_resolve_path(mountpoint, mp, sizeof(mp));
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mp) == 0)
+            return true;
+    }
+    return false;
+}
+
 int vfs_chdir(const char *path)
 {
     char abs[VFS_MAX_PATH];

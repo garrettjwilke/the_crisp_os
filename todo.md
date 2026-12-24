@@ -60,14 +60,11 @@ Before building a desktop environment or any GUI apps, we must design and build 
 Before jumping into networking or graphics, the console, shell, and POSIX foundation need to feel rock-solid and pleasant to use every day.
 
 ### Home Directory & XDG Environment (Single-User, Familiar Layout)
-- [ ] **Single-user `/home` experience**: keep the user's files front-and-center while keeping OS internals (`/bin`, `/dev`, `/etc`) tucked out of immediate view (shell starts in `$HOME`, File Browser defaults to `$HOME`).
-- [ ] **XDG directory hierarchy & dotfiles** (pre-created in `mkcrispfs.py` and/or on first boot):
-  - `/home/.profile` and `/home/.shrc` (or `/home/.bashrc` alias) — automatically sourced by the shell on startup so users can customize `PATH`, theme, prompt, and aliases.
-  - `/home/.config/` (`XDG_CONFIG_HOME`) — user configs & `mimeapps.list`.
-  - `/home/.local/bin/` — user-installed binaries, included in default `PATH=/home/.local/bin:/bin:/usr/bin:/mnt/bin`.
-  - `/home/.local/share/` (`XDG_DATA_HOME`) and `/home/.cache/` (`XDG_CACHE_HOME`).
-- [ ] **Tilde (`~`) expansion in shell**: expand `~` and `~/...` to `$HOME` everywhere (`cd ~`, `ls ~/.config`, `edit ~/.profile`).
-- [ ] **Default XDG env vars**: export `HOME=/home`, `XDG_CONFIG_HOME=/home/.config`, `XDG_DATA_HOME=/home/.local/share`, `XDG_CACHE_HOME=/home/.cache` in `env_init()`.
+- [x] **Separate home disk (`HD20_the_crisp_home.hda`) & `/etc/mounts`**: dedicated 8 MB `crispfs` home disk on SCSI ID 2 (preserved across `make clean`), auto-mounted on boot via human-readable `/etc/mounts`.
+- [x] **First-boot CLI setup (`/bin/setup`)**: prompts for lowercase username (`a-z`, `0-9`, `-`, `_`, spaces auto-converted to `_`), stores username exclusively in `/home/.crisp_user`, creates `/home/<username>` + full XDG layout (`.config`, `.config/mimeapps.list`, `.local/bin`, `.local/share`, `.cache`, `.profile`, `.bashrc`, `Documents`).
+- [x] **Single-user `/home` experience**: shell opens in `$HOME` (`<username>:~# `), or clearly displays `the crisp (no home):/# ` if `HD20_the_crisp_home.hda` is not attached.
+- [x] **Tilde (`~`) expansion in shell**: expands `~` and `~/...` to `$HOME` everywhere (`cd ~`, `ls ~/.config`, `edit ~/.profile`).
+- [x] **Default XDG env vars & `~/.profile` sourcing**: exports `USER`, `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, prepends `~/.local/bin` to `PATH`, and sources `~/.profile` on login.
 
 ### Known Bugs & Missing Shell Features
 - [x] **Fix bare `KEY=VALUE` assignments in boot shell** (`PATH=/test:$PATH` now works directly!).

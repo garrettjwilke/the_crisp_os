@@ -690,6 +690,16 @@ static int tokenize_stage(const char *stage, char *pool, size_t pool_cap,
         char *tok_start = pool + ppos;
         bool had_quotes = false;
 
+        /* Tilde expansion: leading ~ or ~/... expands to $HOME */
+        if (*p == '~' && (p[1] == '\0' || p[1] == '/' || p[1] == ' ' || p[1] == '\t')) {
+            const char *home = env_get("HOME");
+            if (home) {
+                while (*home && ppos + 1 < pool_cap)
+                    pool[ppos++] = *home++;
+                p++;
+            }
+        }
+
         while (*p && *p != ' ' && *p != '\t' && *p != '>' && *p != '<') {
             if (*p == '\'') {
                 had_quotes = true;
@@ -845,11 +855,13 @@ static int run_single(const char *stage, cmd_io_t *io)
     if (argc == 0)
         return 0;
 
-    /* Handle bare KEY=VALUE assignment (e.g. PATH=/test:$PATH) */
+    /* Handle bare KEY=VALUE assignment (e.g. PATH=/test:$PATH, CURSOR=block, PS1=...) */
     if (argc == 1 && is_valid_var_assign(argv[0])) {
         char *eq = kstrchr(argv[0], '=');
         *eq = '\0';
         env_set(argv[0], eq + 1);
+        if (kstrcmp(argv[0], "CURSOR") == 0)
+            fb_console_set_cursor_block(kstrcmp(eq + 1, "block") == 0);
         return 0;
     }
 
@@ -904,7 +916,12 @@ static int run_single(const char *stage, cmd_io_t *io)
     } else if (kstrcmp(c, "export") == 0) {
         for (int i = 1; i < argc; i++) {
             char *eq = kstrchr(argv[i], '=');
-            if (eq) { *eq = '\0'; env_set(argv[i], eq + 1); }
+            if (eq) {
+                *eq = '\0';
+                env_set(argv[i], eq + 1);
+                if (kstrcmp(argv[i], "CURSOR") == 0)
+                    fb_console_set_cursor_block(kstrcmp(eq + 1, "block") == 0);
+            }
         }
     } else if (kstrcmp(c, "unset") == 0) {
         for (int i = 1; i < argc; i++) env_unset(argv[i]);
@@ -1371,17 +1388,99 @@ static void read_line(const char *prompt, char *buf, size_t cap)
     }
 }
 
+static void format_prompt(char *out, size_t cap)
+{
+    const char *user = env_get("USER");
+    const char *home = env_get("HOME");
+    const char *cwd  = vfs_getcwd();
+    bool home_ok = (env_get("HOME_MOUNTED") && kstrcmp(env_get("HOME_MOUNTED"), "1") == 0);
+    if (!user || !user[0]) user = "the crisp";
+
+    /* Build tilde-collapsed cwd */
+    char short_cwd[VFS_MAX_PATH];
+    if (home_ok && home && kstrlen(home) > 1 &&
+        kstrncmp(cwd, home, kstrlen(home)) == 0 &&
+        (cwd[kstrlen(home)] == '\0' || cwd[kstrlen(home)] == '/')) {
+        kstrcpy(short_cwd, "~");
+        kstrncpy(short_cwd + 1, cwd + kstrlen(home), sizeof(short_cwd) - 2);
+        short_cwd[sizeof(short_cwd) - 1] = '\0';
+    } else {
+        kstrncpy(short_cwd, cwd, sizeof(short_cwd) - 1);
+        short_cwd[sizeof(short_cwd) - 1] = '\0';
+    }
+
+    const char *ps1 = home_ok ? env_get("PS1") : NULL;
+    if (!ps1 || !ps1[0]) {
+        kstrncpy(out, user, cap - 1);
+        out[cap - 1] = '\0';
+        if (!home_ok && kstrlen(out) + 12 < cap)
+            kstrcpy(out + kstrlen(out), " (no home)");
+        if (kstrlen(out) + 2 < cap)
+            kstrcpy(out + kstrlen(out), ":");
+        if (kstrlen(out) + kstrlen(short_cwd) + 3 < cap) {
+            kstrcpy(out + kstrlen(out), short_cwd);
+            kstrcpy(out + kstrlen(out), "# ");
+        }
+        return;
+    }
+
+    /* Expand PS1 escapes: \u (user), \w (cwd with ~), \h (hostname) */
+    size_t pos = 0;
+    for (const char *p = ps1; *p && pos + 1 < cap; p++) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            const char *rep = NULL;
+            if (*p == 'u') rep = user;
+            else if (*p == 'w') rep = short_cwd;
+            else if (*p == 'h') rep = "the-crisp";
+            if (rep) {
+                while (*rep && pos + 1 < cap)
+                    out[pos++] = *rep++;
+            } else {
+                out[pos++] = *p;
+            }
+        } else {
+            out[pos++] = *p;
+        }
+    }
+    out[pos] = '\0';
+}
+
+static void source_if_exists(const char *path)
+{
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) == 0 && S_ISREG(st.mode)) {
+        char *sargv[2] = { "source", (char *)path };
+        cmd_io_t io = { NULL, 0, NULL, 0, 0, -1 };
+        cmd_source(&io, 2, sargv);
+    }
+}
+
 void shell_run(const boot_info_t *bi, const fb_info_t *fb)
 {
     g_bi = bi;
     g_fb = fb;
 
+    /* Source ~/.profile and ~/.bashrc on startup when home is mounted */
+    const char *hm = env_get("HOME_MOUNTED");
+    if (hm && kstrcmp(hm, "1") == 0) {
+        const char *home = env_get("HOME");
+        if (home) {
+            char rc[VFS_MAX_PATH];
+            kstrcpy(rc, home);
+            kstrcpy(rc + kstrlen(rc), "/.profile");
+            source_if_exists(rc);
+
+            kstrcpy(rc, home);
+            kstrcpy(rc + kstrlen(rc), "/.bashrc");
+            source_if_exists(rc);
+        }
+    }
+
     char line[LINE_MAX];
-    char prompt[VFS_MAX_PATH + 16];
+    char prompt[VFS_MAX_PATH + 32];
     for (;;) {
-        kstrcpy(prompt, "the crisp:");
-        kstrncpy(prompt + 10, vfs_getcwd(), VFS_MAX_PATH - 1);
-        kstrcpy(prompt + kstrlen(prompt), "# ");
+        format_prompt(prompt, sizeof(prompt));
         read_line(prompt, line, sizeof(line));
         execute_line(line);
     }

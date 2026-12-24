@@ -93,6 +93,7 @@ void vfs_init(void);
 int  vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type);
 int  vfs_umount(const char *mountpoint);
 const vfs_mount_t *vfs_get_mount(int index);
+bool               vfs_is_mounted(const char *mountpoint);
 
 /* Path & working directory */
 const char *vfs_getcwd(void);

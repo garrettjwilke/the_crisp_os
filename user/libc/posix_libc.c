@@ -19,6 +19,7 @@
 #include "sys/ioctl.h"
 #include "dirent.h"
 #include "stdio.h"
+#include "crisp_tty.h"
 #include "../../kernel/include/syscall.h"
 
 /* Raw TRAP #0 stubs from crt0.S */
@@ -593,3 +594,107 @@ void yield(void) { sys_call0(SYS_YIELD); }
 void sleep_ticks(uint32_t ticks) { sys_call1(SYS_SLEEP, ticks); }
 uint32_t get_ticks(void) { return (uint32_t)sys_call0(SYS_TICKS); }
 int meminfo(sys_meminfo_t *out) { return sys_call1(SYS_MEMINFO, (uint32_t)(uintptr_t)out); }
+
+/* =========================================================================
+ * <crisp_tty.h> — Shared consistent CLI line editor
+ * ========================================================================= */
+static void tty_redraw(const char *prompt, const char *buf, size_t len, size_t cursor)
+{
+    fputs("\x1b[?25l\r", stdout);
+    if (prompt)
+        fputs(prompt, stdout);
+    if (len > 0)
+        write(STDOUT_FILENO, buf, len);
+    fputs("\x1b[K", stdout);
+    size_t back = len - cursor;
+    if (back > 0)
+        printf("\x1b[%uD", (uint32_t)back);
+    fputs("\x1b[?25h", stdout);
+}
+
+int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_t filter)
+{
+    if (!buf || cap == 0)
+        return -1;
+    size_t len = 0;
+    size_t cursor = 0;
+    buf[0] = '\0';
+
+    if (prompt)
+        fputs(prompt, stdout);
+    fputs("\x1b[?25h", stdout);
+
+    for (;;) {
+        int c = getchar();
+        if (c == EOF) {
+            buf[len] = '\0';
+            return -1;
+        }
+        if (c == '\r' || c == '\n') {
+            fputs("\x1b[?25l\n\x1b[?25h", stdout);
+            buf[len] = '\0';
+            return (int)len;
+        }
+        if (c == 0x03) { /* Ctrl-C */
+            fputs("\x1b[?25l^C\n\x1b[?25h", stdout);
+            buf[0] = '\0';
+            return -1;
+        }
+        if (c == 0x01) { /* Ctrl-A: start of line */
+            cursor = 0;
+            tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x05) { /* Ctrl-E: end of line */
+            cursor = len;
+            tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x0B) { /* Ctrl-K: kill to end */
+            len = cursor;
+            buf[len] = '\0';
+            tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x15) { /* Ctrl-U: clear line */
+            len = 0;
+            cursor = 0;
+            buf[0] = '\0';
+            tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x17) { /* Ctrl-W: delete previous word */
+            size_t old = cursor;
+            while (cursor > 0 && buf[cursor - 1] == ' ') cursor--;
+            while (cursor > 0 && buf[cursor - 1] != ' ') cursor--;
+            size_t del = old - cursor;
+            if (del > 0) {
+                memmove(buf + cursor, buf + old, len - old + 1);
+                len -= del;
+                tty_redraw(prompt, buf, len, cursor);
+            }
+        } else if (c == '\b' || c == 0x7F) {
+            if (cursor > 0) {
+                memmove(buf + cursor - 1, buf + cursor, len - cursor + 1);
+                cursor--;
+                len--;
+                tty_redraw(prompt, buf, len, cursor);
+            }
+        } else if (c == 0x1B) {
+            if (getchar() == '[') {
+                int c2 = getchar();
+                if (c2 == 'D' && cursor > 0) {
+                    cursor--;
+                    tty_redraw(prompt, buf, len, cursor);
+                } else if (c2 == 'C' && cursor < len) {
+                    cursor++;
+                    tty_redraw(prompt, buf, len, cursor);
+                }
+            }
+        } else if (isprint(c)) {
+            int out_c = filter ? filter(c) : c;
+            if (out_c && len + 1 < cap) {
+                memmove(buf + cursor + 1, buf + cursor, len - cursor + 1);
+                buf[cursor++] = (char)out_c;
+                len++;
+                if (cursor == len) {
+                    putchar(out_c);
+                } else {
+                    tty_redraw(prompt, buf, len, cursor);
+                }
+            }
+        }
+    }
+}
