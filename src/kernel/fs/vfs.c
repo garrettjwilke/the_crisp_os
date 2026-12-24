@@ -273,6 +273,29 @@ int vfs_readdir(const char *path, uint32_t index, vfs_dirent_t *out)
     return mnt->ops->readdir(mnt, rel, index, out);
 }
 
+int vfs_readdir_batch(const char *path, uint32_t start_index, vfs_dirent_t *out, uint32_t max_count)
+{
+    if (!out || max_count == 0)
+        return 0;
+    char abs[VFS_MAX_PATH];
+    const char *rel = NULL;
+    vfs_resolve_path(path, abs, sizeof(abs));
+    vfs_mount_t *mnt = find_mount(abs, &rel);
+    if (!mnt || !mnt->ops)
+        return -1;
+    if (mnt->ops->readdir_batch)
+        return mnt->ops->readdir_batch(mnt, rel, start_index, out, max_count);
+    if (!mnt->ops->readdir)
+        return -1;
+    uint32_t got = 0;
+    while (got < max_count) {
+        if (mnt->ops->readdir(mnt, rel, start_index + got, &out[got]) != 0)
+            break;
+        got++;
+    }
+    return (int)got;
+}
+
 int vfs_mkdir(const char *path)
 {
     char abs[VFS_MAX_PATH];

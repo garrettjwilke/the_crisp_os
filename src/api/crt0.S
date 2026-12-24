@@ -8,10 +8,10 @@ _start:
 	move.l	8(%sp),-(%sp)		| argc
 	jsr	main
 	addq.l	#8,%sp
-	| Exit with main()'s return value in d0
-	move.l	%d0,%d1
-	moveq	#1,%d0			| SYS_EXIT
-	trap	#0
+	| Exit via libc exit() so buffered stdout is flushed
+	move.l	%d0,-(%sp)
+	jsr	exit
+	addq.l	#4,%sp
 	rts
 
 	.text

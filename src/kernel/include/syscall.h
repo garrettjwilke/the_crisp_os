@@ -55,6 +55,7 @@
 #define SYS_WIFI_SCAN   47
 #define SYS_WIFI_JOIN   48
 #define SYS_WIFI_INFO   49
+#define SYS_GETDENTS    50
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16

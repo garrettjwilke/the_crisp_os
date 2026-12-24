@@ -96,6 +96,7 @@ void tui_shutdown(void)
     tui_reverse(0);
     tui_cursor(1);
     tui_clear();
+    fflush(stdout);
     ioctl(STDIN_FILENO, CRISP_TTY_COOKED, 0);
     g_tui_on = 0;
 }
@@ -352,6 +353,7 @@ void tui_busy(const char *title, const char *message)
     tui_box(4, 2, 8, g_scr.cols - 4, title);
     tui_text(6, 4, g_scr.cols - 8, message ? message : "");
     tui_footer("Please wait");
+    fflush(stdout);
 }
 
 void tui_message(const char *title, const char *message)

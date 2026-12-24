@@ -299,16 +299,30 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     if (hdr.bss_size > 0)
         kmemset(base + load_bytes, 0, hdr.bss_size);
 
-    for (uint32_t i = 0; i < hdr.reloc_count; i++) {
-        uint32_t roff = 0;
-        if (vfs_read(fd, &roff, 4) != 4 || roff + 4 > load_bytes) {
+    /* Read and apply relocations in 64-entry (256-byte) batches instead of 4B/call */
+    uint32_t rel_rem = hdr.reloc_count;
+    uint32_t rel_buf[64];
+    while (rel_rem > 0) {
+        uint32_t chunk = (rel_rem > 64U) ? 64U : rel_rem;
+        uint32_t nbytes = chunk * 4U;
+        if (vfs_read(fd, rel_buf, nbytes) != (int)nbytes) {
             kalloc_free_pid(pid);
             vfs_close(fd);
             preempt_enable();
             return -6;
         }
-        uint32_t *target = (uint32_t *)(base + roff);
-        *target += (uint32_t)(uintptr_t)base;
+        for (uint32_t i = 0; i < chunk; i++) {
+            uint32_t roff = rel_buf[i];
+            if (roff + 4 > load_bytes) {
+                kalloc_free_pid(pid);
+                vfs_close(fd);
+                preempt_enable();
+                return -6;
+            }
+            uint32_t *target = (uint32_t *)(base + roff);
+            *target += (uint32_t)(uintptr_t)base;
+        }
+        rel_rem -= chunk;
     }
     vfs_close(fd);
 

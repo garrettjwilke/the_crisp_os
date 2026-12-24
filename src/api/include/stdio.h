@@ -13,7 +13,9 @@ typedef struct _CRISP_FILE {
     int  err;
     int  rbuf_pos;
     int  rbuf_len;
+    int  wbuf_len;
     char rbuf[512];
+    char wbuf[256];
 } FILE;
 
 extern FILE *stdin;

@@ -910,9 +910,12 @@ static int run_single(const char *stage, cmd_io_t *io)
         for (int i = 1; i < argc && hargc < 3; i++)
             hargv[hargc++] = argv[i];
         hargv[hargc] = NULL;
-        const char *hbin = arch_is_68020() ? "/bin020/crisp-help" : "/bin/crisp-help";
-        vfs_stat_t hst;
-        if (vfs_stat(hbin, &hst) != 0) hbin = "/bin/crisp-help";
+        const char *hbin = "/bin/crisp-help";
+        if (arch_is_68020()) {
+            vfs_stat_t hst;
+            if (vfs_stat("/bin020/crisp-help", &hst) == 0)
+                hbin = "/bin020/crisp-help";
+        }
         syscall_set_stdio(io->in_buf, io->in_len,
                           io->out_buf, &io->out_len, io->out_cap,
                           io->redir_fd);

@@ -163,7 +163,11 @@ void _exit(int status)
     for (;;) {}
 }
 
-void exit(int status) { _exit(status); }
+void exit(int status)
+{
+    fflush(stdout);
+    _exit(status);
+}
 void abort(void) { _exit(134); }
 int  abs(int x) { return x < 0 ? -x : x; }
 
@@ -310,17 +314,25 @@ DIR *opendir(const char *name)
     strncpy(d->path, name, sizeof(d->path) - 1);
     d->path[sizeof(d->path) - 1] = '\0';
     d->index = 0;
+    d->buf_pos = 0;
+    d->buf_len = 0;
     return d;
 }
 
 struct dirent *readdir(DIR *dirp)
 {
     if (!dirp) return NULL;
-    if (sys_call3(SYS_READDIR, (uint32_t)(uintptr_t)dirp->path, dirp->index,
-                  (uint32_t)(uintptr_t)&dirp->cur) != 0)
-        return NULL;
-    dirp->index++;
-    return &dirp->cur;
+    if (dirp->buf_pos >= dirp->buf_len) {
+        int n = sys_call4(SYS_GETDENTS, (uint32_t)(uintptr_t)dirp->path,
+                          dirp->index, (uint32_t)(uintptr_t)dirp->buf,
+                          DIR_BATCH_MAX);
+        if (n <= 0)
+            return NULL;
+        dirp->buf_pos = 0;
+        dirp->buf_len = (uint32_t)n;
+        dirp->index += (uint32_t)n;
+    }
+    return &dirp->buf[dirp->buf_pos++];
 }
 
 int closedir(DIR *dirp)
@@ -366,13 +378,58 @@ int crisp_spawnp(const char *file, int argc, char **argv, int wait)
 /* =========================================================================
  * <stdio.h>
  * ========================================================================= */
-static FILE g_stdin_file  = { STDIN_FILENO,  0, 0, 0, 0, {0} };
-static FILE g_stdout_file = { STDOUT_FILENO, 0, 0, 0, 0, {0} };
-static FILE g_stderr_file = { STDERR_FILENO, 0, 0, 0, 0, {0} };
+static FILE g_stdin_file  = { STDIN_FILENO,  0, 0, 0, 0, 0, {0}, {0} };
+static FILE g_stdout_file = { STDOUT_FILENO, 0, 0, 0, 0, 0, {0}, {0} };
+static FILE g_stderr_file = { STDERR_FILENO, 0, 0, 0, 0, 0, {0}, {0} };
 
 FILE *stdin  = &g_stdin_file;
 FILE *stdout = &g_stdout_file;
 FILE *stderr = &g_stderr_file;
+
+int fflush(FILE *fp)
+{
+    if (!fp)
+        fp = stdout;
+    if (fp->wbuf_len > 0) {
+        ssize_t n = write(fp->fd, fp->wbuf, (size_t)fp->wbuf_len);
+        fp->wbuf_len = 0;
+        if (n < 0) {
+            fp->err = 1;
+            return EOF;
+        }
+    }
+    return 0;
+}
+
+static int stdio_write_buf(FILE *fp, const char *buf, size_t len)
+{
+    if (!fp || len == 0)
+        return 0;
+    if (fp->fd == STDERR_FILENO)
+        return (write(fp->fd, buf, len) == (ssize_t)len) ? 0 : EOF;
+
+    if (len >= sizeof(fp->wbuf)) {
+        if (fflush(fp) == EOF)
+            return EOF;
+        return (write(fp->fd, buf, len) == (ssize_t)len) ? 0 : EOF;
+    }
+
+    if ((size_t)fp->wbuf_len + len > sizeof(fp->wbuf)) {
+        if (fflush(fp) == EOF)
+            return EOF;
+    }
+
+    memcpy(fp->wbuf + fp->wbuf_len, buf, len);
+    fp->wbuf_len += (int)len;
+
+    if (fp->fd == STDOUT_FILENO) {
+        for (size_t i = 0; i < len; i++) {
+            if (buf[i] == '\n')
+                return fflush(fp);
+        }
+    }
+    return 0;
+}
 
 FILE *fopen(const char *path, const char *mode)
 {
@@ -390,12 +447,14 @@ FILE *fopen(const char *path, const char *mode)
     fp->err = 0;
     fp->rbuf_pos = 0;
     fp->rbuf_len = 0;
+    fp->wbuf_len = 0;
     return fp;
 }
 
 int fclose(FILE *fp)
 {
     if (!fp) return EOF;
+    fflush(fp);
     int r = close(fp->fd);
     if (fp != stdin && fp != stdout && fp != stderr)
         free(fp);
@@ -413,16 +472,20 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp)
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp)
 {
     if (!fp || size == 0 || nmemb == 0) return 0;
-    ssize_t n = write(fp->fd, ptr, size * nmemb);
-    if (n <= 0) { fp->err = 1; return 0; }
-    return (size_t)n / size;
+    size_t total = size * nmemb;
+    if (stdio_write_buf(fp, (const char *)ptr, total) != 0) {
+        fp->err = 1;
+        return 0;
+    }
+    return nmemb;
 }
 
 int fgetc(FILE *fp)
 {
     if (!fp) return EOF;
-    /* Interactive stdin stays unbuffered; regular files use 512B read buffer */
+    /* Interactive stdin stays unbuffered; flush stdout first so prompts appear */
     if (fp->fd == STDIN_FILENO) {
+        fflush(stdout);
         unsigned char c;
         if (read(fp->fd, &c, 1) != 1) { fp->eof = 1; return EOF; }
         return (int)c;
@@ -438,8 +501,20 @@ int fgetc(FILE *fp)
 
 int fputc(int c, FILE *fp)
 {
+    if (!fp) return EOF;
     unsigned char ch = (unsigned char)c;
-    return (write(fp->fd, &ch, 1) == 1) ? c : EOF;
+    if (fp->fd == STDERR_FILENO)
+        return (write(fp->fd, &ch, 1) == 1) ? c : EOF;
+    if (fp->wbuf_len >= (int)sizeof(fp->wbuf)) {
+        if (fflush(fp) == EOF)
+            return EOF;
+    }
+    fp->wbuf[fp->wbuf_len++] = (char)ch;
+    if ((fp->fd == STDOUT_FILENO && ch == '\n') || fp->wbuf_len >= (int)sizeof(fp->wbuf)) {
+        if (fflush(fp) == EOF)
+            return EOF;
+    }
+    return c;
 }
 
 char *fgets(char *s, int size, FILE *fp)
@@ -462,10 +537,9 @@ char *fgets(char *s, int size, FILE *fp)
 int fputs(const char *s, FILE *fp)
 {
     size_t n = strlen(s);
-    return (write(fp->fd, s, n) == (ssize_t)n) ? 0 : EOF;
+    return stdio_write_buf(fp, s, n);
 }
 
-int fflush(FILE *fp) { (void)fp; return 0; }
 int feof(FILE *fp)   { return fp ? fp->eof : 1; }
 int getchar(void)    { return fgetc(stdin); }
 int putchar(int c)   { return fputc(c, stdout); }
@@ -564,7 +638,7 @@ int fprintf(FILE *fp, const char *fmt, ...)
     int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
     size_t len = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
-    write(fp->fd, tmp, len);
+    stdio_write_buf(fp, tmp, len);
     return n;
 }
 
@@ -576,7 +650,7 @@ int printf(const char *fmt, ...)
     int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
     size_t len = (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1;
-    write(STDOUT_FILENO, tmp, len);
+    stdio_write_buf(stdout, tmp, len);
     return n;
 }
 
@@ -601,12 +675,13 @@ static void tty_redraw(const char *prompt, const char *buf, size_t len, size_t c
     if (prompt)
         fputs(prompt, stdout);
     if (len > 0)
-        write(STDOUT_FILENO, buf, len);
+        fwrite(buf, 1, len, stdout);
     fputs("\x1b[K", stdout);
     size_t back = len - cursor;
     if (back > 0)
         printf("\x1b[%uD", (uint32_t)back);
     fputs("\x1b[?25h", stdout);
+    fflush(stdout);
 }
 
 int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_t filter)

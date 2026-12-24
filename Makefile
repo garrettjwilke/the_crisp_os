@@ -179,7 +179,8 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 # ---- the crisp shared API & POSIX library (src/api/) ----
 
 APP_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
-              -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
+              -fno-store-merging -fomit-frame-pointer -ffunction-sections -fdata-sections \
+              -Wall -Wextra -Werror \
               -Isrc/api/include -Isrc/api -Isrc/kernel/include
 
 $(OBJROOT)/src/api/crt0.o: src/api/crt0.S | $(OBJROOT)
@@ -214,7 +215,7 @@ $(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJ
 $(OBJROOT)/bin/%: src/apps/%/main.c $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
 	$(CC) $(APP_CFLAGS) -c $< -o $(OBJROOT)/src/apps/$*/main.o
-	$(LD) -q --no-warn-rwx-segments -T src/api/app.ld \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
 		$(OBJROOT)/src/api/crt0.o $(OBJROOT)/src/apps/$*/main.o $(LIBCRISP) $(LIBGCC) \
 		-o $(OBJROOT)/src/apps/$*/$*.elf
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@

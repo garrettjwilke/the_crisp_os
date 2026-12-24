@@ -67,8 +67,8 @@
 static blk_dev_t g_devs[BLK_MAX_DEVS];
 static int       g_dev_count;
 
-/* 16-sector (8 KB) LRU block cache — eliminates redundant SCSI reads */
-#define BCACHE_SLOTS 16
+/* 64-sector (32 KB) LRU block cache — eliminates redundant SCSI reads */
+#define BCACHE_SLOTS 64
 typedef struct {
     bool     valid;
     uint8_t  scsi_id;

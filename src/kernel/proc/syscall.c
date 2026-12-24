@@ -191,6 +191,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_READDIR:
         return vfs_readdir((const char *)(uintptr_t)a1, a2, (vfs_dirent_t *)(uintptr_t)a3);
 
+    case SYS_GETDENTS:
+        return vfs_readdir_batch((const char *)(uintptr_t)a1, a2,
+                                 (vfs_dirent_t *)(uintptr_t)a3, a4);
+
     case SYS_MKDIR:
         return vfs_mkdir((const char *)(uintptr_t)a1);
 

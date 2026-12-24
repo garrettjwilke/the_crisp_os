@@ -72,6 +72,8 @@ typedef struct fs_ops {
     int (*umount)(struct vfs_mount *mnt);
     int (*stat)(struct vfs_mount *mnt, const char *rel_path, vfs_stat_t *st);
     int (*readdir)(struct vfs_mount *mnt, const char *rel_path, uint32_t index, vfs_dirent_t *out);
+    int (*readdir_batch)(struct vfs_mount *mnt, const char *rel_path, uint32_t start_index,
+                         vfs_dirent_t *out, uint32_t max_count);
     int (*read)(struct vfs_mount *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len);
     int (*write)(struct vfs_mount *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len);
     int (*create)(struct vfs_mount *mnt, const char *rel_path, uint16_t mode, uint32_t *out_ino);
@@ -109,6 +111,7 @@ int vfs_lseek(int fd, int32_t offset, int whence);
 
 int vfs_stat(const char *path, vfs_stat_t *st);
 int vfs_readdir(const char *path, uint32_t index, vfs_dirent_t *out);
+int vfs_readdir_batch(const char *path, uint32_t start_index, vfs_dirent_t *out, uint32_t max_count);
 int vfs_mkdir(const char *path);
 int vfs_unlink(const char *path);
 int vfs_statfs(const char *path, vfs_statfs_t *out);

@@ -11,10 +11,14 @@ struct dirent {
     char     d_name[28];
 };
 
+#define DIR_BATCH_MAX 32
+
 typedef struct {
     char          path[128];
     uint32_t      index;
-    struct dirent cur;
+    uint32_t      buf_pos;
+    uint32_t      buf_len;
+    struct dirent buf[DIR_BATCH_MAX];
 } DIR;
 
 DIR           *opendir(const char *name);

@@ -432,6 +432,59 @@ static int crispfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vf
     return -1;
 }
 
+static int crispfs_readdir_batch(vfs_mount_t *mnt, const char *rel, uint32_t start_index,
+                                 vfs_dirent_t *out, uint32_t max_count)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    uint32_t dir_ino = 0;
+    if (resolve_ino(st, rel, &dir_ino) != 0)
+        return -1;
+
+    crisp_inode_t dir;
+    if (read_inode(st, dir_ino, &dir) != 0 || !S_ISDIR(dir.mode))
+        return -1;
+
+    uint32_t seen = 0;
+    uint32_t got = 0;
+    uint32_t nblks = (dir.size + 511U) / 512U;
+    for (uint32_t b = 0; b < nblks && got < max_count; b++) {
+        uint32_t pblk = inode_get_block(st, &dir, b, false);
+        if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
+            continue;
+        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
+        for (int i = 0; i < CRISPFS_DIRENTS_BLK && got < max_count; i++) {
+            if (ents[i].ino == 0)
+                continue;
+            if (seen >= start_index) {
+                vfs_dirent_t *dst = &out[got++];
+                kstrncpy(dst->name, ents[i].name, VFS_MAX_NAME - 1);
+                dst->name[VFS_MAX_NAME - 1] = '\0';
+                dst->ino = ents[i].ino;
+                dst->mode = (ents[i].type == 2) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
+                dst->size = 0;
+            }
+            seen++;
+        }
+    }
+    return (int)got;
+}
+
+static uint32_t inode_lookup_block_cached(crisp_state_t *st, const crisp_inode_t *in,
+                                          uint32_t lblk, bool *ind_loaded)
+{
+    if (lblk < CRISPFS_DIRECT)
+        return in->direct[lblk];
+    lblk -= CRISPFS_DIRECT;
+    if (lblk >= CRISPFS_PTRS_BLK || in->indirect == 0)
+        return 0;
+    if (!*ind_loaded) {
+        if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
+            return 0;
+        *ind_loaded = true;
+    }
+    return ((const uint32_t *)g_ind_buf)[lblk];
+}
+
 static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
 {
     crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
@@ -446,15 +499,40 @@ static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *b
 
     uint8_t *dst = (uint8_t *)buf;
     uint32_t done = 0;
+    bool ind_loaded = false;
+
     while (done < len) {
         uint32_t pos = offset + done;
         uint32_t lblk = pos >> 9;
         uint32_t boff = pos & 511U;
-        uint32_t chunk = 512U - boff;
-        if (chunk > len - done)
-            chunk = len - done;
+        uint32_t rem = len - done;
 
-        uint32_t pblk = inode_get_block(st, &in, lblk, false);
+        /* Fast path: coalesce contiguous full-sector reads directly into dst */
+        if (boff == 0 && rem >= 512U) {
+            uint32_t first_pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded);
+            if (first_pblk != 0) {
+                uint32_t max_run = rem >> 9;
+                if (max_run > 32U)
+                    max_run = 32U;
+                uint32_t run = 1U;
+                while (run < max_run) {
+                    uint32_t next_pblk = inode_lookup_block_cached(st, &in, lblk + run, &ind_loaded);
+                    if (next_pblk != first_pblk + run)
+                        break;
+                    run++;
+                }
+                if (blk_read(st->dev, first_pblk, run, dst + done) != 0)
+                    return done > 0 ? (int)done : -1;
+                done += run << 9;
+                continue;
+            }
+        }
+
+        uint32_t chunk = 512U - boff;
+        if (chunk > rem)
+            chunk = rem;
+
+        uint32_t pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded);
         if (pblk == 0) {
             kmemset(dst + done, 0, chunk);
         } else {
@@ -624,8 +702,9 @@ const fs_ops_t crispfs_ops = {
     .name     = "crispfs",
     .mount    = crispfs_mount,
     .umount   = crispfs_umount,
-    .stat     = crispfs_stat,
-    .readdir  = crispfs_readdir,
+    .stat          = crispfs_stat,
+    .readdir       = crispfs_readdir,
+    .readdir_batch = crispfs_readdir_batch,
     .read     = crispfs_read,
     .write    = crispfs_write,
     .create   = crispfs_create,

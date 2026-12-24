@@ -9,7 +9,7 @@ SECTIONS
     . = 0x00000000;
 
     .text : {
-        *(.text.entry)
+        KEEP(*(.text.entry))
         *(.text .text.*)
     }
 
