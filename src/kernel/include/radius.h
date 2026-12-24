@@ -26,7 +26,11 @@ bool        radius_sram_active(void);
 const char *radius_board_name(void);
 const char *radius_rom_date(void);
 
+#include "syscall.h"
+
 void        arch_icache_flush(void);
 void        radius_prepare_reset(void);
+void        radius_run_cache_bench(sys_cache_bench_t *out);
+void        radius_run_fpu_test(sys_fpu_test_t *out);
 
 #endif /* THE_CRISP_RADIUS_H */

@@ -40,4 +40,4 @@ the_crisp_os/
 make
 ```
 
-Boot `emu/the_crisp_se.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2). Type `help` or `help-thingy <cmd>` for examples.
+Boot `emu/the_crisp_se.snoww` (68000), `emu/the_crisp_020.snoww`, or `emu/the_crisp_020_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2). Type `help`, `crisp-help <cmd>`, or `crisp-hwtest`!

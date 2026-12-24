@@ -89,6 +89,7 @@ vec_trap1:
 | ---- TRAP #2: unified yield / scheduler switch ----
 
 vec_trap2:
+	ori.w	#0x0700,%sr		| atomic context switch (rte restores SR)
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	move.l	%sp,-(%sp)
 	jsr	proc_yield_sched

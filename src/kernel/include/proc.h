@@ -28,6 +28,7 @@ typedef enum {
 typedef struct proc {
     uint16_t     pid;
     uint16_t     ppid;
+    uint16_t     wait_pid;    /* non-zero when blocked waiting for child PID */
     proc_state_t state;
     proc_prio_t  priority;
     uint8_t      quantum;     /* remaining ticks in current timeslice */
@@ -54,6 +55,8 @@ void    proc_sleep_ticks(uint32_t ticks);
 void    proc_exit(int code);
 int     proc_kill(uint16_t pid);
 void    proc_reap_zombies(void);
+bool    proc_has_foreground(void);
+void    proc_request_sigint(void);
 
 /* Preemption lock (protects SCSI / VFS critical sections) */
 void    preempt_disable(void);

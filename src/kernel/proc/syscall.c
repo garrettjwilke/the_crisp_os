@@ -303,6 +303,36 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_PIPE:
         return pipe_create((int *)(uintptr_t)a1);
 
+    case SYS_HWINFO: {
+        sys_hwinfo_t *hw = (sys_hwinfo_t *)(uintptr_t)a1;
+        if (!hw) return -1;
+        const boot_info_t *bi = (const boot_info_t *)BOOT_INFO_ADDR;
+        kmemset(hw, 0, sizeof(*hw));
+        hw->is_68020       = arch_is_68020() ? 1 : 0;
+        hw->radius_present = radius_is_present() ? 1 : 0;
+        hw->sram_active    = radius_sram_active() ? 1 : 0;
+        hw->has_fpu        = radius_has_fpu() ? 1 : 0;
+        hw->rom_version    = bi->rom_version;
+        hw->memtop         = bi->memtop;
+        kstrncpy(hw->board_name, radius_board_name(), sizeof(hw->board_name) - 1);
+        kstrncpy(hw->rom_date, radius_rom_date(), sizeof(hw->rom_date) - 1);
+        return 0;
+    }
+
+    case SYS_CACHE_BENCH: {
+        sys_cache_bench_t *cb = (sys_cache_bench_t *)(uintptr_t)a1;
+        if (!cb) return -1;
+        radius_run_cache_bench(cb);
+        return 0;
+    }
+
+    case SYS_FPU_TEST: {
+        sys_fpu_test_t *ft = (sys_fpu_test_t *)(uintptr_t)a1;
+        if (!ft) return -1;
+        radius_run_fpu_test(ft);
+        return 0;
+    }
+
     default:
         return -1;
     }

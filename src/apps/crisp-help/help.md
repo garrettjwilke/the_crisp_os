@@ -1,11 +1,11 @@
-# help-thingy
+# crisp-help
 > Friendly, example-driven command help for the crisp OS.
 
 - List all documented commands:
-`help-thingy`
+`crisp-help`
 
 - Show examples for a specific command:
-`help-thingy ls`
+`crisp-help ls`
 
 - Shortcut from the shell:
-`help edit`
+`help crisp-hwtest`

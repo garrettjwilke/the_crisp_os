@@ -16,6 +16,11 @@ static proc_t           g_procs[PROC_MAX];
 static proc_t          *g_current;
 static uint16_t         g_next_pid = 1;
 static volatile int     g_preempt_depth = 0;
+static volatile uint16_t g_fg_pid = 0;
+static volatile bool     g_sigint_pending = false;
+
+bool proc_has_foreground(void) { return g_fg_pid != 0; }
+void proc_request_sigint(void) { if (g_fg_pid != 0) g_sigint_pending = true; }
 
 void preempt_disable(void) { g_preempt_depth++; }
 void preempt_enable(void)  { if (g_preempt_depth > 0) g_preempt_depth--; }
@@ -25,8 +30,9 @@ void proc_init(void)
     kmemset(g_procs, 0, sizeof(g_procs));
     g_procs[0].pid      = 0;
     g_procs[0].ppid     = 0;
+    g_procs[0].wait_pid = 0;
     g_procs[0].state    = PROC_RUNNING;
-    g_procs[0].priority = PRIO_HIGH;
+    g_procs[0].priority = PRIO_NORMAL;
     g_procs[0].quantum  = PROC_QUANTUM;
     kstrcpy(g_procs[0].name, "shell");
     g_current = &g_procs[0];
@@ -81,15 +87,40 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
 
     g_current->ticks++;
 
-    /* Wake any sleeping processes whose timer has expired */
+    /* Wake any sleeping processes whose timer has expired (not waiting on a child) */
     uint32_t now = via_get_ticks();
     for (int i = 0; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_SLEEPING && (int32_t)(now - g_procs[i].sleep_until) >= 0)
+        if (g_procs[i].state == PROC_SLEEPING &&
+            g_procs[i].wait_pid == 0 &&
+            (int32_t)(now - g_procs[i].sleep_until) >= 0)
             g_procs[i].state = PROC_RUNNABLE;
     }
 
     if (g_preempt_depth > 0)
         return cur_sp;
+
+    /* Deliver pending Ctrl-C (SIGINT) to foreground child process */
+    if (g_sigint_pending && g_fg_pid != 0) {
+        g_sigint_pending = false;
+        uint16_t victim = g_fg_pid;
+        fb_console_set_cursor(false);
+        kputs("^C\n");
+        fb_console_set_cursor(true);
+        for (int i = 1; i < PROC_MAX; i++) {
+            if (g_procs[i].state != PROC_UNUSED && g_procs[i].pid == victim) {
+                g_procs[i].exit_code = 130;
+                g_procs[i].state = PROC_ZOMBIE;
+                for (int j = 0; j < PROC_MAX; j++) {
+                    if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == victim) {
+                        g_procs[j].wait_pid = 0;
+                        g_procs[j].state = PROC_RUNNABLE;
+                    }
+                }
+                break;
+            }
+        }
+        return proc_yield_sched(cur_sp);
+    }
 
     if (g_current->quantum > 0)
         g_current->quantum--;
@@ -153,6 +184,15 @@ void proc_exit(int code)
 
     cur->exit_code = code;
     cur->state = PROC_ZOMBIE;
+
+    /* Wake any parent blocked in proc_spawn(..., wait=true) for this PID */
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state == PROC_SLEEPING && g_procs[i].wait_pid == cur->pid) {
+            g_procs[i].wait_pid = 0;
+            g_procs[i].state = PROC_RUNNABLE;
+        }
+    }
+
     proc_yield();
 
     for (;;)
@@ -170,7 +210,18 @@ int proc_kill(uint16_t pid)
                 return 0;
             }
             g_procs[i].exit_code = 137;
-            proc_reap(&g_procs[i]);
+            bool has_waiter = false;
+            for (int j = 0; j < PROC_MAX; j++) {
+                if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == pid) {
+                    g_procs[j].wait_pid = 0;
+                    g_procs[j].state = PROC_RUNNABLE;
+                    has_waiter = true;
+                }
+            }
+            if (has_waiter)
+                g_procs[i].state = PROC_ZOMBIE;
+            else
+                proc_reap(&g_procs[i]);
             return 0;
         }
     }
@@ -326,8 +377,18 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     if (!wait)
         return (int)pid;
 
-    while (slot->state != PROC_ZOMBIE)
+    /* Block parent cleanly (0% CPU) until child exits and wakes us */
+    uint16_t prev_fg = g_fg_pid;
+    g_fg_pid = pid;
+    g_sigint_pending = false;
+    while (slot->state != PROC_ZOMBIE) {
+        g_current->wait_pid = pid;
+        g_current->state = PROC_SLEEPING;
         proc_yield();
+    }
+    g_fg_pid = prev_fg;
+    g_current->wait_pid = 0;
+    g_current->state = PROC_RUNNING;
 
     int rc = slot->exit_code;
     proc_reap(slot);

@@ -199,3 +199,95 @@ bool        radius_has_fpu(void)    { return g_has_fpu; }
 bool        radius_sram_active(void){ return g_sram_enabled; }
 const char *radius_board_name(void) { return g_board_name[0] ? g_board_name : "Radius Accelerator 16"; }
 const char *radius_rom_date(void)   { return g_rom_date[0] ? g_rom_date : "unknown"; }
+
+/* Tight memory + ALU loop used to compare cache OFF vs ON (in VBL ticks) */
+static uint32_t __attribute__((noinline)) bench_hot_loop(volatile uint32_t *buf, uint32_t words)
+{
+    uint32_t t0 = via_get_ticks();
+    uint32_t sum = 0;
+    for (int pass = 0; pass < 32; pass++) {
+        for (uint32_t i = 0; i < words; i++) {
+            buf[i] = i ^ (uint32_t)pass;
+            sum += buf[i];
+        }
+    }
+    (void)sum;
+    return via_get_ticks() - t0;
+}
+
+void radius_run_cache_bench(sys_cache_bench_t *out)
+{
+    static uint32_t test_buf[2048]; /* 8 KB — fits inside 32 KB Radius SRAM cache */
+    kmemset(out, 0, sizeof(*out));
+    if (!g_is_020)
+        return;
+
+    /* 1. 68020 on-chip I-cache OFF vs ON */
+    cacr_write(M68020_CACR_C); /* disable + clear */
+    out->icache_off_ticks = bench_hot_loop(test_buf, 2048);
+
+    cacr_write(M68020_CACR_E | M68020_CACR_C); /* enable + clear */
+    out->icache_on_ticks = bench_hot_loop(test_buf, 2048);
+
+    /* 2. Radius 32 KB external SRAM cache OFF vs ON + data integrity */
+    if (g_radius_present) {
+        (void)MMIO8(RADIUS_CACHE_REG); /* disable SRAM */
+        g_sram_enabled = false;
+        out->sram_off_ticks = bench_hot_loop(test_buf, 2048);
+
+        radius_sram_enable_prime();
+        out->sram_on_ticks = bench_hot_loop(test_buf, 2048);
+
+        /* Verify write/read integrity with SRAM cache active */
+        bool ok = true;
+        for (uint32_t i = 0; i < 2048; i++)
+            test_buf[i] = 0xA5000000UL ^ (i * 2654435761UL);
+        for (uint32_t i = 0; i < 2048; i++) {
+            if (test_buf[i] != (0xA5000000UL ^ (i * 2654435761UL))) {
+                ok = false;
+                break;
+            }
+        }
+        out->sram_integrity_ok = ok ? 1 : 0;
+    }
+}
+
+void radius_run_fpu_test(sys_fpu_test_t *out)
+{
+    kmemset(out, 0, sizeof(*out));
+    out->fpu_present = g_has_fpu ? 1 : 0;
+    if (!g_has_fpu)
+        return;
+
+    /* Test 1: 3 * 7 + 4 = 25 using raw MC68881 opcodes
+     *   fmove.l %d0, %fp0   (0xF200, 0x4000)
+     *   fmul.l  %d1, %fp0   (0xF201, 0x4023)
+     *   fadd.l  %d2, %fp0   (0xF202, 0x4022)
+     *   fmove.l %fp0, %d0   (0xF200, 0x6000)
+     */
+    register int32_t d0 __asm__("d0") = 3;
+    register int32_t d1 __asm__("d1") = 7;
+    register int32_t d2 __asm__("d2") = 4;
+    __asm__ __volatile__(
+        ".short 0xF200, 0x4000\n\t"
+        ".short 0xF201, 0x4023\n\t"
+        ".short 0xF202, 0x4022\n\t"
+        ".short 0xF200, 0x6000\n\t"
+        : "+d"(d0) : "d"(d1), "d"(d2) : "cc"
+    );
+    out->add_mul_val = d0;
+    out->add_mul_ok = (d0 == 25) ? 1 : 0;
+
+    /* Test 2: fsqrt.l #144 -> %fp0 -> 12
+     *   fsqrt.l %d0, %fp0   (0xF200, 0x4004)
+     *   fmove.l %fp0, %d0   (0xF200, 0x6000)
+     */
+    d0 = 144;
+    __asm__ __volatile__(
+        ".short 0xF200, 0x4004\n\t"
+        ".short 0xF200, 0x6000\n\t"
+        : "+d"(d0) : : "cc"
+    );
+    out->sqrt_val = d0;
+    out->sqrt_ok = (d0 == 12) ? 1 : 0;
+}

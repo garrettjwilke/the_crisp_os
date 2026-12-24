@@ -199,14 +199,17 @@ long strtol(const char *s, char **endptr, int base)
 
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 
-static char g_getenv_buf[96];
+static char g_getenv_bufs[4][96];
+static int  g_getenv_slot;
 
 char *getenv(const char *name)
 {
     if (!name) return NULL;
+    char *buf = g_getenv_bufs[g_getenv_slot & 3];
+    g_getenv_slot++;
     int r = sys_call3(SYS_GETENV, (uint32_t)(uintptr_t)name,
-                      (uint32_t)(uintptr_t)g_getenv_buf, sizeof(g_getenv_buf));
-    return (r >= 0) ? g_getenv_buf : NULL;
+                      (uint32_t)(uintptr_t)buf, sizeof(g_getenv_bufs[0]));
+    return (r >= 0) ? buf : NULL;
 }
 
 int setenv(const char *name, const char *value, int overwrite)
@@ -637,18 +640,36 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
         if (c == 0x01) { /* Ctrl-A: start of line */
             cursor = 0;
             tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x02) { /* Ctrl-B: backward char */
+            if (cursor > 0) { cursor--; tty_redraw(prompt, buf, len, cursor); }
         } else if (c == 0x05) { /* Ctrl-E: end of line */
             cursor = len;
             tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x06) { /* Ctrl-F: forward char */
+            if (cursor < len) { cursor++; tty_redraw(prompt, buf, len, cursor); }
         } else if (c == 0x0B) { /* Ctrl-K: kill to end */
             len = cursor;
             buf[len] = '\0';
             tty_redraw(prompt, buf, len, cursor);
-        } else if (c == 0x15) { /* Ctrl-U: clear line */
-            len = 0;
-            cursor = 0;
-            buf[0] = '\0';
+        } else if (c == 0x0C) { /* Ctrl-L: clear screen & redraw */
+            fputs("\x1b[2J\x1b[H", stdout);
             tty_redraw(prompt, buf, len, cursor);
+        } else if (c == 0x14) { /* Ctrl-T: transpose two chars */
+            if (len >= 2 && cursor > 0) {
+                size_t p = (cursor == len) ? (len - 1) : cursor;
+                char tmp = buf[p - 1];
+                buf[p - 1] = buf[p];
+                buf[p] = tmp;
+                if (cursor < len) cursor++;
+                tty_redraw(prompt, buf, len, cursor);
+            }
+        } else if (c == 0x15) { /* Ctrl-U: kill from start to cursor */
+            if (cursor > 0) {
+                memmove(buf, buf + cursor, len - cursor + 1);
+                len -= cursor;
+                cursor = 0;
+                tty_redraw(prompt, buf, len, cursor);
+            }
         } else if (c == 0x17) { /* Ctrl-W: delete previous word */
             size_t old = cursor;
             while (cursor > 0 && buf[cursor - 1] == ' ') cursor--;
@@ -659,7 +680,12 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
                 len -= del;
                 tty_redraw(prompt, buf, len, cursor);
             }
-        } else if (c == 0x04) { /* Ctrl-D: forward delete at cursor */
+        } else if (c == 0x04) { /* Ctrl-D: forward delete (or EOF on empty line) */
+            if (len == 0) {
+                fputs("\x1b[?25l\n\x1b[?25h", stdout);
+                buf[0] = '\0';
+                return -1;
+            }
             if (cursor < len) {
                 memmove(buf + cursor, buf + cursor + 1, len - cursor);
                 len--;

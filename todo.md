@@ -114,11 +114,11 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [ ] **Job control signals**: `Ctrl-C` aborts the current shell line cleanly (done); still need `SIGINT` delivery to interrupt a running userland process + `Ctrl-D` EOF.
 - [x] **Expanded VT100/ANSI support**: cursor relative moves (`ESC[A/B/C/D`), clear line (`ESC[2K`), and `theme` dark/light toggle (scrollback buffer & bold/underline still TODO).
 
-### Built-in Help (`help-thingy`) Documentation System (CLI Standard)
+### Built-in Help (`crisp-help`) Documentation System (CLI Standard)
 - [x] **Rule: Every CLI app requires a `help.md` page** right inside `src/apps/<name>/help.md` before it is added — no cryptic, undocumented commands.
 - [x] **Clean, easy-to-edit page format**: plain-text Markdown files (`docs/help/*.md` for builtins + `src/apps/*/help.md` for apps), bundled automatically into `/etc/help/` and editable right inside **the crisp OS** with `/bin/edit`.
-- [x] **Standalone `/bin/help-thingy` viewer** (wired to `help` in the shell): lists all documented commands cleanly, renders examples with reverse-video headers, and paginates automatically (`Space`/`Enter`/`q`).
-- [ ] **Shared `--help` helper in `src/api/`**: add a helper in `libcrisp.a` so `<cmd> --help` automatically delegates to `/bin/help-thingy <cmd>`.
+- [x] **Standalone `/bin/crisp-help` viewer** (wired to `help` in the shell): lists all documented commands cleanly, renders examples with reverse-video headers, and paginates automatically (`Space`/`Enter`/`q`).
+- [ ] **Shared `--help` helper in `src/api/`**: add a helper in `libcrisp.a` so `<cmd> --help` automatically delegates to `/bin/crisp-help <cmd>`.
 
 ### POSIX `libcrisp.a`, Kernel & Storage Gaps
 - [ ] **Filesystem & VFS completeness**:
@@ -151,13 +151,14 @@ Keep networking cleanly modular so **the crisp kernel** stays small and fast whe
 - [ ] Add BSD socket syscalls to `TRAP #0`: `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `select`/`poll`, `setsockopt`, `closesocket`.
 - [ ] Add POSIX networking headers to `user/include/`: `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<netdb.h>`.
 
-### Network Userland Tools (`/bin`)
+### Network Userland Tools (`/bin`) & `crisp-hwtest` Integration
 - [ ] `ifconfig` — view/configure IP, netmask, gateway, link status.
 - [ ] `dhcp` — automatic IP/DNS configuration via DHCP.
 - [ ] `ping` — ICMP echo test with round-trip timing.
 - [ ] `nslookup` — DNS resolver test.
 - [ ] `nc` / `telnet` — raw TCP client.
 - [ ] `httpget` — simple HTTP file downloader (useful for fetching packages/updates directly onto **the crisp OS**).
+- [ ] **Add Networking tests to `crisp-hwtest`**: DaynaPORT / Asante / SLIP hardware probe, link status, DHCP/ARP check, ICMP ping, and DNS/TCP loopback verification logged to `~/crisp-hwtest.log`.
 
 ---
 

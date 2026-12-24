@@ -34,8 +34,11 @@
 #define SYS_STATFS   26
 #define SYS_MOUNT    27
 #define SYS_UMOUNT   28
-#define SYS_REBOOT   29
-#define SYS_PIPE     30
+#define SYS_REBOOT      29
+#define SYS_PIPE        30
+#define SYS_HWINFO      31
+#define SYS_CACHE_BENCH 32
+#define SYS_FPU_TEST    33
 
 /* Standard file descriptors */
 #define STDIN_FD     0
@@ -74,5 +77,35 @@ typedef struct {
     uint32_t free_bytes;
     uint32_t alloc_count;
 } sys_meminfo_t;
+
+typedef struct {
+    uint8_t  is_68020;
+    uint8_t  radius_present;
+    uint8_t  sram_active;
+    uint8_t  has_fpu;
+    uint16_t rom_version;
+    uint16_t pad;
+    uint32_t memtop;
+    char     board_name[36];
+    char     rom_date[12];
+} sys_hwinfo_t;
+
+typedef struct {
+    uint32_t icache_off_ticks;
+    uint32_t icache_on_ticks;
+    uint32_t sram_off_ticks;
+    uint32_t sram_on_ticks;
+    uint8_t  sram_integrity_ok;
+    uint8_t  pad[3];
+} sys_cache_bench_t;
+
+typedef struct {
+    uint8_t  fpu_present;
+    uint8_t  add_mul_ok;
+    uint8_t  sqrt_ok;
+    uint8_t  pad;
+    int32_t  add_mul_val;  /* expected: 3 * 7 + 4 = 25 */
+    int32_t  sqrt_val;     /* expected: sqrt(144) = 12 */
+} sys_fpu_test_t;
 
 #endif /* THE_CRISP_SYSCALL_H */

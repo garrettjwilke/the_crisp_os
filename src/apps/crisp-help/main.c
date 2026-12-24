@@ -1,5 +1,5 @@
 /*
- * /bin/help-thingy — the crisp OS friendly command help viewer
+ * /bin/crisp-help — the crisp OS friendly command help viewer
  *
  * Reads plain-text Markdown help pages from /etc/help/<cmd>.md.
  * Every CLI app in src/apps/<name>/ provides its own help.md alongside main.c.
@@ -29,7 +29,7 @@ static void list_commands(void)
 {
     DIR *d = opendir("/etc/help");
     if (!d) {
-        puts("help-thingy: /etc/help not found");
+        puts("crisp-help: /etc/help not found");
         return;
     }
 
@@ -60,8 +60,8 @@ static void list_commands(void)
         }
     }
 
-    fputs("\x1b[7m the crisp help-thingy ", stdout);
-    for (int i = 23; i < g_cols; i++) putchar(' ');
+    fputs("\x1b[7m the crisp help ", stdout);
+    for (int i = 16; i < g_cols; i++) putchar(' ');
     fputs("\x1b[0m\n\n", stdout);
 
     puts("Available commands (type 'help <command>' for examples):\n");
@@ -86,7 +86,7 @@ static int show_page(const char *cmd)
     snprintf(path, sizeof(path), "/etc/help/%s.md", cmd);
     FILE *fp = fopen(path, "r");
     if (!fp) {
-        printf("help-thingy: no help page for '%s'\n", cmd);
+        printf("crisp-help: no help page for '%s'\n", cmd);
         puts("Run 'help' with no arguments to see all documented commands.");
         return 1;
     }

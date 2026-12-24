@@ -5,6 +5,7 @@
  * Also accepts polled SCC Channel A serial input in kbd_getc().
  */
 #include "crisp.h"
+#include "proc.h"
 
 #define KBD_RING_SIZE 64
 
@@ -117,6 +118,21 @@ static void emit_mac_key(uint8_t keycode)
             c = (char)(c - 'a' + 1);
         else if (c >= 'A' && c <= 'Z')
             c = (char)(c - 'A' + 1);
+        else if (c == '[')
+            c = 0x1B;
+        else if (c == '\\')
+            c = 0x1C;
+        else if (c == ']')
+            c = 0x1D;
+        else if (c == '^' || c == '6')
+            c = 0x1E;
+        else if (c == '_' || c == '-')
+            c = 0x1F;
+    }
+
+    if (c == 0x03 && proc_has_foreground()) {
+        proc_request_sigint();
+        return;
     }
 
     ring_push(c);
@@ -126,7 +142,7 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
 {
     keycode &= 0x7FU;
 
-    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36), Cmd (0x37) */
+    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36 / 0x7D), Cmd (0x37) */
     if (keycode == 0x38 || keycode == 0x7B) {
         g_shift = !key_up;
         return;
@@ -136,7 +152,7 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
             g_caps = !g_caps;
         return;
     }
-    if (keycode == 0x36 || keycode == 0x37) {
+    if (keycode == 0x36 || keycode == 0x7D || keycode == 0x37) {
         g_ctrl = !key_up;
         return;
     }

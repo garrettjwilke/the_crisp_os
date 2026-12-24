@@ -905,18 +905,21 @@ static int run_single(const char *stage, cmd_io_t *io)
 
     if (kstrcmp(c, "help") == 0) {
         char *hargv[4];
-        hargv[0] = "/bin/help-thingy";
+        hargv[0] = "crisp-help";
         int hargc = 1;
         for (int i = 1; i < argc && hargc < 3; i++)
             hargv[hargc++] = argv[i];
         hargv[hargc] = NULL;
+        const char *hbin = arch_is_68020() ? "/bin020/crisp-help" : "/bin/crisp-help";
+        vfs_stat_t hst;
+        if (vfs_stat(hbin, &hst) != 0) hbin = "/bin/crisp-help";
         syscall_set_stdio(io->in_buf, io->in_len,
                           io->out_buf, &io->out_len, io->out_cap,
                           io->redir_fd);
-        rc = proc_spawn("/bin/help-thingy", hargc, hargv, true);
+        rc = proc_spawn(hbin, hargc, hargv, true);
         syscall_clear_stdio();
         if (rc < 0)
-            io_puts(io, "help: /bin/help-thingy not found\n");
+            io_puts(io, "help: crisp-help not found\n");
     } else if (kstrcmp(c, "ls") == 0) {
         rc = cmd_ls(io, argc, argv);
     } else if (kstrcmp(c, "cd") == 0) {
@@ -1230,7 +1233,22 @@ static void redraw_line(const char *prompt, const char *buf, size_t len, size_t 
     fb_console_set_cursor(true);
 }
 
-static void try_tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
+static bool add_completion(char matches[][VFS_MAX_NAME + 2], int *count, int max_m, const char *name)
+{
+    for (int i = 0; i < *count; i++) {
+        if (kstrcmp(matches[i], name) == 0)
+            return false;
+    }
+    if (*count < max_m) {
+        kstrncpy(matches[*count], name, VFS_MAX_NAME);
+        matches[*count][VFS_MAX_NAME] = '\0';
+        (*count)++;
+        return true;
+    }
+    return false;
+}
+
+static bool try_tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
 {
     /* Find start of token ending at *cursor */
     size_t tok_start = *cursor;
@@ -1240,23 +1258,22 @@ static void try_tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
     bool is_cmd = (tok_start == 0);
 
     char prefix[64];
-    if (tok_len >= sizeof(prefix)) return;
+    if (tok_len >= sizeof(prefix)) return false;
     kmemcpy(prefix, buf + tok_start, tok_len);
     prefix[tok_len] = '\0';
 
-    char match[VFS_MAX_NAME + 2];
-    match[0] = '\0';
+    static char matches[32][VFS_MAX_NAME + 2];
     int match_count = 0;
+    size_t replace_start = tok_start;
+    size_t replace_len = tok_len;
 
     if (is_cmd && !kstrchr(prefix, '/')) {
         /* Search builtins */
         for (int i = 0; g_builtins[i]; i++) {
-            if (kstrncmp(g_builtins[i], prefix, tok_len) == 0) {
-                if (match_count == 0) kstrcpy(match, g_builtins[i]);
-                match_count++;
-            }
+            if (kstrncmp(g_builtins[i], prefix, tok_len) == 0)
+                add_completion(matches, &match_count, 32, g_builtins[i]);
         }
-        /* Search $PATH directories */
+        /* Search every directory in $PATH */
         const char *path_env = env_get("PATH");
         if (!path_env) path_env = "/bin";
         const char *pp = path_env;
@@ -1271,25 +1288,52 @@ static void try_tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
                 uint32_t idx = 0;
                 while (vfs_readdir(dir, idx++, &ent) == 0) {
                     if (ent.name[0] == '.') continue;
-                    if (kstrncmp(ent.name, prefix, tok_len) == 0) {
-                        if (match_count == 0) kstrcpy(match, ent.name);
-                        match_count++;
-                    }
+                    if (kstrncmp(ent.name, prefix, tok_len) == 0)
+                        add_completion(matches, &match_count, 32, ent.name);
                 }
             }
             if (!sep) break;
             pp = sep + 1;
         }
     } else {
-        /* File/directory completion */
+        /* File/directory completion (with ~ home expansion) */
+        if (kstrcmp(prefix, "~") == 0) {
+            if (*len + 2 < cap) {
+                kmemmove(buf + *cursor + 1, buf + *cursor, *len - *cursor + 1);
+                buf[(*cursor)++] = '/';
+                (*len)++;
+            }
+            return false;
+        }
+
         char dir[VFS_MAX_PATH];
         const char *leaf = prefix;
         char *slash = kstrrchr(prefix, '/');
         if (slash) {
             size_t dlen = (size_t)(slash - prefix);
-            if (dlen == 0) kstrcpy(dir, "/");
-            else { kmemcpy(dir, prefix, dlen); dir[dlen] = '\0'; }
+            if (dlen == 0) {
+                kstrcpy(dir, "/");
+            } else if (prefix[0] == '~' && (dlen == 1 || prefix[1] == '/')) {
+                const char *home = env_get("HOME");
+                if (!home || !home[0]) home = "/";
+                kstrncpy(dir, home, sizeof(dir) - 1);
+                dir[sizeof(dir) - 1] = '\0';
+                if (dlen > 1) {
+                    size_t hlen = kstrlen(dir);
+                    size_t rem = dlen - 1;
+                    if (hlen + rem < sizeof(dir)) {
+                        kmemcpy(dir + hlen, prefix + 1, rem);
+                        dir[hlen + rem] = '\0';
+                    }
+                }
+            } else {
+                if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
+                kmemcpy(dir, prefix, dlen);
+                dir[dlen] = '\0';
+            }
             leaf = slash + 1;
+            replace_start = tok_start + (size_t)(slash - prefix) + 1;
+            replace_len = *cursor - replace_start;
         } else {
             kstrcpy(dir, vfs_getcwd());
         }
@@ -1299,32 +1343,56 @@ static void try_tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
         while (vfs_readdir(dir, idx++, &ent) == 0) {
             if (ent.name[0] == '.' && leaf[0] != '.') continue;
             if (kstrncmp(ent.name, leaf, llen) == 0) {
-                if (match_count == 0) {
-                    kstrcpy(match, ent.name);
-                    if (S_ISDIR(ent.mode))
-                        kstrcpy(match + kstrlen(match), "/");
-                }
-                match_count++;
+                char item[VFS_MAX_NAME + 2];
+                kstrcpy(item, ent.name);
+                if (S_ISDIR(ent.mode))
+                    kstrcpy(item + kstrlen(item), "/");
+                add_completion(matches, &match_count, 32, item);
             }
-        }
-        if (match_count == 1 && slash) {
-            /* Keep directory prefix before slash */
-            size_t pref_len = (size_t)(slash - prefix) + 1;
-            tok_start += pref_len;
-            tok_len = *cursor - tok_start;
         }
     }
 
-    if (match_count == 1) {
-        size_t mlen = kstrlen(match);
-        size_t add = (mlen > tok_len) ? (mlen - tok_len) : 0;
-        if (add > 0 && *len + add + 1 < cap) {
+    if (match_count == 0)
+        return false;
+
+    /* Compute longest common prefix across all matches */
+    size_t lcp = kstrlen(matches[0]);
+    for (int i = 1; i < match_count; i++) {
+        size_t j = 0;
+        while (j < lcp && matches[0][j] == matches[i][j])
+            j++;
+        lcp = j;
+    }
+
+    if (lcp > replace_len) {
+        size_t add = lcp - replace_len;
+        if (*len + add + 1 < cap) {
             kmemmove(buf + *cursor + add, buf + *cursor, *len - *cursor + 1);
-            kmemcpy(buf + *cursor, match + tok_len, add);
+            kmemcpy(buf + *cursor, matches[0] + replace_len, add);
             *len += add;
             *cursor += add;
         }
+        /* Append space if exact single non-directory match */
+        if (match_count == 1 && matches[0][lcp - 1] != '/' && *len + 2 < cap) {
+            kmemmove(buf + *cursor + 1, buf + *cursor, *len - *cursor + 1);
+            buf[(*cursor)++] = ' ';
+            (*len)++;
+        }
+        return false;
     }
+
+    /* Multiple matches with no further common prefix: display candidates! */
+    if (match_count > 1) {
+        fb_console_set_cursor(false);
+        kputc('\n');
+        for (int i = 0; i < match_count; i++) {
+            kputs(matches[i]);
+            kputs("  ");
+        }
+        kputc('\n');
+        return true; /* caller should re-print prompt on new line */
+    }
+    return false;
 }
 
 static void read_line(const char *prompt, char *buf, size_t cap)
@@ -1346,9 +1414,9 @@ static void read_line(const char *prompt, char *buf, size_t cap)
             buf[len] = '\0';
             hist_push(buf);
             return;
-        } else if (c == 0x03) { /* Ctrl-C: abort line */
+        } else if (c == 0x03 || c == 0x07 || c == 0x1A) { /* Ctrl-C / Ctrl-G / Ctrl-Z: abort line */
             fb_console_set_cursor(false);
-            kputs("^C\n");
+            kputs(c == 0x03 ? "^C\n" : (c == 0x1A ? "^Z\n" : "\n"));
             buf[0] = '\0';
             return;
         } else if (c == 0x0C) { /* Ctrl-L: clear screen & redraw */
@@ -1357,18 +1425,54 @@ static void read_line(const char *prompt, char *buf, size_t cap)
         } else if (c == 0x01) { /* Ctrl-A: start of line */
             cursor = 0;
             redraw_line(prompt, buf, len, cursor);
+        } else if (c == 0x02) { /* Ctrl-B: backward char */
+            if (cursor > 0) { cursor--; redraw_line(prompt, buf, len, cursor); }
         } else if (c == 0x05) { /* Ctrl-E: end of line */
             cursor = len;
             redraw_line(prompt, buf, len, cursor);
+        } else if (c == 0x06) { /* Ctrl-F: forward char */
+            if (cursor < len) { cursor++; redraw_line(prompt, buf, len, cursor); }
         } else if (c == 0x0B) { /* Ctrl-K: kill to end */
             len = cursor;
             buf[len] = '\0';
             redraw_line(prompt, buf, len, cursor);
-        } else if (c == 0x15) { /* Ctrl-U: clear line */
-            len = 0;
-            cursor = 0;
-            buf[0] = '\0';
-            redraw_line(prompt, buf, len, cursor);
+        } else if (c == 0x10) { /* Ctrl-P: previous history */
+            if (hist_pos > 0 && hist_pos > g_hist_count - HIST_MAX) {
+                hist_pos--;
+                kstrncpy(buf, g_hist[hist_pos % HIST_MAX], cap - 1);
+                buf[cap - 1] = '\0';
+                len = kstrlen(buf);
+                cursor = len;
+                redraw_line(prompt, buf, len, cursor);
+            }
+        } else if (c == 0x0E) { /* Ctrl-N: next history */
+            if (hist_pos < g_hist_count) {
+                hist_pos++;
+                if (hist_pos == g_hist_count) buf[0] = '\0';
+                else {
+                    kstrncpy(buf, g_hist[hist_pos % HIST_MAX], cap - 1);
+                    buf[cap - 1] = '\0';
+                }
+                len = kstrlen(buf);
+                cursor = len;
+                redraw_line(prompt, buf, len, cursor);
+            }
+        } else if (c == 0x14) { /* Ctrl-T: transpose two chars */
+            if (len >= 2 && cursor > 0) {
+                size_t p = (cursor == len) ? (len - 1) : cursor;
+                char tmp = buf[p - 1];
+                buf[p - 1] = buf[p];
+                buf[p] = tmp;
+                if (cursor < len) cursor++;
+                redraw_line(prompt, buf, len, cursor);
+            }
+        } else if (c == 0x15) { /* Ctrl-U: kill from start of line to cursor */
+            if (cursor > 0) {
+                kmemmove(buf, buf + cursor, len - cursor + 1);
+                len -= cursor;
+                cursor = 0;
+                redraw_line(prompt, buf, len, cursor);
+            }
         } else if (c == 0x17) { /* Ctrl-W: delete previous word */
             size_t old = cursor;
             while (cursor > 0 && buf[cursor - 1] == ' ') cursor--;
@@ -1380,7 +1484,7 @@ static void read_line(const char *prompt, char *buf, size_t cap)
                 redraw_line(prompt, buf, len, cursor);
             }
         } else if (c == '\t') { /* Tab completion */
-            try_tab_complete(buf, &len, &cursor, cap);
+            (void)try_tab_complete(buf, &len, &cursor, cap);
             redraw_line(prompt, buf, len, cursor);
         } else if (c == 0x04) { /* Ctrl-D: forward delete at cursor */
             if (cursor < len) {

@@ -177,7 +177,10 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/ap
 
 ROOTFS_IMG := $(BUILD)/rootfs.crispfs
 
-$(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) $(BUILD)/obj_68000/the_crisp.bin $(BUILD)/obj_68020/the_crisp.bin | $(BUILD)
+$(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
+               $(patsubst %,$(BUILD)/obj_68000/bin/%,$(APP_NAMES)) \
+               $(patsubst %,$(BUILD)/obj_68020/bin/%,$(APP_NAMES)) \
+               $(BUILD)/obj_68000/the_crisp.bin $(BUILD)/obj_68020/the_crisp.bin | $(BUILD)
 	python3 scripts/mkcrispfs.py \
 		--out $(ROOTFS_IMG) \
 		--blocks 8192 \
