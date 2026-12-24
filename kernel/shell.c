@@ -1331,6 +1331,12 @@ static void read_line(const char *prompt, char *buf, size_t cap)
         } else if (c == '\t') { /* Tab completion */
             try_tab_complete(buf, &len, &cursor, cap);
             redraw_line(prompt, buf, len, cursor);
+        } else if (c == 0x04) { /* Ctrl-D: forward delete at cursor */
+            if (cursor < len) {
+                kmemmove(buf + cursor, buf + cursor + 1, len - cursor);
+                len--;
+                redraw_line(prompt, buf, len, cursor);
+            }
         } else if (c == '\b' || c == 0x7F) {
             if (cursor > 0) {
                 kmemmove(buf + cursor - 1, buf + cursor, len - cursor + 1);
@@ -1338,7 +1344,7 @@ static void read_line(const char *prompt, char *buf, size_t cap)
                 len--;
                 redraw_line(prompt, buf, len, cursor);
             }
-        } else if (c == 0x1B) { /* Escape sequence (arrows) */
+        } else if (c == 0x1B) { /* Escape sequence (arrows, Home, End, Delete) */
             char c1 = kbd_getc();
             if (c1 == '[') {
                 char c2 = kbd_getc();
@@ -1348,6 +1354,25 @@ static void read_line(const char *prompt, char *buf, size_t cap)
                 } else if (c2 == 'C' && cursor < len) { /* Right */
                     cursor++;
                     redraw_line(prompt, buf, len, cursor);
+                } else if (c2 == 'H') { /* Home */
+                    cursor = 0;
+                    redraw_line(prompt, buf, len, cursor);
+                } else if (c2 == 'F') { /* End */
+                    cursor = len;
+                    redraw_line(prompt, buf, len, cursor);
+                } else if (c2 >= '0' && c2 <= '9') {
+                    char c3 = kbd_getc(); /* consume '~' */
+                    if (c2 == '3' && c3 == '~' && cursor < len) { /* Forward Delete */
+                        kmemmove(buf + cursor, buf + cursor + 1, len - cursor);
+                        len--;
+                        redraw_line(prompt, buf, len, cursor);
+                    } else if (c2 == '1' && c3 == '~') {
+                        cursor = 0;
+                        redraw_line(prompt, buf, len, cursor);
+                    } else if (c2 == '4' && c3 == '~') {
+                        cursor = len;
+                        redraw_line(prompt, buf, len, cursor);
+                    }
                 } else if (c2 == 'A') { /* Up: older history */
                     int oldest = (g_hist_count > HIST_MAX) ? (g_hist_count - HIST_MAX) : 0;
                     if (hist_pos > oldest) {

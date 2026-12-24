@@ -665,6 +665,12 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
                 len -= del;
                 tty_redraw(prompt, buf, len, cursor);
             }
+        } else if (c == 0x04) { /* Ctrl-D: forward delete at cursor */
+            if (cursor < len) {
+                memmove(buf + cursor, buf + cursor + 1, len - cursor);
+                len--;
+                tty_redraw(prompt, buf, len, cursor);
+            }
         } else if (c == '\b' || c == 0x7F) {
             if (cursor > 0) {
                 memmove(buf + cursor - 1, buf + cursor, len - cursor + 1);
@@ -681,6 +687,25 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
                 } else if (c2 == 'C' && cursor < len) {
                     cursor++;
                     tty_redraw(prompt, buf, len, cursor);
+                } else if (c2 == 'H') { /* Home */
+                    cursor = 0;
+                    tty_redraw(prompt, buf, len, cursor);
+                } else if (c2 == 'F') { /* End */
+                    cursor = len;
+                    tty_redraw(prompt, buf, len, cursor);
+                } else if (c2 >= '0' && c2 <= '9') {
+                    int c3 = getchar(); /* consume '~' */
+                    if (c2 == '3' && c3 == '~' && cursor < len) { /* Forward Delete */
+                        memmove(buf + cursor, buf + cursor + 1, len - cursor);
+                        len--;
+                        tty_redraw(prompt, buf, len, cursor);
+                    } else if (c2 == '1' && c3 == '~') {
+                        cursor = 0;
+                        tty_redraw(prompt, buf, len, cursor);
+                    } else if (c2 == '4' && c3 == '~') {
+                        cursor = len;
+                        tty_redraw(prompt, buf, len, cursor);
+                    }
                 }
             }
         } else if (isprint(c)) {

@@ -57,6 +57,12 @@ static void ring_push(char c)
     }
 }
 
+static void push_str(const char *s)
+{
+    while (*s)
+        ring_push(*s++);
+}
+
 static void emit_mac_key(uint8_t keycode)
 {
     /* Mac arrow keys -> standard VT100 escape sequences */
@@ -66,6 +72,34 @@ static void emit_mac_key(uint8_t keycode)
         ring_push('[');
         ring_push(arrow_ch[keycode - 0x3B]);
         return;
+    }
+
+    /* Navigation & editing keys (Home, End, Forward Delete, PageUp/Down) */
+    switch (keycode) {
+    case 0x73: push_str("\x1b[H");  return; /* Home */
+    case 0x77: push_str("\x1b[F");  return; /* End */
+    case 0x75: push_str("\x1b[3~"); return; /* Forward Delete */
+    case 0x74: push_str("\x1b[5~"); return; /* Page Up */
+    case 0x79: push_str("\x1b[6~"); return; /* Page Down */
+    /* Numeric keypad */
+    case 0x41: ring_push('.');  return;
+    case 0x43: ring_push('*');  return;
+    case 0x45: ring_push('+');  return;
+    case 0x4B: ring_push('/');  return;
+    case 0x4C: ring_push('\n'); return;
+    case 0x4E: ring_push('-');  return;
+    case 0x51: ring_push('=');  return;
+    case 0x52: ring_push('0');  return;
+    case 0x53: ring_push('1');  return;
+    case 0x54: ring_push('2');  return;
+    case 0x55: ring_push('3');  return;
+    case 0x56: ring_push('4');  return;
+    case 0x57: ring_push('5');  return;
+    case 0x58: ring_push('6');  return;
+    case 0x59: ring_push('7');  return;
+    case 0x5B: ring_push('8');  return;
+    case 0x5C: ring_push('9');  return;
+    default: break;
     }
 
     if (keycode >= 64)

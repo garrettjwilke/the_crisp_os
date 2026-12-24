@@ -198,6 +198,23 @@ int main(int argc, char **argv)
                 else if (c2 == 'B' && g_cy + 1 < g_nlines) g_cy++;
                 else if (c2 == 'D' && g_cx > 0) g_cx--;
                 else if (c2 == 'C' && g_cx < (int)strlen(g_lines[g_cy])) g_cx++;
+                else if (c2 == 'H') g_cx = 0;
+                else if (c2 == 'F') g_cx = (int)strlen(g_lines[g_cy]);
+                else if (c2 >= '0' && c2 <= '9') {
+                    int c3 = getchar();
+                    if (c2 == '3' && c3 == '~') { /* Forward Delete */
+                        int l = (int)strlen(g_lines[g_cy]);
+                        if (g_cx < l) {
+                            memmove(g_lines[g_cy] + g_cx, g_lines[g_cy] + g_cx + 1, (size_t)(l - g_cx));
+                            g_dirty = 1;
+                        }
+                    } else if (c2 == '5' && c3 == '~') { /* Page Up */
+                        g_cy = (g_cy > g_rows - 2) ? (g_cy - (g_rows - 2)) : 0;
+                    } else if (c2 == '6' && c3 == '~') { /* Page Down */
+                        g_cy += g_rows - 2;
+                        if (g_cy >= g_nlines) g_cy = g_nlines - 1;
+                    }
+                }
             }
         } else if (isprint(c)) {
             insert_char((char)c);

@@ -7,3 +7,4 @@ build/
 *.image
 *.map
 .DS_Store
+ignore/

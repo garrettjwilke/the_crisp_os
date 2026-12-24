@@ -92,6 +92,18 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [ ] **Job control signals**: `Ctrl-C` aborts the current shell line cleanly (done); still need `SIGINT` delivery to interrupt a running userland process + `Ctrl-D` EOF.
 - [x] **Expanded VT100/ANSI support**: cursor relative moves (`ESC[A/B/C/D`), clear line (`ESC[2K`), and `theme` dark/light toggle (scrollback buffer & bold/underline still TODO).
 
+### Built-in Help / `tldr` Documentation System (CLI Standard)
+- [ ] **Rule: Every CLI app requires a `tldr` page** before it is considered complete — no cryptic, undocumented commands or cramped one-line help menus.
+- [ ] **Clean, easy-to-edit page format** (inspired by `tldr-pages`, see `ignore/tldr` for style reference):
+  - Plain text / lightweight Markdown files stored on disk (e.g., `/usr/share/tldr/<cmd>.md` or `/etc/tldr/<cmd>.md`), editable right inside **the crisp OS** with `/bin/edit`.
+  - Standard structure per command:
+    - Command name & one-sentence plain-English summary
+    - Concise, real-world usage examples (`- Description:` followed by indented example command with `{{placeholder}}` arguments)
+- [ ] **Shared `/bin/tldr` & `help` viewer**:
+  - `help` (no args): clean, categorized, easy-to-read command index (auto-generated from available pages + builtins).
+  - `help <cmd>` or `tldr <cmd>`: renders that command's formatted page cleanly with reverse-video headers / highlighted examples and pagination (`Space`/`q`) if taller than the screen.
+  - `tldr --list` / `help -a`: lists all documented commands; supports `<cmd> --help` delegating to the same page via a shared helper in `libcrisp.a`!
+
 ### POSIX `libcrisp.a`, Kernel & Storage Gaps
 - [ ] **Filesystem & VFS completeness**:
   - Atomic `SYS_RENAME` in **the crisp filesystem** (`crispfs`) instead of copy + unlink.
