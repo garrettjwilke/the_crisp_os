@@ -32,12 +32,27 @@ static int16_t  g_sx;
 static int16_t  g_sy;
 static bool     g_want;
 
+static int cursor_fast_ok(int16_t x, int16_t y, const fb_info_t *fb)
+{
+    int bx = x >> 3;
+    return x >= 0 && y >= 0 &&
+           y + CURSOR_H <= (int)fb->height &&
+           bx >= 0 && bx + 2 < (int)fb->stride;
+}
+
 static void save_under(int16_t x, int16_t y)
 {
     fb_info_t *fb = gfx_fb();
     int row;
     g_sx = x;
     g_sy = y;
+    if (cursor_fast_ok(x, y, fb)) {
+        fb_cursor_save_asm(&g_save[0][0],
+                           fb->base + (uint32_t)y * fb->stride + (uint32_t)(x >> 3),
+                           fb->stride);
+        g_saved = 1;
+        return;
+    }
     for (row = 0; row < CURSOR_H; row++) {
         int py = y + row;
         int col;
@@ -59,6 +74,12 @@ static void restore_under(void)
     int row;
     if (!g_saved)
         return;
+    if (cursor_fast_ok(g_sx, g_sy, fb)) {
+        fb_cursor_restore_asm(fb->base + (uint32_t)g_sy * fb->stride + (uint32_t)(g_sx >> 3),
+                              &g_save[0][0], fb->stride);
+        g_saved = 0;
+        return;
+    }
     for (row = 0; row < CURSOR_H; row++) {
         int py = g_sy + row;
         int col;
@@ -78,6 +99,11 @@ static void blit_cursor_from(int16_t x, int16_t y, const uint8_t save[CURSOR_H][
     fb_info_t *fb = gfx_fb();
     int row;
     int shift = x & 7;
+    if (cursor_fast_ok(x, y, fb)) {
+        fb_cursor_blit_asm(fb->base + (uint32_t)y * fb->stride + (uint32_t)(x >> 3),
+                           fb->stride, (uint32_t)shift, g_mask, g_arrow, &save[0][0]);
+        return;
+    }
     for (row = 0; row < CURSOR_H; row++) {
         int py = y + row;
         uint16_t mask = g_mask[row];
@@ -107,76 +133,33 @@ static void blit_cursor(int16_t x, int16_t y)
     blit_cursor_from(x, y, g_save);
 }
 
-static int strip_bit(const uint8_t save[CURSOR_H][3], int16_t sx, int16_t sy,
-                     int x, int y)
-{
-    int row = y - sy;
-    int col = (x >> 3) - (sx >> 3);
-    if (row < 0 || row >= CURSOR_H || col < 0 || col >= 3)
-        return -1;
-    return (save[row][col] >> (7 - (x & 7))) & 1;
-}
-
-static void set_fb_bit(int x, int y, int bit)
-{
-    fb_info_t *fb = gfx_fb();
-    uint8_t *p;
-    uint8_t mask;
-    if (x < 0 || y < 0 || x >= (int)fb->width || y >= (int)fb->height)
-        return;
-    p = fb->base + (uint32_t)y * fb->stride + ((uint32_t)x >> 3);
-    mask = (uint8_t)(0x80U >> (x & 7));
-    if (bit)
-        *p |= mask;
-    else
-        *p &= (uint8_t)~mask;
-}
-
-static int fb_bit(int x, int y)
-{
-    fb_info_t *fb = gfx_fb();
-    uint8_t *p;
-    if (x < 0 || y < 0 || x >= (int)fb->width || y >= (int)fb->height)
-        return 0;
-    p = fb->base + (uint32_t)y * fb->stride + ((uint32_t)x >> 3);
-    return (*p >> (7 - (x & 7))) & 1;
-}
-
-static int background_bit(int x, int y)
-{
-    int bit;
-    if (g_saved) {
-        bit = strip_bit(g_save, g_sx, g_sy, x, y);
-        if (bit >= 0)
-            return bit;
-    }
-    return fb_bit(x, y);
-}
-
 static void reconstruct_under(int16_t x, int16_t y, uint8_t out[CURSOR_H][3])
 {
+    fb_info_t *fb = gfx_fb();
     int row;
+    int new_bx = x >> 3;
+    int old_bx = g_sx >> 3;
+
+    /* The saved cursor strip is byte-aligned, so each destination byte is
+     * either entirely inside the old save or entirely on the live screen. */
     for (row = 0; row < CURSOR_H; row++) {
         int py = y + row;
         int col;
         out[row][0] = out[row][1] = out[row][2] = 0;
+        if (py < 0 || py >= (int)fb->height)
+            continue;
         for (col = 0; col < 3; col++) {
-            uint8_t v = 0;
-            int b;
-            for (b = 0; b < 8; b++) {
-                int px = ((x >> 3) + col) * 8 + b;
-                v = (uint8_t)((v << 1) | (background_bit(px, py) & 1));
-            }
-            out[row][col] = v;
+            int bx = new_bx + col;
+            if (bx < 0 || bx >= (int)fb->stride)
+                continue;
+            if (g_saved &&
+                py >= g_sy && py < g_sy + CURSOR_H &&
+                bx >= old_bx && bx < old_bx + 3)
+                out[row][col] = g_save[py - g_sy][bx - old_bx];
+            else
+                out[row][col] = fb->base[(uint32_t)py * fb->stride + (uint32_t)bx];
         }
     }
-}
-
-static int in_strip(int16_t sx, int16_t sy, int x, int y)
-{
-    int row = y - sy;
-    int col = (x >> 3) - (sx >> 3);
-    return row >= 0 && row < CURSOR_H && col >= 0 && col < 3;
 }
 
 /* Draw the new pointer before erasing the old one. Snow can present the
@@ -187,7 +170,7 @@ static void cursor_move_to(int16_t x, int16_t y)
     uint8_t new_save[CURSOR_H][3];
     int16_t ox, oy;
     uint8_t old_save[CURSOR_H][3];
-    int row, col, b;
+    int row, col;
 
     if (!g_shown) {
         save_under(x, y);
@@ -209,19 +192,27 @@ static void cursor_move_to(int16_t x, int16_t y)
     reconstruct_under(x, y, new_save);
     blit_cursor_from(x, y, new_save);
 
-    for (row = 0; row < CURSOR_H; row++) {
-        int py = oy + row;
-        for (col = 0; col < 3; col++) {
-            int base = ((ox >> 3) + col) * 8;
-            for (b = 0; b < 8; b++) {
-                int px = base + b;
-                int bit;
-                if (in_strip(x, y, px, py))
+    /* Restore old bytes that the new pointer does not cover, then redraw
+     * the new pointer so the overlap stays correct. */
+    {
+        fb_info_t *fb = gfx_fb();
+        int new_bx = x >> 3;
+        int old_bx = ox >> 3;
+        for (row = 0; row < CURSOR_H; row++) {
+            int py = oy + row;
+            if (py < 0 || py >= (int)fb->height)
+                continue;
+            for (col = 0; col < 3; col++) {
+                int bx = old_bx + col;
+                if (bx < 0 || bx >= (int)fb->stride)
                     continue;
-                bit = (old_save[row][col] >> (7 - b)) & 1;
-                set_fb_bit(px, py, bit);
+                if (py >= y && py < y + CURSOR_H &&
+                    bx >= new_bx && bx < new_bx + 3)
+                    continue;
+                fb->base[(uint32_t)py * fb->stride + (uint32_t)bx] = old_save[row][col];
             }
         }
+        blit_cursor_from(x, y, new_save);
     }
 
     for (row = 0; row < CURSOR_H; row++) {

@@ -81,6 +81,11 @@ int ui_win_move(int win, int x, int y)
     return (int)api_call3(API_UI_WIN_MOVE, (uint32_t)win, (uint32_t)x, (uint32_t)y);
 }
 
+int ui_win_get(int win, ui_win_desc_t *out)
+{
+    return (int)api_call2(API_UI_WIN_GET, (uint32_t)win, (uint32_t)(uintptr_t)out);
+}
+
 int ui_poll_event(ui_event_t *out)
 {
     return (int)api_call1(API_UI_POLL_EVENT, (uint32_t)(uintptr_t)out);

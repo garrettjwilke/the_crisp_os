@@ -25,6 +25,7 @@ int      ui_shutdown(void);
 int      ui_win_create(const ui_win_desc_t *desc);
 int      ui_win_destroy(int win);
 int      ui_win_move(int win, int x, int y);
+int      ui_win_get(int win, ui_win_desc_t *out);
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
 

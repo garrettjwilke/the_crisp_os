@@ -22,6 +22,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_destroy((int)a1);
     case API_UI_WIN_MOVE:
         return ui_win_move((int)a1, (int)a2, (int)a3);
+    case API_UI_WIN_GET:
+        return ui_win_get((int)a1, (ui_win_desc_t *)(uintptr_t)a2);
     case API_UI_POLL_EVENT:
         return ui_poll_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT:

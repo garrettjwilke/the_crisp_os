@@ -33,6 +33,7 @@
 #define API_LOCK_ACQUIRE   18
 #define API_LOCK_RELEASE   19
 #define API_MOUSE_GET      20
+#define API_UI_WIN_GET     21
 
 #define UI_EV_NONE     0
 #define UI_EV_REDRAW   1

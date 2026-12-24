@@ -121,6 +121,19 @@ void fb_scroll_asm(void *dst, const void *src, uint32_t longs);
 void fb_fill_bytes_asm(void *dst, uint32_t nbytes, uint32_t pattern);
 void fb_xor_bytes_asm(void *dst, const void *src, uint32_t nbytes);
 void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert);
+void fb_vline_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y, uint32_t h);
+void fb_invert_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+                        uint32_t w, uint32_t h);
+void fb_fill_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+                      uint32_t w, uint32_t h, uint32_t pattern);
+void fb_blit_glyph16_asm(uint8_t *dst, uint32_t stride, const uint16_t *rows,
+                         uint32_t height, uint32_t width, uint32_t shift,
+                         uint32_t invert);
+void fb_cursor_save_asm(uint8_t *save, const uint8_t *src, uint32_t stride);
+void fb_cursor_restore_asm(uint8_t *dst, const uint8_t *save, uint32_t stride);
+void fb_cursor_blit_asm(uint8_t *dst, uint32_t stride, uint32_t shift,
+                        const uint16_t *mask, const uint16_t *ink,
+                        const uint8_t *save);
 
 /* Console (kernel/drivers/fb_console.c) */
 void fb_console_init(const fb_info_t *fb);

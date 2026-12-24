@@ -170,11 +170,24 @@ static void draw_window(const ui_win_t *w)
 static void redraw_all(void)
 {
     int i;
+    /* One cursor hide/show for the whole redraw. Nested gfx locks stay cheap. */
+    cursor_lock();
     gfx_clear(UI_DESK_PATTERN);
     for (i = 0; i < UI_WIN_MAX; i++) {
         if (g_wins[i].used)
             draw_window(&g_wins[i]);
     }
+    cursor_unlock();
+}
+
+static void post_redraw(void)
+{
+    ui_event_t ev;
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_REDRAW;
+    ev.x = mouse_x();
+    ev.y = mouse_y();
+    ev_push(&ev);
 }
 
 void ui_kernel_init(void)
@@ -287,6 +300,7 @@ int ui_win_create(const ui_win_desc_t *desc)
             if (desc->title)
                 kstrncpy(w->title, desc->title, UI_TITLE_MAX);
             redraw_all();
+            post_redraw();
             return i + 1;
         }
     }
@@ -359,6 +373,21 @@ int ui_win_move(int win, int x, int y)
         return -1;
     win_clamp(w, x, y);
     redraw_all();
+    post_redraw();
+    return 0;
+}
+
+int ui_win_get(int win, ui_win_desc_t *out)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !out || !cur || w->pid != cur->pid)
+        return -1;
+    out->x = w->x;
+    out->y = w->y;
+    out->w = w->w;
+    out->h = w->h;
+    out->title = w->title;
     return 0;
 }
 
@@ -417,6 +446,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 if (w && hit_close(w, x, y)) {
                     g_close_armed = win;
                     redraw_all();
+                    post_redraw();
                 } else if (w && hit_title(w, x, y)) {
                     g_drag_win = win;
                     g_drag_dx = (int16_t)(x - w->x);
@@ -449,8 +479,10 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 if (w && (w->x != g_drag_x || w->y != g_drag_y))
                     win_clamp(w, g_drag_x, g_drag_y);
                 redraw_all();
+                post_redraw();
             } else if (g_close_armed) {
                 redraw_all();
+                post_redraw();
             }
             g_close_armed = 0;
             g_drag_win = 0;

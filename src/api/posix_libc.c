@@ -34,19 +34,7 @@ int errno = 0;
 /* =========================================================================
  * <string.h>
  * ========================================================================= */
-/* memcpy & memset are implemented in hand-tuned 68000 ASM (src/api/asm_mem.S) */
-void *memmove(void *dst, const void *src, size_t n)
-{
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    if (d < s) {
-        return memcpy(dst, src, n);
-    } else if (d > s) {
-        d += n; s += n;
-        while (n--) *--d = *--s;
-    }
-    return dst;
-}
+/* memcpy, memset, and memmove are implemented in src/api/asm_mem.S */
 
 int memcmp(const void *a, const void *b, size_t n)
 {

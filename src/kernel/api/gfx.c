@@ -107,55 +107,16 @@ static void plot_pixel(int x, int y, int black)
         *p &= (uint8_t)~mask;
 }
 
-static void fill_row(int x, int y, int w, uint8_t pattern)
-{
-    uint8_t *row = g_fb.base + (uint32_t)y * g_fb.stride;
-    int x1 = x + w;
-    int bx0 = x >> 3;
-    int bx1 = (x1 - 1) >> 3;
-
-    if (bx0 == bx1) {
-        uint8_t mask = (uint8_t)((0xFFU >> (x & 7)) & (uint8_t)(0xFFU << (7 - ((x1 - 1) & 7))));
-        if (pattern)
-            row[bx0] |= mask;
-        else
-            row[bx0] &= (uint8_t)~mask;
-        return;
-    }
-
-    if (x & 7) {
-        uint8_t mask = (uint8_t)(0xFFU >> (x & 7));
-        if (pattern)
-            row[bx0] |= mask;
-        else
-            row[bx0] &= (uint8_t)~mask;
-        bx0++;
-    }
-    {
-        int last_full = (x1 & 7) ? (bx1 - 1) : bx1;
-        if (bx0 <= last_full)
-            fb_fill_bytes_asm(row + bx0, (uint32_t)(last_full - bx0 + 1), pattern);
-        if (x1 & 7) {
-            uint8_t mask = (uint8_t)(0xFFU << (8 - (x1 & 7)));
-            if (pattern)
-                row[bx1] |= mask;
-            else
-                row[bx1] &= (uint8_t)~mask;
-        }
-    }
-}
-
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
     uint8_t byte = (pattern & 1U) ? 0xFFU : 0x00U;
-    int row;
     if (!g_fb.base || w <= 0 || h <= 0)
         return;
     if (!clip_span(&x, &y, &w, &h))
         return;
     cursor_lock();
-    for (row = 0; row < h; row++)
-        fill_row(x, y + row, w, byte);
+    fb_fill_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                     (uint32_t)w, (uint32_t)h, byte);
     cursor_unlock();
 }
 
@@ -166,7 +127,14 @@ void gfx_hline(int x, int y, int w)
 
 void gfx_vline(int x, int y, int h)
 {
-    gfx_fill_rect(x, y, 1, h, 1);
+    int w = 1;
+    if (!g_fb.base || h <= 0)
+        return;
+    if (!clip_span(&x, &y, &w, &h))
+        return;
+    cursor_lock();
+    fb_vline_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y, (uint32_t)h);
+    cursor_unlock();
 }
 
 void gfx_frame_rect(int x, int y, int w, int h)
@@ -192,16 +160,13 @@ static void xor_pixel(int x, int y)
 
 void gfx_invert_rect(int x, int y, int w, int h)
 {
-    int row, col;
     if (!g_fb.base || w <= 0 || h <= 0)
         return;
     if (!clip_span(&x, &y, &w, &h))
         return;
     cursor_lock();
-    for (row = 0; row < h; row++) {
-        for (col = 0; col < w; col++)
-            xor_pixel(x + col, y + row);
-    }
+    fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                       (uint32_t)w, (uint32_t)h);
     cursor_unlock();
 }
 
@@ -430,6 +395,24 @@ static void draw_chicago_text(int x, int y, const char *s, int invert)
         int idx = chicago_index((unsigned char)*s++);
         int wid = (int)g_ch_w[idx];
         int r, c;
+        int shift = x & 7;
+        int bx = x >> 3;
+
+        if (wid > 0 &&
+            x >= g_clip.x && y >= g_clip.y &&
+            x + wid <= g_clip.x + g_clip.w &&
+            y + ROM_CHICAGO_H <= g_clip.y + g_clip.h &&
+            x >= 0 && y >= 0 &&
+            x + wid <= (int)g_fb.width &&
+            y + ROM_CHICAGO_H <= (int)g_fb.height &&
+            bx + 2 < (int)g_fb.stride) {
+            fb_blit_glyph16_asm(g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+                                g_fb.stride, g_ch_bits[idx], ROM_CHICAGO_H,
+                                (uint32_t)wid, (uint32_t)shift, invert ? 1U : 0U);
+            x += wid;
+            continue;
+        }
+
         for (r = 0; r < ROM_CHICAGO_H; r++) {
             uint16_t bits = g_ch_bits[idx][r];
             for (c = 0; c < wid; c++) {
