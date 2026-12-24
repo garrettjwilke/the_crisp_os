@@ -205,25 +205,196 @@ void gfx_invert_rect(int x, int y, int w, int h)
     cursor_unlock();
 }
 
+#define OUTLINE_SAVE_MAX 2048
+#define OL_ROW_BYTES     80
+
+static uint8_t g_ol_save[OUTLINE_SAVE_MAX];
+static uint8_t g_ol_top[OL_ROW_BYTES];
+static uint8_t g_ol_bot[OL_ROW_BYTES];
+static int     g_ol_x;
+static int     g_ol_y;
+static int     g_ol_w;
+static int     g_ol_h;
+static int     g_ol_nb;
+static int     g_ol_shown;
+
+static int ol_clip_span(int *x, int *y, int *w, int *h)
+{
+    if (*w <= 0 || *h <= 0)
+        return 0;
+    if (*x < 0) {
+        *w += *x;
+        *x = 0;
+    }
+    if (*y < 0) {
+        *h += *y;
+        *y = 0;
+    }
+    if (*x + *w > (int)g_fb.width)
+        *w = (int)g_fb.width - *x;
+    if (*y + *h > (int)g_fb.height)
+        *h = (int)g_fb.height - *y;
+    return *w > 0 && *h > 0;
+}
+
+static void ol_save_row(uint8_t *dst, int x, int y, int nbytes)
+{
+    uint8_t *row;
+    int i;
+    if (y < 0 || y >= (int)g_fb.height || nbytes <= 0)
+        return;
+    row = g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)(x >> 3);
+    for (i = 0; i < nbytes && i < OL_ROW_BYTES; i++)
+        dst[i] = row[i];
+}
+
+static void ol_restore_row(const uint8_t *src, int x, int y, int nbytes)
+{
+    uint8_t *row;
+    int i;
+    if (y < 0 || y >= (int)g_fb.height || nbytes <= 0)
+        return;
+    row = g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)(x >> 3);
+    for (i = 0; i < nbytes && i < OL_ROW_BYTES; i++)
+        row[i] = src[i];
+}
+
+static void ol_dither_row(int x, int y, int w)
+{
+    int i;
+    if (y < 0 || y >= (int)g_fb.height)
+        return;
+    for (i = 0; i < w; i++) {
+        int px = x + i;
+        if (px >= 0 && px < (int)g_fb.width && ((px ^ y) & 1))
+            xor_pixel(px, y);
+    }
+}
+
+static void ol_save_bits(int x, int y, int w, int h)
+{
+    int i;
+    int idx = 0;
+    for (i = 1; i < h - 1 && idx + 1 < OUTLINE_SAVE_MAX; i++) {
+        int py = y + i;
+        uint8_t *row = g_fb.base + (uint32_t)py * g_fb.stride;
+        if (x >= 0 && x < (int)g_fb.width)
+            g_ol_save[idx] = (uint8_t)((row[x >> 3] >> (7 - (x & 7))) & 1);
+        else
+            g_ol_save[idx] = 0;
+        idx++;
+        if (w > 1) {
+            int rx = x + w - 1;
+            if (rx >= 0 && rx < (int)g_fb.width)
+                g_ol_save[idx] = (uint8_t)((row[rx >> 3] >> (7 - (rx & 7))) & 1);
+            else
+                g_ol_save[idx] = 0;
+            idx++;
+        }
+    }
+}
+
+static void ol_restore_bits(int x, int y, int w, int h)
+{
+    int i;
+    int idx = 0;
+    for (i = 1; i < h - 1 && idx < OUTLINE_SAVE_MAX; i++) {
+        int py = y + i;
+        uint8_t *row;
+        uint8_t mask;
+        if (py < 0 || py >= (int)g_fb.height) {
+            idx += (w > 1) ? 2 : 1;
+            continue;
+        }
+        row = g_fb.base + (uint32_t)py * g_fb.stride;
+        if (x >= 0 && x < (int)g_fb.width) {
+            mask = (uint8_t)(0x80U >> (x & 7));
+            if (g_ol_save[idx])
+                row[x >> 3] |= mask;
+            else
+                row[x >> 3] &= (uint8_t)~mask;
+        }
+        idx++;
+        if (w > 1 && idx < OUTLINE_SAVE_MAX) {
+            int rx = x + w - 1;
+            if (rx >= 0 && rx < (int)g_fb.width) {
+                mask = (uint8_t)(0x80U >> (rx & 7));
+                if (g_ol_save[idx])
+                    row[rx >> 3] |= mask;
+                else
+                    row[rx >> 3] &= (uint8_t)~mask;
+            }
+            idx++;
+        }
+    }
+}
+
+static void ol_dither_sides(int x, int y, int w, int h)
+{
+    int i;
+    for (i = 1; i < h - 1; i++) {
+        int py = y + i;
+        if (x >= 0 && x < (int)g_fb.width && ((x ^ py) & 1))
+            xor_pixel(x, py);
+        if (w > 1) {
+            int rx = x + w - 1;
+            if (rx >= 0 && rx < (int)g_fb.width && ((rx ^ py) & 1))
+                xor_pixel(rx, py);
+        }
+    }
+}
+
 /* Classic 1-bit drag outline: XOR a checkerboard frame so a second draw erases it. */
 void gfx_xor_dither_frame(int x, int y, int w, int h)
 {
-    int i;
-    if (!g_fb.base || w <= 0 || h <= 0)
+    if (!g_fb.base || !ol_clip_span(&x, &y, &w, &h))
         return;
     cursor_lock();
-    for (i = 0; i < w; i++) {
-        if (((x + i) ^ y) & 1)
-            xor_pixel(x + i, y);
-        if (h > 1 && (((x + i) ^ (y + h - 1)) & 1))
-            xor_pixel(x + i, y + h - 1);
-    }
-    for (i = 1; i < h - 1; i++) {
-        if ((x ^ (y + i)) & 1)
-            xor_pixel(x, y + i);
-        if (w > 1 && ((x + w - 1) ^ (y + i)) & 1)
-            xor_pixel(x + w - 1, y + i);
-    }
+    ol_dither_row(x, y, w);
+    if (h > 1)
+        ol_dither_row(x, y + h - 1, w);
+    ol_dither_sides(x, y, w, h);
+    cursor_unlock();
+}
+
+void gfx_outline_hide(void)
+{
+    if (!g_ol_shown || !g_fb.base)
+        return;
+    cursor_lock();
+    ol_restore_row(g_ol_top, g_ol_x, g_ol_y, g_ol_nb);
+    if (g_ol_h > 1)
+        ol_restore_row(g_ol_bot, g_ol_x, g_ol_y + g_ol_h - 1, g_ol_nb);
+    ol_restore_bits(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
+    g_ol_shown = 0;
+    cursor_unlock();
+}
+
+void gfx_outline_show(int x, int y, int w, int h)
+{
+    int x1;
+    if (!g_fb.base || !ol_clip_span(&x, &y, &w, &h))
+        return;
+    if (g_ol_shown)
+        gfx_outline_hide();
+    cursor_lock();
+    g_ol_x = x;
+    g_ol_y = y;
+    g_ol_w = w;
+    g_ol_h = h;
+    x1 = x + w - 1;
+    g_ol_nb = (x1 >> 3) - (x >> 3) + 1;
+    if (g_ol_nb > OL_ROW_BYTES)
+        g_ol_nb = OL_ROW_BYTES;
+    ol_save_row(g_ol_top, x, y, g_ol_nb);
+    if (h > 1)
+        ol_save_row(g_ol_bot, x, y + h - 1, g_ol_nb);
+    ol_save_bits(x, y, w, h);
+    ol_dither_row(x, y, w);
+    if (h > 1)
+        ol_dither_row(x, y + h - 1, w);
+    ol_dither_sides(x, y, w, h);
+    g_ol_shown = 1;
     cursor_unlock();
 }
 

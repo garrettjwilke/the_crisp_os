@@ -183,18 +183,43 @@ void mouse_init(bool use_adb)
 
 void mouse_poll_tick(void)
 {
-    if (!g_use_adb)
-        poll_plus();
-    poll_snow_absolute();
+    static volatile int in_poll;
+    static volatile int pending;
+    uint16_t sr;
 
-    if (g_x != g_posted_x || g_y != g_posted_y || g_buttons != g_prev_buttons) {
-        ui_on_mouse(g_x, g_y, g_buttons,
-                    (g_x != g_posted_x || g_y != g_posted_y),
-                    g_buttons != g_prev_buttons);
-        g_posted_x = g_x;
-        g_posted_y = g_y;
-        g_prev_buttons = g_buttons;
+    /* VBL and the GUI wait loop both poll. Nested outline updates leave
+     * the old dither behind, and a button-up that arrives mid-draw must
+     * still be delivered after the current poll finishes. */
+    sr = irq_save();
+    if (in_poll) {
+        pending = 1;
+        irq_restore(sr);
+        return;
     }
+    in_poll = 1;
+    irq_restore(sr);
+
+    do {
+        pending = 0;
+        if (!g_use_adb)
+            poll_plus();
+        poll_snow_absolute();
+
+        while (g_x != g_posted_x || g_y != g_posted_y ||
+               g_buttons != g_prev_buttons) {
+            int16_t x = g_x;
+            int16_t y = g_y;
+            uint16_t buttons = g_buttons;
+            int moved = (x != g_posted_x || y != g_posted_y);
+            int changed = (buttons != g_prev_buttons);
+
+            ui_on_mouse(x, y, buttons, moved, changed);
+            g_posted_x = x;
+            g_posted_y = y;
+            g_prev_buttons = buttons;
+        }
+    } while (pending);
+    in_poll = 0;
 }
 
 void mouse_get(mouse_state_t *out)

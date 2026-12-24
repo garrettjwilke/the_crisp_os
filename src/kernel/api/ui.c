@@ -336,12 +336,9 @@ static void drag_clamp(const ui_win_t *w, int x, int y, int16_t *ox, int16_t *oy
 
 static void drag_erase_outline(void)
 {
-    ui_win_t *w;
     if (!g_drag_outline)
         return;
-    w = win_get(g_drag_win);
-    if (w)
-        gfx_xor_dither_frame(g_drag_x, g_drag_y, w->w, w->h);
+    gfx_outline_hide();
     g_drag_outline = 0;
 }
 
@@ -350,7 +347,7 @@ static void drag_draw_outline(void)
     ui_win_t *w = win_get(g_drag_win);
     if (!w)
         return;
-    gfx_xor_dither_frame(g_drag_x, g_drag_y, w->w, w->h);
+    gfx_outline_show(g_drag_x, g_drag_y, w->w, w->h);
     g_drag_outline = 1;
 }
 
@@ -449,10 +446,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 drag_erase_outline();
                 /* Window manager owns this move: VBL can run it while the
                  * GUI app is asleep and the shell is current. */
-                if (w && (w->x != g_drag_x || w->y != g_drag_y)) {
+                if (w && (w->x != g_drag_x || w->y != g_drag_y))
                     win_clamp(w, g_drag_x, g_drag_y);
-                    redraw_all();
-                }
+                redraw_all();
             } else if (g_close_armed) {
                 redraw_all();
             }

@@ -15,6 +15,8 @@ void     gfx_reset_clip(void);
 void     gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern);
 void     gfx_frame_rect(int x, int y, int w, int h);
 void     gfx_xor_dither_frame(int x, int y, int w, int h);
+void     gfx_outline_show(int x, int y, int w, int h);
+void     gfx_outline_hide(void);
 void     gfx_hline(int x, int y, int w);
 void     gfx_vline(int x, int y, int h);
 void     gfx_invert_rect(int x, int y, int w, int h);
