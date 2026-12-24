@@ -179,18 +179,21 @@ void tui_footer(const char *hint)
     tui_text(g_scr.rows - 1, 1, g_scr.cols - 2, hint ? hint : "");
 }
 
-void tui_table(int row, int col, int width,
-               const char **headers, const int *colw, int ncols,
-               const char ***cells, int nrows, int selected)
+void tui_table_row(int row, int col, int width,
+                   const int *colw, int ncols,
+                   const char **cells, int selected)
 {
-    if (!headers || !colw || ncols <= 0 || width < 4)
+    if (!colw || ncols <= 0 || width < 4)
         return;
     tui_goto(row, col);
+    if (selected)
+        tui_reverse(1);
     putchar('|');
     int used = 1;
     for (int c = 0; c < ncols; c++) {
         int w = colw[c];
-        tui_printf(" %-*.*s", w - 1, w - 1, headers[c] ? headers[c] : "");
+        const char *cell = cells ? cells[c] : "";
+        tui_printf(" %-*.*s", w - 1, w - 1, cell ? cell : "");
         used += w;
         if (c + 1 < ncols) {
             putchar('|');
@@ -202,36 +205,26 @@ void tui_table(int row, int col, int width,
         used++;
     }
     putchar('|');
+    if (selected)
+        tui_reverse(0);
+}
+
+void tui_table(int row, int col, int width,
+               const char **headers, const int *colw, int ncols,
+               const char ***cells, int nrows, int selected)
+{
+    if (!headers || !colw || ncols <= 0 || width < 4)
+        return;
+    tui_table_row(row, col, width, colw, ncols, headers, 0);
 
     tui_goto(row + 1, col);
     putchar('+');
     tui_repeat('-', width - 2);
     putchar('+');
 
-    for (int r = 0; r < nrows; r++) {
-        tui_goto(row + 2 + r, col);
-        if (r == selected)
-            tui_reverse(1);
-        putchar('|');
-        used = 1;
-        for (int c = 0; c < ncols; c++) {
-            int w = colw[c];
-            const char *cell = (cells && cells[r]) ? cells[r][c] : "";
-            tui_printf(" %-*.*s", w - 1, w - 1, cell ? cell : "");
-            used += w;
-            if (c + 1 < ncols) {
-                putchar('|');
-                used++;
-            }
-        }
-        while (used < width - 1) {
-            putchar(' ');
-            used++;
-        }
-        putchar('|');
-        if (r == selected)
-            tui_reverse(0);
-    }
+    for (int r = 0; r < nrows; r++)
+        tui_table_row(row + 2 + r, col, width, colw, ncols,
+                      cells ? cells[r] : NULL, r == selected);
 }
 
 int tui_getkey(void)
@@ -282,67 +275,112 @@ void tui_item_set(tui_item_t *it, const char *label, const char *detail, int ena
     it->enabled = enabled;
 }
 
+void tui_list_row(int row, int col, int width, const tui_item_t *item, int selected)
+{
+    if (!item || width <= 0)
+        return;
+    char line[80];
+    const char *mark = item->enabled ? " " : "-";
+    if (item->detail[0])
+        snprintf(line, sizeof(line), "%s %-28s %s", mark, item->label, item->detail);
+    else
+        snprintf(line, sizeof(line), "%s %s", mark, item->label);
+    if (selected)
+        tui_reverse(1);
+    tui_text(row, col, width, line);
+    if (selected)
+        tui_reverse(0);
+}
+
+static void tui_menu_draw_all_rows(const tui_item_t *items, int n,
+                                   int top, int inner_h, int selected)
+{
+    int row_w = g_scr.cols - 4;
+    for (int i = 0; i < inner_h; i++) {
+        int idx = top + i;
+        int row = 4 + i;
+        if (idx < n)
+            tui_list_row(row, 2, row_w, &items[idx], idx == selected);
+        else
+            tui_text(row, 2, row_w, "");
+    }
+}
+
 int tui_menu(const char *title, const char *subtitle,
              const tui_item_t *items, int n, int selected)
 {
     if (!items || n <= 0)
         return -1;
     selected = clampi(selected, 0, n - 1);
-    int top = 0;
     int inner_h = g_scr.rows - 6;
     if (inner_h < 3)
         inner_h = 3;
 
+    int top = 0;
+    if (selected >= inner_h)
+        top = selected - inner_h + 1;
+
+    /* Draw chrome and initial rows ONCE — subsequent moves only update changed rows */
+    tui_clear();
+    tui_header(title, subtitle);
+    tui_box(3, 0, g_scr.rows - 4, g_scr.cols, NULL);
+    tui_menu_draw_all_rows(items, n, top, inner_h, selected);
+    tui_footer("Up/Down move   Enter select   q back");
+    fflush(stdout);
+
+    int row_w = g_scr.cols - 4;
     for (;;) {
+        int old_sel = selected;
+        int old_top = top;
+
+        int k = tui_getkey();
+        if (k == TUI_KEY_UP || k == 'k') {
+            int tries = 0;
+            do {
+                selected = (selected + n - 1) % n;
+            } while (!items[selected].enabled && ++tries < n);
+        } else if (k == TUI_KEY_DOWN || k == 'j') {
+            int tries = 0;
+            do {
+                selected = (selected + 1) % n;
+            } while (!items[selected].enabled && ++tries < n);
+        } else if (k == TUI_KEY_HOME) {
+            selected = 0;
+            int tries = 0;
+            while (!items[selected].enabled && ++tries < n)
+                selected = (selected + 1) % n;
+        } else if (k == TUI_KEY_END) {
+            selected = n - 1;
+            int tries = 0;
+            while (!items[selected].enabled && ++tries < n)
+                selected = (selected + n - 1) % n;
+        } else if (k == TUI_KEY_ENTER) {
+            if (items[selected].enabled)
+                return selected;
+            continue;
+        } else if (k == TUI_KEY_ESC || k == 'q' || k == 'Q') {
+            return -1;
+        } else {
+            continue;
+        }
+
+        if (selected == old_sel)
+            continue;
+
         if (selected < top)
             top = selected;
         if (selected >= top + inner_h)
             top = selected - inner_h + 1;
 
-        tui_clear();
-        tui_header(title, subtitle);
-        tui_box(3, 0, g_scr.rows - 4, g_scr.cols, NULL);
-
-        int shown = n - top;
-        if (shown > inner_h)
-            shown = inner_h;
-        for (int i = 0; i < shown; i++) {
-            int idx = top + i;
-            int row = 4 + i;
-            char line[80];
-            const char *mark = items[idx].enabled ? " " : "-";
-            if (items[idx].detail[0])
-                snprintf(line, sizeof(line), "%s %-28s %s",
-                         mark, items[idx].label, items[idx].detail);
-            else
-                snprintf(line, sizeof(line), "%s %s", mark, items[idx].label);
-            if (idx == selected)
-                tui_reverse(1);
-            tui_text(row, 2, g_scr.cols - 4, line);
-            if (idx == selected)
-                tui_reverse(0);
+        if (top != old_top) {
+            /* Viewport scrolled: redraw only the rows inside the box (no clear/flash) */
+            tui_menu_draw_all_rows(items, n, top, inner_h, selected);
+        } else {
+            /* Fast differential update: unhighlight old row, highlight new row */
+            tui_list_row(4 + (old_sel - top), 2, row_w, &items[old_sel], 0);
+            tui_list_row(4 + (selected - top), 2, row_w, &items[selected], 1);
         }
-        tui_footer("Up/Down move   Enter select   q back");
-
-        int k = tui_getkey();
-        if (k == TUI_KEY_UP || k == 'k') {
-            do {
-                selected = (selected + n - 1) % n;
-            } while (!items[selected].enabled && n > 1);
-        } else if (k == TUI_KEY_DOWN || k == 'j') {
-            do {
-                selected = (selected + 1) % n;
-            } while (!items[selected].enabled && n > 1);
-        } else if (k == TUI_KEY_HOME) {
-            selected = 0;
-        } else if (k == TUI_KEY_END) {
-            selected = n - 1;
-        } else if (k == TUI_KEY_ENTER) {
-            if (items[selected].enabled)
-                return selected;
-        } else if (k == TUI_KEY_ESC || k == 'q' || k == 'Q') {
-            return -1;
-        }
+        fflush(stdout);
     }
 }
 
@@ -375,10 +413,6 @@ int tui_confirm(const char *title, const char *message)
     tui_item_t items[2];
     tui_item_set(&items[0], "Yes", NULL, 1);
     tui_item_set(&items[1], "No", NULL, 1);
-    tui_clear();
-    tui_header(title ? title : "Confirm", NULL);
-    tui_box(4, 2, 6, g_scr.cols - 4, NULL);
-    tui_text(6, 4, g_scr.cols - 8, message ? message : "");
     int sel = tui_menu(title ? title : "Confirm", message, items, 2, 1);
     return sel == 0;
 }
@@ -393,20 +427,33 @@ int tui_input(const char *title, const char *prompt,
         len = cap - 1;
     int cursor = len;
 
+    int vis = g_scr.cols - 10;
+    if (vis < 1)
+        vis = 1;
+
+    /* Draw frame ONCE — keystrokes only update the single input line */
+    tui_clear();
+    tui_header(title ? title : "Input", NULL);
+    tui_box(4, 2, 7, g_scr.cols - 4, prompt);
+    tui_footer("Type text   Enter save   Esc cancel");
+
     for (;;) {
-        tui_clear();
-        tui_header(title ? title : "Input", NULL);
-        tui_box(4, 2, 7, g_scr.cols - 4, prompt);
-        tui_goto(7, 4);
-        int vis = g_scr.cols - 10;
         int start = 0;
         if (cursor > vis)
             start = cursor - vis;
-        for (int i = 0; i < vis && start + i < len; i++)
+        tui_goto(7, 4);
+        int drawn = 0;
+        for (int i = 0; i < vis && start + i < len; i++) {
             putchar(password ? '*' : buf[start + i]);
-        tui_footer("Type text   Enter save   Esc cancel");
-        tui_cursor(1);
+            drawn++;
+        }
+        while (drawn < vis) {
+            putchar(' ');
+            drawn++;
+        }
         tui_goto(7, 4 + (cursor - start));
+        tui_cursor(1);
+        fflush(stdout);
 
         int k = tui_getkey();
         tui_cursor(0);
@@ -464,17 +511,24 @@ int tui_input_number(const char *title, const char *prompt,
 int tui_checkbox(const char *title, const char *label, int *checked)
 {
     int on = checked ? *checked : 0;
+
+    /* Draw frame ONCE — toggling only updates the checkbox indicator */
+    tui_clear();
+    tui_header(title ? title : "Option", NULL);
+    tui_box(4, 2, 6, g_scr.cols - 4, NULL);
+    tui_goto(6, 4);
+    tui_printf("[%c] %s", on ? 'x' : ' ', label ? label : "");
+    tui_footer("Space toggle   Enter save   Esc cancel");
+    fflush(stdout);
+
     for (;;) {
-        tui_clear();
-        tui_header(title ? title : "Option", NULL);
-        tui_box(4, 2, 6, g_scr.cols - 4, NULL);
-        tui_goto(6, 4);
-        tui_printf("[%c] %s", on ? 'x' : ' ', label ? label : "");
-        tui_footer("Space toggle   Enter save   Esc cancel");
         int k = tui_getkey();
-        if (k == ' ' || k == TUI_KEY_LEFT || k == TUI_KEY_RIGHT)
+        if (k == ' ' || k == TUI_KEY_LEFT || k == TUI_KEY_RIGHT) {
             on = !on;
-        else if (k == TUI_KEY_ENTER) {
+            tui_goto(6, 5);
+            putchar(on ? 'x' : ' ');
+            fflush(stdout);
+        } else if (k == TUI_KEY_ENTER) {
             if (checked)
                 *checked = on;
             return 0;

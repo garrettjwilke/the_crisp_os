@@ -57,6 +57,12 @@ void tui_footer(const char *hint);
 void tui_text(int row, int col, int width, const char *s);
 void tui_margin_text(int row, const char *s);
 
+/* Flicker-free single-row helpers for differential selection updates. */
+void tui_list_row(int row, int col, int width, const tui_item_t *item, int selected);
+void tui_table_row(int row, int col, int width,
+                   const int *colw, int ncols,
+                   const char **cells, int selected);
+
 /* Draw a simple table inside the current content area. */
 void tui_table(int row, int col, int width,
                const char **headers, const int *colw, int ncols,

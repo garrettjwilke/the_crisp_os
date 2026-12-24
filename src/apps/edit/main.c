@@ -86,7 +86,7 @@ static void draw_screen(void)
         if (r < g_nlines) {
             int len = (int)strlen(g_lines[r]);
             if (len > g_cols) len = g_cols;
-            write(STDOUT_FILENO, g_lines[r], (size_t)len);
+            fwrite(g_lines[r], 1, (size_t)len, stdout);
         } else {
             fputs("~", stdout);
         }
@@ -104,12 +104,13 @@ static void draw_screen(void)
     fputs("\x1b[7m", stdout);
     int blen = (int)strlen(bar);
     if (blen > g_cols) blen = g_cols;
-    write(STDOUT_FILENO, bar, (size_t)blen);
+    fwrite(bar, 1, (size_t)blen, stdout);
     for (int i = blen; i < g_cols; i++) putchar(' ');
     fputs("\x1b[0m", stdout);
 
     /* Position cursor */
     printf("\x1b[%d;%dH\x1b[?25h", (g_cy - g_row_off) + 1, g_cx + 1);
+    fflush(stdout);
 }
 
 static void insert_char(char c)

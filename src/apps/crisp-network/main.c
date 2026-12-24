@@ -360,6 +360,7 @@ static void menu_iface(void)
     if (crisp_config_get(path, "auto", autov, sizeof(autov)) == 0)
         auto_up = (strcmp(autov, "up") == 0);
 
+    int sel = 0;
     for (;;) {
         tui_item_t items[8];
         tui_item_set(&items[0], "Method", method, 1);
@@ -370,7 +371,7 @@ static void menu_iface(void)
         tui_item_set(&items[5], "Auto bring-up", auto_up ? "on" : "off", 1);
         tui_item_set(&items[6], "Save and apply", NULL, 1);
         tui_item_set(&items[7], "Back", NULL, 1);
-        int sel = tui_menu("Interface", "~/.config/network/interfaces", items, 8, 0);
+        sel = tui_menu("Interface", "~/.config/network/interfaces", items, 8, sel);
         if (sel < 0 || sel == 7)
             return;
         if (sel == 0) {
