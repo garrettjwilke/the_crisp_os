@@ -19,7 +19,7 @@
   "extension_rom_path": null,
   "scsi_targets": [
     {
-      "Disk": "../build/the_crisp.hda"
+      "Disk": "../build/HD00_the_crisp_os.hda"
     },
     "None",
     "None",

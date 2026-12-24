@@ -23,8 +23,8 @@ SCSIDRVR_BIN := $(BUILD)/scsidrvr.bin
 STAGE2_BIN   := $(BUILD)/stage2.bin
 KERNEL_ELF   := $(BUILD)/the_crisp.elf
 KERNEL_BIN   := $(BUILD)/the_crisp.bin
-DISK_DSK     := $(BUILD)/the_crisp.dsk
-DISK_HDA     := $(BUILD)/the_crisp.hda
+DISK_DSK     := $(BUILD)/the_crisp_os.dsk
+DISK_HDA     := $(BUILD)/HD00_the_crisp_os.hda
 
 KERNEL_ASM_SRCS := \
 	kernel/arch/m68k/crt0.S \

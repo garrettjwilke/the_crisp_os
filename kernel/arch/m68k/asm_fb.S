@@ -86,62 +86,29 @@ scr_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a4
 	rts
 
-| void fb_blit_glyph8_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert)
-	.globl	fb_blit_glyph8_asm
-fb_blit_glyph8_asm:
+| void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert)
+	.globl	fb_blit_glyph14_asm
+fb_blit_glyph14_asm:
 	movea.l	4(%sp),%a0		| dst
-	movea.l	8(%sp),%a1		| glyph (8 bytes)
+	movea.l	8(%sp),%a1		| glyph (14 bytes)
 	move.l	12(%sp),%d0		| stride
 	tst.l	16(%sp)			| invert?
-	bne.s	blit_inv
+	bne.s	blit14_inv
 
-	| Normal (black-on-white or white-on-black depending on glyph polarity)
+	.rept	13
 	move.b	(%a1)+,(%a0)
 	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,(%a0)
-	adda.l	%d0,%a0
+	.endr
 	move.b	(%a1)+,(%a0)
 	rts
 
-blit_inv:
+blit14_inv:
+	.rept	13
 	move.b	(%a1)+,%d1
 	not.b	%d1
 	move.b	%d1,(%a0)
 	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
-	move.b	(%a1)+,%d1
-	not.b	%d1
-	move.b	%d1,(%a0)
-	adda.l	%d0,%a0
+	.endr
 	move.b	(%a1)+,%d1
 	not.b	%d1
 	move.b	%d1,(%a0)

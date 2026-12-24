@@ -17,9 +17,9 @@
    ./scripts/setup-toolchain.sh [PREFIX]
    ```
 
-2. Build **the crisp kernel** and bootable disk images (`build/the_crisp.hda` and `build/the_crisp.dsk`):
+2. Build **the crisp kernel** and bootable disk images (`build/HD00_the_crisp_os.hda` and `build/the_crisp_os.dsk`):
    ```sh
    make
    ```
 
-3. Boot `build/the_crisp.hda` in Snow using `emu/the_crisp_se.snoww` (or on real hardware via BlueSCSI v2).
+3. Boot `build/HD00_the_crisp_os.hda` in Snow using `emu/the_crisp_se.snoww` (or on real hardware via BlueSCSI v2).

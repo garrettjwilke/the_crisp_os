@@ -112,7 +112,7 @@ typedef struct {
 /* 68k ASM framebuffer primitives (kernel/arch/m68k/asm_fb.S) */
 void fb_clear_asm(void *base, uint32_t longs, uint32_t pattern);
 void fb_scroll_asm(void *dst, const void *src, uint32_t longs);
-void fb_blit_glyph8_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert);
+void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert);
 
 /* Console (kernel/drivers/fb_console.c) */
 void fb_console_init(const fb_info_t *fb);
