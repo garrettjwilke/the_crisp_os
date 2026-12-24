@@ -1,0 +1,9 @@
+build/
+*.o
+*.elf
+*.bin
+*.dsk
+*.hda
+*.image
+*.map
+.DS_Store

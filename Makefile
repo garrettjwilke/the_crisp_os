@@ -1,0 +1,114 @@
+# the crisp OS — top-level Makefile
+
+TOOLCHAIN ?= $(HOME)/build/m68k-gcc-toolchain
+CROSS     := $(TOOLCHAIN)/bin/m68k-elf-
+
+CC      := $(CROSS)gcc
+AS      := $(CROSS)as
+LD      := $(CROSS)ld
+OBJCOPY := $(CROSS)objcopy
+OBJDUMP := $(CROSS)objdump
+SIZE    := $(CROSS)size
+
+CPU     ?= 68000
+BUILD   := build
+
+CFLAGS  := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+           -fno-store-merging -fomit-frame-pointer --param=min-pagesize=0 \
+           -Wall -Wextra -Werror -Ikernel/include
+ASFLAGS := -m$(CPU) -Iboot -Ikernel/include
+
+BOOT_BIN     := $(BUILD)/boot.bin
+SCSIDRVR_BIN := $(BUILD)/scsidrvr.bin
+STAGE2_BIN   := $(BUILD)/stage2.bin
+KERNEL_ELF   := $(BUILD)/the_crisp.elf
+KERNEL_BIN   := $(BUILD)/the_crisp.bin
+DISK_DSK     := $(BUILD)/the_crisp.dsk
+DISK_HDA     := $(BUILD)/the_crisp.hda
+
+KERNEL_ASM_SRCS := \
+	kernel/arch/m68k/crt0.S \
+	kernel/arch/m68k/vectors.S \
+	kernel/arch/m68k/asm_fb.S
+
+KERNEL_C_SRCS := \
+	kernel/main.c \
+	kernel/kprintf.c \
+	kernel/shell_early.c \
+	kernel/drivers/fb_console.c \
+	kernel/drivers/via.c \
+	kernel/drivers/scc.c \
+	kernel/drivers/kbd.c
+
+KERNEL_OBJS := \
+	$(patsubst %.S,$(BUILD)/%.o,$(KERNEL_ASM_SRCS)) \
+	$(patsubst %.c,$(BUILD)/%.o,$(KERNEL_C_SRCS))
+
+LIBGCC := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
+
+.PHONY: all clean check-toolchain size disasm
+
+all: check-toolchain $(DISK_DSK) $(DISK_HDA) size
+
+check-toolchain:
+	@./scripts/setup-toolchain.sh --check "$(TOOLCHAIN)"
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+# ---- Bootloader ----
+
+$(BUILD)/boot.o: boot/boot.S boot/layout.h | $(BUILD)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(BOOT_BIN): $(BUILD)/boot.o
+	$(LD) -Ttext=0x0000 --oformat=binary $< -o $@
+
+$(BUILD)/scsidrvr.o: boot/scsidrvr.S | $(BUILD)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(SCSIDRVR_BIN): $(BUILD)/scsidrvr.o
+	$(LD) -Ttext=0x0000 --oformat=binary $< -o $@
+
+$(BUILD)/stage2.o: boot/stage2.S boot/layout.h | $(BUILD)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(STAGE2_BIN): $(BUILD)/stage2.o
+	$(LD) -Ttext=0x3C0000 --oformat=binary $< -o $@
+
+# ---- the crisp kernel ----
+
+$(BUILD)/%.o: %.S | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: %.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_ELF): $(KERNEL_OBJS) kernel/kernel.ld
+	$(LD) --no-warn-rwx-segments -T kernel/kernel.ld -Map=$(BUILD)/the_crisp.map $(KERNEL_OBJS) $(LIBGCC) -o $@
+
+$(KERNEL_BIN): $(KERNEL_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+# ---- Disk images ----
+
+$(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) boot/mkimage.py
+	python3 boot/mkimage.py \
+		--boot $(BOOT_BIN) \
+		--scsidrvr $(SCSIDRVR_BIN) \
+		--stage2 $(STAGE2_BIN) \
+		--kernel $(KERNEL_BIN) \
+		--dsk $(DISK_DSK) \
+		--hda $(DISK_HDA)
+
+size: $(KERNEL_ELF) $(KERNEL_BIN)
+	@$(SIZE) $(KERNEL_ELF)
+	@ls -lh $(KERNEL_BIN) $(DISK_DSK) $(DISK_HDA)
+
+disasm: $(KERNEL_ELF)
+	$(OBJDUMP) -d -S $(KERNEL_ELF) | less
+
+clean:
+	rm -rf $(BUILD)
