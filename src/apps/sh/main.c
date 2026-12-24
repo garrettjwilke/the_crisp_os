@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <crisp_tty.h>
-#include "../../kernel/include/syscall.h"
+#include "syscall.h"
 
 extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
 

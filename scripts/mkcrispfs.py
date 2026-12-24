@@ -153,6 +153,8 @@ def main():
     ap.add_argument('--blocks', type=int, default=8192, help='Total 512B blocks (default 8192 = 4 MB)')
     ap.add_argument('--inodes', type=int, default=512, help='Total inodes (default 512)')
     ap.add_argument('--bin-dir', default=None, help='Directory of compiled CRX1 binaries to install in /bin')
+    ap.add_argument('--help-dir', default=None, help='Directory of builtin help-thingy .md pages (docs/help)')
+    ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     a = ap.parse_args()
 
@@ -176,6 +178,24 @@ def main():
             full = os.path.join(a.bin_dir, name)
             if os.path.isfile(full):
                 fs.add_file(bin_dir, name, open(full, 'rb').read())
+
+    # Install help-thingy pages into /etc/help/
+    help_dir = fs.mkdir(etc, 'help')
+    installed_help = set()
+    if a.help_dir and os.path.isdir(a.help_dir):
+        for name in sorted(os.listdir(a.help_dir)):
+            if name.endswith('.md'):
+                full = os.path.join(a.help_dir, name)
+                if os.path.isfile(full):
+                    fs.add_file(help_dir, name, open(full, 'rb').read())
+                    installed_help.add(name)
+    if a.apps_dir and os.path.isdir(a.apps_dir):
+        for app_name in sorted(os.listdir(a.apps_dir)):
+            hpath = os.path.join(a.apps_dir, app_name, 'help.md')
+            fname = f'{app_name}.md'
+            if os.path.isfile(hpath) and fname not in installed_help:
+                fs.add_file(help_dir, fname, open(hpath, 'rb').read())
+                installed_help.add(fname)
 
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'

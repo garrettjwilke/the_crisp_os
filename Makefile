@@ -1,4 +1,12 @@
 # the crisp OS — top-level Makefile
+#
+# Directory layout:
+#   scripts/          Host build scripts (toolchain, image & binary builders)
+#   docs/help/        help-thingy pages for shell builtins
+#   src/boot/         Mac ROM bootloader
+#   src/kernel/       the crisp kernel
+#   src/api/          Shared OS API & POSIX C library (libcrisp.a)
+#   src/apps/<name>/  Standalone OS apps (main.c + help.md, auto-discovered)
 
 TOOLCHAIN ?= $(HOME)/build/m68k-gcc-toolchain
 CROSS     := $(TOOLCHAIN)/bin/m68k-elf-
@@ -16,8 +24,8 @@ BUILD   := build
 
 CFLAGS  := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
            -fno-store-merging -fomit-frame-pointer --param=min-pagesize=0 \
-           -Wall -Wextra -Werror -Ikernel/include
-ASFLAGS := -m$(CPU) -Iboot -Ikernel/include
+           -Wall -Wextra -Werror -Isrc/kernel/include
+ASFLAGS := -m$(CPU) -Isrc/boot -Isrc/kernel/include
 
 BOOT_BIN     := $(BUILD)/boot.bin
 SCSIDRVR_BIN := $(BUILD)/scsidrvr.bin
@@ -29,35 +37,42 @@ DISK_HDA     := $(BUILD)/HD00_the_crisp_os.hda
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
 
 KERNEL_ASM_SRCS := \
-	kernel/arch/m68k/crt0.S \
-	kernel/arch/m68k/vectors.S \
-	kernel/arch/m68k/switch.S \
-	kernel/arch/m68k/asm_fb.S
+	src/kernel/arch/m68k/crt0.S \
+	src/kernel/arch/m68k/vectors.S \
+	src/kernel/arch/m68k/switch.S \
+	src/kernel/arch/m68k/asm_fb.S
 
 KERNEL_C_SRCS := \
-	kernel/main.c \
-	kernel/kprintf.c \
-	kernel/shell.c \
-	kernel/lib/kstring.c \
-	kernel/mm/kalloc.c \
-	kernel/proc/proc.c \
-	kernel/proc/env.c \
-	kernel/proc/syscall.c \
-	kernel/drivers/fb_console.c \
-	kernel/drivers/via.c \
-	kernel/drivers/scc.c \
-	kernel/drivers/kbd.c \
-	kernel/drivers/scsi.c \
-	kernel/fs/vfs.c \
-	kernel/fs/devfs.c \
-	kernel/fs/crispfs.c \
-	kernel/fs/fat.c
+	src/kernel/main.c \
+	src/kernel/kprintf.c \
+	src/kernel/shell.c \
+	src/kernel/lib/kstring.c \
+	src/kernel/mm/kalloc.c \
+	src/kernel/proc/proc.c \
+	src/kernel/proc/env.c \
+	src/kernel/proc/syscall.c \
+	src/kernel/drivers/fb_console.c \
+	src/kernel/drivers/via.c \
+	src/kernel/drivers/scc.c \
+	src/kernel/drivers/kbd.c \
+	src/kernel/drivers/scsi.c \
+	src/kernel/fs/vfs.c \
+	src/kernel/fs/devfs.c \
+	src/kernel/fs/crispfs.c \
+	src/kernel/fs/fat.c
 
 KERNEL_OBJS := \
 	$(patsubst %.S,$(BUILD)/%.o,$(KERNEL_ASM_SRCS)) \
 	$(patsubst %.c,$(BUILD)/%.o,$(KERNEL_C_SRCS))
 
-LIBGCC := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
+# Auto-discover every app folder in src/apps/<name>/ containing main.c
+APP_SRCS    := $(wildcard src/apps/*/main.c)
+APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
+APP_TARGETS := $(addprefix $(BUILD)/bin/,$(APP_NAMES))
+HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md)
+
+LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
+LIBCRISP := $(BUILD)/libcrisp.a
 
 .PHONY: all clean distclean check-toolchain size disasm
 
@@ -69,27 +84,27 @@ check-toolchain:
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-# ---- Bootloader ----
+# ---- Bootloader (src/boot/) ----
 
-$(BUILD)/boot.o: boot/boot.S boot/layout.h | $(BUILD)
+$(BUILD)/boot.o: src/boot/boot.S src/boot/layout.h | $(BUILD)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(BOOT_BIN): $(BUILD)/boot.o
 	$(LD) -Ttext=0x0000 --oformat=binary $< -o $@
 
-$(BUILD)/scsidrvr.o: boot/scsidrvr.S | $(BUILD)
+$(BUILD)/scsidrvr.o: src/boot/scsidrvr.S | $(BUILD)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(SCSIDRVR_BIN): $(BUILD)/scsidrvr.o
 	$(LD) -Ttext=0x0000 --oformat=binary $< -o $@
 
-$(BUILD)/stage2.o: boot/stage2.S boot/layout.h | $(BUILD)
+$(BUILD)/stage2.o: src/boot/stage2.S src/boot/layout.h | $(BUILD)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(STAGE2_BIN): $(BUILD)/stage2.o
 	$(LD) -Ttext=0x3C0000 --oformat=binary $< -o $@
 
-# ---- the crisp kernel ----
+# ---- the crisp kernel (src/kernel/) ----
 
 $(BUILD)/%.o: %.S | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -99,50 +114,54 @@ $(BUILD)/%.o: %.c | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_ELF): $(KERNEL_OBJS) kernel/kernel.ld
-	$(LD) --no-warn-rwx-segments -T kernel/kernel.ld -Map=$(BUILD)/the_crisp.map $(KERNEL_OBJS) $(LIBGCC) -o $@
+$(KERNEL_ELF): $(KERNEL_OBJS) src/kernel/kernel.ld
+	$(LD) --no-warn-rwx-segments -T src/kernel/kernel.ld -Map=$(BUILD)/the_crisp.map \
+		$(KERNEL_OBJS) $(LIBGCC) -o $@
 
 $(KERNEL_BIN): $(KERNEL_ELF)
 	$(OBJCOPY) -O binary $< $@
 
-# ---- Userland POSIX libcrisp.a & standalone /bin CRX1 apps ----
+# ---- the crisp shared API & POSIX library (src/api/) ----
 
-USER_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
-               -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
-               -Iuser/include -Iuser/libc -Ikernel/include
+APP_CFLAGS := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+              -fno-store-merging -fomit-frame-pointer -Wall -Wextra -Werror \
+              -Isrc/api/include -Isrc/api -Isrc/kernel/include
 
-USER_BINS := hello free bench sh edit setup
-USER_BIN_TARGETS := $(addprefix $(BUILD)/bin/,$(USER_BINS))
-LIBCRISP := $(BUILD)/libcrisp.a
-
-$(BUILD)/user/libc/crt0.o: user/libc/crt0.S | $(BUILD)
+$(BUILD)/src/api/crt0.o: src/api/crt0.S | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(BUILD)/user/libc/posix_libc.o: user/libc/posix_libc.c | $(BUILD)
+$(BUILD)/src/api/posix_libc.o: src/api/posix_libc.c | $(BUILD)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(BUILD)/user/libc/posix_libc.o
+$(LIBCRISP): $(BUILD)/src/api/posix_libc.o
 	$(AR) rcs $@ $<
 
-$(BUILD)/bin/%: user/bin/%.c $(BUILD)/user/libc/crt0.o $(LIBCRISP) user/user.ld tools/elf2crisp.py
-	@mkdir -p $(BUILD)/bin $(BUILD)/user/bin
-	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/user/bin/$*.o
-	$(LD) -q --no-warn-rwx-segments -T user/user.ld \
-		$(BUILD)/user/libc/crt0.o $(BUILD)/user/bin/$*.o $(LIBCRISP) $(LIBGCC) \
-		-o $(BUILD)/user/bin/$*.elf
-	python3 tools/elf2crisp.py $(BUILD)/user/bin/$*.elf $@
+# ---- Standalone OS apps (src/apps/<name>/) ----
+
+$(BUILD)/bin/%: src/apps/%/main.c $(BUILD)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(BUILD)/bin $(BUILD)/src/apps/$*
+	$(CC) $(APP_CFLAGS) -c $< -o $(BUILD)/src/apps/$*/main.o
+	$(LD) -q --no-warn-rwx-segments -T src/api/app.ld \
+		$(BUILD)/src/api/crt0.o $(BUILD)/src/apps/$*/main.o $(LIBCRISP) $(LIBGCC) \
+		-o $(BUILD)/src/apps/$*/$*.elf
+	python3 scripts/elf2crisp.py $(BUILD)/src/apps/$*/$*.elf $@
 
 # ---- Disk images ----
 
 ROOTFS_IMG := $(BUILD)/rootfs.crispfs
 
-$(ROOTFS_IMG): tools/mkcrispfs.py $(USER_BIN_TARGETS) | $(BUILD)
-	python3 tools/mkcrispfs.py --out $(ROOTFS_IMG) --blocks 8192 --bin-dir $(BUILD)/bin
+$(ROOTFS_IMG): scripts/mkcrispfs.py $(APP_TARGETS) $(HELP_DOCS) | $(BUILD)
+	python3 scripts/mkcrispfs.py \
+		--out $(ROOTFS_IMG) \
+		--blocks 8192 \
+		--bin-dir $(BUILD)/bin \
+		--help-dir docs/help \
+		--apps-dir src/apps
 
-$(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(ROOTFS_IMG) boot/mkimage.py
-	python3 boot/mkimage.py \
+$(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(ROOTFS_IMG) scripts/mkimage.py
+	python3 scripts/mkimage.py \
 		--boot $(BOOT_BIN) \
 		--scsidrvr $(SCSIDRVR_BIN) \
 		--stage2 $(STAGE2_BIN) \
@@ -152,9 +171,9 @@ $(DISK_DSK) $(DISK_HDA): $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN)
 		--hda $(DISK_HDA)
 
 # Dedicated home disk: created ONLY if missing so OS rebuilds never wipe user data!
-$(HOME_HDA): tools/mkcrispfs.py | $(BUILD)
+$(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 	@if [ ! -f "$(HOME_HDA)" ]; then \
-		python3 tools/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
+		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
 	fi
 
 size: $(KERNEL_ELF) $(KERNEL_BIN)
@@ -166,7 +185,7 @@ disasm: $(KERNEL_ELF)
 
 # clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
 clean:
-	rm -rf $(BUILD)/kernel $(BUILD)/user $(BUILD)/bin $(BUILD)/*.o $(BUILD)/*.bin \
+	rm -rf $(BUILD)/src $(BUILD)/bin $(BUILD)/*.o $(BUILD)/*.bin \
 		$(BUILD)/*.elf $(BUILD)/*.map $(BUILD)/rootfs.crispfs $(DISK_DSK) $(DISK_HDA)
 
 # distclean removes everything including HD20_the_crisp_home.hda

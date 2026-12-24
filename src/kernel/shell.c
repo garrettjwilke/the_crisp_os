@@ -892,12 +892,19 @@ static int run_single(const char *stage, cmd_io_t *io)
     const char *c = argv[0];
 
     if (kstrcmp(c, "help") == 0) {
-        io_puts(io, "the crisp OS shell (|, >, >>, <, ;, &&, ||, *, KEY=VAL, Tab):\n");
-        io_puts(io, "  files:  ls [-la], cd, pwd, cat, echo, mkdir, touch, rm, cp, mv\n");
-        io_puts(io, "  text:   grep <pat> [f], wc [f], head [n] [f], tail [n] [f]\n");
-        io_puts(io, "  env:    KEY=VAL, export, unset, env, test/[, source/.\n");
-        io_puts(io, "  disk:   stat <p>, hexdump <f>, df, mount, umount\n");
-        io_puts(io, "  system: uname, ps, info, ticks, mem <hex>, theme, clear, reboot\n");
+        char *hargv[4];
+        hargv[0] = "/bin/help-thingy";
+        int hargc = 1;
+        for (int i = 1; i < argc && hargc < 3; i++)
+            hargv[hargc++] = argv[i];
+        hargv[hargc] = NULL;
+        syscall_set_stdio(io->in_buf, io->in_len,
+                          io->out_buf, &io->out_len, io->out_cap,
+                          io->redir_fd);
+        rc = proc_spawn("/bin/help-thingy", hargc, hargv, true);
+        syscall_clear_stdio();
+        if (rc < 0)
+            io_puts(io, "help: /bin/help-thingy not found\n");
     } else if (kstrcmp(c, "ls") == 0) {
         rc = cmd_ls(io, argc, argv);
     } else if (kstrcmp(c, "cd") == 0) {

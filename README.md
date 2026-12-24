@@ -2,24 +2,42 @@
 
 **the crisp** is a tiny, bespoke, Unix-like operating system written from scratch for 68k Macintosh hardware (Macintosh Plus / SE / Classic 68000 with 4 MB RAM, plus 68020 and Radius display support).
 
-## Architecture Overview
+## Directory Structure
 
-- **the crisp kernel**: ~32–80 KB flat-memory 68k kernel (`m68k-elf-gcc` + hand-tuned 68k ASM), leaving ~3.8+ MB of a 4 MB Mac free.
-- **the crisp filesystem**: Clean VFS with a tiny native Unix filesystem for `/` and FAT16/32 support for `/mnt`.
-- **Shared System API**: `TRAP #0` for Unix syscalls (`spawn`-based multitasking, no MMU hacks) and `TRAP #1` / jump table for a resident, ASM-accelerated graphical desktop API shared by all apps.
+```
+the_crisp_os/
+├── Makefile                    # Top-level build (auto-discovers src/apps/*)
+├── README.md                   # Project overview
+├── todo.md                     # Roadmap & TODO
+├── scripts/                    # Host build scripts (run on macOS/Linux host)
+│   ├── setup-toolchain.sh      # Shared m68k-elf-gcc builder (Genesis-compatible)
+│   ├── elf2crisp.py            # Host ELF -> CRX1 relocatable binary converter
+│   ├── mkcrispfs.py            # Host crispfs disk formatter
+│   └── mkimage.py              # Host bootable .dsk / .hda image packager
+├── docs/                       # Documentation
+│   └── help/                   # help-thingy pages for shell builtins
+├── emu/                        # Emulator configs (Snow workspaces)
+└── src/                        # All 68k Macintosh OS & app source code
+    ├── boot/                   # Mac ROM bootloader & SCSI driver
+    ├── kernel/                 # the crisp kernel (~54 KB, drivers, VFS, crispfs, FAT, shell)
+    ├── api/                    # Shared OS API & POSIX C library (libcrisp.a)
+    │   └── include/            # Public headers (<stdio.h>, <crisp_tty.h>, ...)
+    └── apps/                   # Standalone OS apps (each in its own folder!)
+        └── <app>/              # main.c + help.md (auto-built to /bin/<app>)
+```
+
+## Adding a New App
+
+1. Create a folder `src/apps/<name>/` containing:
+   - `main.c` (includes standard headers from `src/api/include/`, links against `libcrisp.a`)
+   - `help.md` (its **help-thingy** documentation page — required for every CLI app!)
+2. Run `make`. The build automatically compiles `/bin/<name>` and installs `/etc/help/<name>.md` onto `build/HD00_the_crisp_os.hda`.
 
 ## Quick Start
 
-1. Verify or build the shared `m68k-elf-gcc` toolchain (defaults to `~/build/m68k-gcc-toolchain`, 100% compatible with Sega Genesis / SGDK):
-   ```sh
-   ./scripts/setup-toolchain.sh --check
-   # or to build into ~/build/m68k-gcc-toolchain (or a custom dir):
-   ./scripts/setup-toolchain.sh [PREFIX]
-   ```
+```sh
+./scripts/setup-toolchain.sh --check
+make
+```
 
-2. Build **the crisp kernel** and bootable disk images (`build/HD00_the_crisp_os.hda` and `build/the_crisp_os.dsk`):
-   ```sh
-   make
-   ```
-
-3. Boot `build/HD00_the_crisp_os.hda` in Snow using `emu/the_crisp_se.snoww` (or on real hardware via BlueSCSI v2).
+Boot `emu/the_crisp_se.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2). Type `help` or `help-thingy <cmd>` for examples.

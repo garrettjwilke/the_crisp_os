@@ -1,7 +1,7 @@
 /*
  * /bin/bench — quick 68k CPU & RAM throughput benchmark (standalone CRX1)
  */
-#include "../libc/crisp_user.h"
+#include <crisp_user.h>
 
 int main(int argc, char **argv)
 {

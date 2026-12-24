@@ -1,7 +1,7 @@
 /*
  * /bin/hello — first standalone CRX1 userland executable for the crisp OS
  */
-#include "../libc/crisp_user.h"
+#include <crisp_user.h>
 
 int main(int argc, char **argv)
 {

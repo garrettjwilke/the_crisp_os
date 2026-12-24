@@ -92,17 +92,11 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [ ] **Job control signals**: `Ctrl-C` aborts the current shell line cleanly (done); still need `SIGINT` delivery to interrupt a running userland process + `Ctrl-D` EOF.
 - [x] **Expanded VT100/ANSI support**: cursor relative moves (`ESC[A/B/C/D`), clear line (`ESC[2K`), and `theme` dark/light toggle (scrollback buffer & bold/underline still TODO).
 
-### Built-in Help / `tldr` Documentation System (CLI Standard)
-- [ ] **Rule: Every CLI app requires a `tldr` page** before it is considered complete — no cryptic, undocumented commands or cramped one-line help menus.
-- [ ] **Clean, easy-to-edit page format** (inspired by `tldr-pages`, see `ignore/tldr` for style reference):
-  - Plain text / lightweight Markdown files stored on disk (e.g., `/usr/share/tldr/<cmd>.md` or `/etc/tldr/<cmd>.md`), editable right inside **the crisp OS** with `/bin/edit`.
-  - Standard structure per command:
-    - Command name & one-sentence plain-English summary
-    - Concise, real-world usage examples (`- Description:` followed by indented example command with `{{placeholder}}` arguments)
-- [ ] **Shared `/bin/tldr` & `help` viewer**:
-  - `help` (no args): clean, categorized, easy-to-read command index (auto-generated from available pages + builtins).
-  - `help <cmd>` or `tldr <cmd>`: renders that command's formatted page cleanly with reverse-video headers / highlighted examples and pagination (`Space`/`q`) if taller than the screen.
-  - `tldr --list` / `help -a`: lists all documented commands; supports `<cmd> --help` delegating to the same page via a shared helper in `libcrisp.a`!
+### Built-in Help (`help-thingy`) Documentation System (CLI Standard)
+- [x] **Rule: Every CLI app requires a `help.md` page** right inside `src/apps/<name>/help.md` before it is added — no cryptic, undocumented commands.
+- [x] **Clean, easy-to-edit page format**: plain-text Markdown files (`docs/help/*.md` for builtins + `src/apps/*/help.md` for apps), bundled automatically into `/etc/help/` and editable right inside **the crisp OS** with `/bin/edit`.
+- [x] **Standalone `/bin/help-thingy` viewer** (wired to `help` in the shell): lists all documented commands cleanly, renders examples with reverse-video headers, and paginates automatically (`Space`/`Enter`/`q`).
+- [ ] **Shared `--help` helper in `src/api/`**: add a helper in `libcrisp.a` so `<cmd> --help` automatically delegates to `/bin/help-thingy <cmd>`.
 
 ### POSIX `libcrisp.a`, Kernel & Storage Gaps
 - [ ] **Filesystem & VFS completeness**:

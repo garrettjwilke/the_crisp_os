@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <dirent.h>
-#include "../../kernel/include/syscall.h"
+#include "syscall.h"
 
 void     yield(void);
 void     sleep_ticks(uint32_t ticks);

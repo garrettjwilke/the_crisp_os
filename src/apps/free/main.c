@@ -1,7 +1,7 @@
 /*
  * /bin/free — display live the crisp OS memory usage via TRAP #0 SYS_MEMINFO
  */
-#include "../libc/crisp_user.h"
+#include <crisp_user.h>
 
 int main(int argc, char **argv)
 {

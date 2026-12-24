@@ -20,7 +20,7 @@
 #include "dirent.h"
 #include "stdio.h"
 #include "crisp_tty.h"
-#include "../../kernel/include/syscall.h"
+#include "syscall.h"
 
 /* Raw TRAP #0 stubs from crt0.S */
 extern int32_t sys_call0(uint32_t num);
