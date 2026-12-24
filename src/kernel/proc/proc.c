@@ -1,31 +1,38 @@
 /*
- * the crisp kernel — process manager, scheduler & CRX1 relocatable loader
+ * the crisp kernel — fair preemptive 68k scheduler, CRX1 loader & memory reclamation
+ *
+ * Uses a unified exception-frame context switch (via 60 Hz VIA IRQ and TRAP #2)
+ * compatible with both MC68000 (6-byte frame) and MC68020 (8-byte Format 0 frame).
  */
 #include "crisp.h"
 #include "proc.h"
 #include "syscall.h"
 #include "kalloc.h"
+#include "radius.h"
 #include "vfs.h"
 #include "kstring.h"
 
-static proc_t   g_procs[PROC_MAX];
-static proc_t  *g_current;
-static uint16_t g_next_pid = 1;
+static proc_t           g_procs[PROC_MAX];
+static proc_t          *g_current;
+static uint16_t         g_next_pid = 1;
+static volatile int     g_preempt_depth = 0;
+
+void preempt_disable(void) { g_preempt_depth++; }
+void preempt_enable(void)  { if (g_preempt_depth > 0) g_preempt_depth--; }
 
 void proc_init(void)
 {
     kmemset(g_procs, 0, sizeof(g_procs));
-    g_procs[0].pid = 0;
-    g_procs[0].ppid = 0;
-    g_procs[0].state = PROC_RUNNING;
+    g_procs[0].pid      = 0;
+    g_procs[0].ppid     = 0;
+    g_procs[0].state    = PROC_RUNNING;
+    g_procs[0].priority = PRIO_HIGH;
+    g_procs[0].quantum  = PROC_QUANTUM;
     kstrcpy(g_procs[0].name, "shell");
     g_current = &g_procs[0];
 }
 
-proc_t *proc_current(void)
-{
-    return g_current;
-}
+proc_t *proc_current(void) { return g_current; }
 
 proc_t *proc_get(int index)
 {
@@ -34,41 +41,67 @@ proc_t *proc_get(int index)
     return &g_procs[index];
 }
 
-void proc_tick(void)
-{
-    if (g_current)
-        g_current->ticks++;
-
-    uint32_t now = via_get_ticks();
-    for (int i = 0; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_SLEEPING && now >= g_procs[i].sleep_until)
-            g_procs[i].state = PROC_RUNNABLE;
-    }
-}
-
+/* Priority-aware round-robin picker */
 static proc_t *pick_next(void)
 {
     int cur_idx = (int)(g_current - g_procs);
-    for (int off = 1; off <= PROC_MAX; off++) {
-        int idx = (cur_idx + off) % PROC_MAX;
-        if (g_procs[idx].state == PROC_RUNNABLE)
-            return &g_procs[idx];
+    for (int prio = PRIO_HIGH; prio >= PRIO_LOW; prio--) {
+        for (int off = 1; off <= PROC_MAX; off++) {
+            int idx = (cur_idx + off) % PROC_MAX;
+            if (g_procs[idx].state == PROC_RUNNABLE && (int)g_procs[idx].priority == prio)
+                return &g_procs[idx];
+        }
     }
-    return g_current;
+    if (g_current->state == PROC_RUNNING || g_current->state == PROC_RUNNABLE)
+        return g_current;
+    return &g_procs[0];
+}
+
+/* Called from vectors.S (TRAP #2) with full d0-d7/a0-a6 + CPU exception frame on cur_sp */
+uint32_t *proc_yield_sched(uint32_t *cur_sp)
+{
+    proc_t *prev = g_current;
+    prev->sp = cur_sp;
+
+    if (prev->state == PROC_RUNNING)
+        prev->state = PROC_RUNNABLE;
+
+    proc_t *next = pick_next();
+    next->state = PROC_RUNNING;
+    next->quantum = PROC_QUANTUM;
+    g_current = next;
+    return next->sp;
+}
+
+/* Called from vectors.S on VIA IRQ — only ticks/preempts on 60 Hz VBL */
+uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
+{
+    if (!g_current || !via_consume_vbl())
+        return cur_sp;
+
+    g_current->ticks++;
+
+    /* Wake any sleeping processes whose timer has expired */
+    uint32_t now = via_get_ticks();
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state == PROC_SLEEPING && (int32_t)(now - g_procs[i].sleep_until) >= 0)
+            g_procs[i].state = PROC_RUNNABLE;
+    }
+
+    if (g_preempt_depth > 0)
+        return cur_sp;
+
+    if (g_current->quantum > 0)
+        g_current->quantum--;
+    if (g_current->quantum > 0)
+        return cur_sp;
+
+    return proc_yield_sched(cur_sp);
 }
 
 void proc_yield(void)
 {
-    proc_t *prev = g_current;
-    proc_t *next = pick_next();
-    if (!next || next == prev)
-        return;
-
-    if (prev->state == PROC_RUNNING)
-        prev->state = PROC_RUNNABLE;
-    next->state = PROC_RUNNING;
-    g_current = next;
-    ctx_switch(&prev->sp, next->sp);
+    __asm__ __volatile__("trap #2" ::: "memory");
 }
 
 void proc_sleep_ticks(uint32_t ticks)
@@ -79,63 +112,71 @@ void proc_sleep_ticks(uint32_t ticks)
     }
     g_current->sleep_until = via_get_ticks() + ticks;
     g_current->state = PROC_SLEEPING;
+    proc_yield();
 
-    for (;;) {
-        proc_t *next = pick_next();
-        if (next != g_current && next->state == PROC_RUNNABLE) {
-            proc_t *prev = g_current;
-            next->state = PROC_RUNNING;
-            g_current = next;
-            ctx_switch(&prev->sp, next->sp);
-            if (g_current->state == PROC_RUNNING)
-                return;
-        } else {
-            /* No other runnable task: wait for VBL tick interrupt */
-            cpu_halt();
-            if (via_get_ticks() >= g_current->sleep_until) {
-                g_current->state = PROC_RUNNING;
-                return;
-            }
+    while (g_current->state == PROC_SLEEPING) {
+        cpu_halt();
+        if ((int32_t)(via_get_ticks() - g_current->sleep_until) >= 0) {
+            g_current->state = PROC_RUNNING;
+            return;
         }
+    }
+}
+
+static void proc_reap(proc_t *p)
+{
+    if (p->stack_base) {
+        if (*(uint32_t *)p->stack_base != PROC_STACK_CANARY)
+            kprintf("proc: stack overflow detected in PID %u (%s)!\n", p->pid, p->name);
+    }
+
+    /* Reclaim ALL allocations owned by this PID (image, stack, leaked mallocs!) */
+    kalloc_free_pid(p->pid);
+    p->image_base = NULL;
+    p->stack_base = NULL;
+    p->state = PROC_UNUSED;
+}
+
+void proc_reap_zombies(void)
+{
+    for (int i = 1; i < PROC_MAX; i++) {
+        if (g_procs[i].state == PROC_ZOMBIE && g_procs[i].detached)
+            proc_reap(&g_procs[i]);
     }
 }
 
 void proc_exit(int code)
 {
     proc_t *cur = g_current;
-    if (cur == &g_procs[0]) {
-        /* Kernel shell never exits */
+    if (cur == &g_procs[0])
         return;
-    }
+
     cur->exit_code = code;
     cur->state = PROC_ZOMBIE;
+    proc_yield();
 
-    proc_t *next = pick_next();
-    if (next == cur)
-        next = &g_procs[0];
-    next->state = PROC_RUNNING;
-    g_current = next;
-    ctx_switch(&cur->sp, next->sp);
-
-    /* Never reached */
     for (;;)
         cpu_halt();
 }
 
-static void proc_reap(proc_t *p)
+int proc_kill(uint16_t pid)
 {
-    if (p->image_base) {
-        kfree(p->image_base);
-        p->image_base = NULL;
+    if (pid == 0)
+        return -1; /* never kill kernel shell */
+    for (int i = 1; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_UNUSED && g_procs[i].pid == pid) {
+            if (&g_procs[i] == g_current) {
+                proc_exit(137);
+                return 0;
+            }
+            g_procs[i].exit_code = 137;
+            proc_reap(&g_procs[i]);
+            return 0;
+        }
     }
-    if (p->stack_base) {
-        kfree(p->stack_base);
-        p->stack_base = NULL;
-    }
-    p->state = PROC_UNUSED;
+    return -1;
 }
 
-/* Entry trampoline for newly spawned CRX1 processes */
 static void proc_trampoline(void)
 {
     proc_t *cur = g_current;
@@ -147,14 +188,20 @@ static void proc_trampoline(void)
 
 int proc_spawn(const char *path, int argc, char **argv, bool wait)
 {
+    proc_reap_zombies();
+    preempt_disable();
+
     int fd = vfs_open(path, O_RDONLY);
-    if (fd < 0)
+    if (fd < 0) {
+        preempt_enable();
         return -1;
+    }
 
     crx1_hdr_t hdr;
     if (vfs_read(fd, &hdr, sizeof(hdr)) != (int)sizeof(hdr) ||
         hdr.magic != CRX1_MAGIC) {
         vfs_close(fd);
+        preempt_enable();
         return -2;
     }
 
@@ -162,7 +209,6 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     uint32_t stack_sz = (hdr.stack_size >= 2048U && hdr.stack_size <= 65536U)
                       ? hdr.stack_size : 8192U;
 
-    /* Find a free process slot */
     proc_t *slot = NULL;
     for (int i = 1; i < PROC_MAX; i++) {
         if (g_procs[i].state == PROC_UNUSED) {
@@ -172,31 +218,37 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     }
     if (!slot) {
         vfs_close(fd);
+        preempt_enable();
         return -3;
     }
 
-    uint8_t *base = (uint8_t *)kmalloc(img_size);
+    uint16_t pid = g_next_pid++;
+    if (pid == 0) pid = g_next_pid++;
+
+    uint8_t *base = (uint8_t *)kmalloc_pid(img_size, pid);
     if (!base) {
         vfs_close(fd);
+        preempt_enable();
         return -4;
     }
 
     uint32_t load_bytes = hdr.text_size + hdr.data_size;
     if (load_bytes > 0 && vfs_read(fd, base, load_bytes) != (int)load_bytes) {
-        kfree(base);
+        kalloc_free_pid(pid);
         vfs_close(fd);
+        preempt_enable();
         return -5;
     }
 
     if (hdr.bss_size > 0)
         kmemset(base + load_bytes, 0, hdr.bss_size);
 
-    /* Apply R_68K_32 relocations */
     for (uint32_t i = 0; i < hdr.reloc_count; i++) {
         uint32_t roff = 0;
         if (vfs_read(fd, &roff, 4) != 4 || roff + 4 > load_bytes) {
-            kfree(base);
+            kalloc_free_pid(pid);
             vfs_close(fd);
+            preempt_enable();
             return -6;
         }
         uint32_t *target = (uint32_t *)(base + roff);
@@ -204,43 +256,76 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     }
     vfs_close(fd);
 
-    void *stack = kmalloc(stack_sz);
+    /* Flush 68020 I-cache so CPU sees freshly relocated instructions! */
+    arch_icache_flush();
+
+    void *stack = kmalloc_pid(stack_sz, pid);
     if (!stack) {
-        kfree(base);
+        kalloc_free_pid(pid);
+        preempt_enable();
         return -4;
+    }
+    *(uint32_t *)stack = PROC_STACK_CANARY;
+
+    /* Copy argv into PID-owned memory so background jobs never dangle */
+    char **argv_copy = NULL;
+    if (argc > 0 && argv) {
+        argv_copy = (char **)kmalloc_pid((uint32_t)(argc + 1) * sizeof(char *), pid);
+        if (argv_copy) {
+            for (int i = 0; i < argc; i++) {
+                size_t alen = kstrlen(argv[i]) + 1;
+                argv_copy[i] = (char *)kmalloc_pid((uint32_t)alen, pid);
+                if (argv_copy[i])
+                    kmemcpy(argv_copy[i], argv[i], alen);
+            }
+            argv_copy[argc] = NULL;
+        }
     }
 
     kmemset(slot, 0, sizeof(*slot));
-    slot->pid = g_next_pid++;
-    slot->ppid = g_current ? g_current->pid : 0;
-    slot->state = PROC_RUNNABLE;
+    slot->pid        = pid;
+    slot->ppid       = g_current ? g_current->pid : 0;
+    slot->state      = PROC_RUNNABLE;
+    slot->priority   = wait ? PRIO_NORMAL : PRIO_LOW;
+    slot->quantum    = PROC_QUANTUM;
+    slot->detached   = !wait;
     slot->image_base = base;
     slot->image_size = img_size;
     slot->stack_base = stack;
     slot->stack_size = stack_sz;
     slot->entry_addr = (uint32_t)(uintptr_t)(base + hdr.entry_off);
-    slot->argc = argc;
-    slot->argv = argv;
+    slot->argc       = argc;
+    slot->argv       = argv_copy ? argv_copy : argv;
 
-    /* Extract basename for ps */
     const char *bn = kstrrchr(path, '/');
     bn = bn ? (bn + 1) : path;
     kstrncpy(slot->name, bn, sizeof(slot->name) - 1);
 
-    /* Build initial stack frame matching ctx_switch:
-     *   [11 callee-saved regs (d2-d7, a2-a6) = 44 bytes]
-     *   [return address -> proc_trampoline]
+    /* Build initial exception frame matching vectors.S (rte):
+     *   68020: [format/vec:2 = 0x0000] [PC:4] [SR:2 = 0x2000]
+     *   68000: [PC:4] [SR:2 = 0x2000]
+     *   below that: 15 saved regs (d0-d7, a0-a6 = 60 bytes)
      */
-    uint32_t *sp = (uint32_t *)((uint8_t *)stack + stack_sz);
-    *--sp = (uint32_t)(uintptr_t)proc_trampoline;
-    for (int i = 0; i < 11; i++)
+    uint8_t *sp8 = (uint8_t *)stack + stack_sz;
+    if (arch_is_68020()) {
+        sp8 -= 2;
+        *(uint16_t *)sp8 = 0x0000; /* Format 0 */
+    }
+    sp8 -= 4;
+    *(uint32_t *)sp8 = (uint32_t)(uintptr_t)proc_trampoline;
+    sp8 -= 2;
+    *(uint16_t *)sp8 = 0x2000; /* Supervisor mode, IRQs enabled */
+
+    uint32_t *sp = (uint32_t *)sp8;
+    for (int i = 0; i < 15; i++)
         *--sp = 0;
     slot->sp = sp;
 
-    if (!wait)
-        return (int)slot->pid;
+    preempt_enable();
 
-    /* Run until child reaches PROC_ZOMBIE */
+    if (!wait)
+        return (int)pid;
+
     while (slot->state != PROC_ZOMBIE)
         proc_yield();
 

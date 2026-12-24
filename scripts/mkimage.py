@@ -113,18 +113,25 @@ def make_catalog_root_leaf(volname):
     return bytes(node)
 
 
-def build_hfs_dsk(boot_code, stage2, kernel, volname='the crisp'):
-    """Construct a bootable 800K HFS volume image."""
+def build_hfs_dsk(boot_code, stage2, kernel, kernel020=None, volname='the crisp'):
+    """Construct a bootable 800K HFS volume image (optionally unified 68000+68020)."""
     disk = bytearray(DISK_SIZE)
 
-    # Pad kernel to 512-byte boundary
+    # Pad 68000 kernel to 512-byte boundary
     k_aligned = (len(kernel) + 511) & ~511
     kernel_padded = kernel.ljust(k_aligned, b'\0')
 
     assert len(stage2) <= STAGE2_SIZE, f'stage2 too large: {len(stage2)}'
-    stage2_padded = stage2.ljust(STAGE2_SIZE, b'\0')
+    stage2_buf = bytearray(stage2.ljust(STAGE2_SIZE, b'\0'))
 
-    payload = stage2_padded + kernel_padded
+    k020_padded = b''
+    if kernel020:
+        k020_off = STAGE2_SIZE + k_aligned
+        k020_aligned = (len(kernel020) + 511) & ~511
+        k020_padded = kernel020.ljust(k020_aligned, b'\0')
+        struct.pack_into('>II', stage2_buf, 28, k020_off, k020_aligned)
+
+    payload = bytes(stage2_buf) + kernel_padded + k020_padded
     assert PAYLOAD_OFFSET + len(payload) <= DISK_SIZE - 1024, 'payload exceeds 800K disk'
 
     # Patch boot.S with PAYLOAD_OFFSET and k_aligned
@@ -246,6 +253,7 @@ def main():
     ap.add_argument('--scsidrvr', required=True)
     ap.add_argument('--stage2', required=True)
     ap.add_argument('--kernel', required=True)
+    ap.add_argument('--kernel020', default=None, help='Optional 68020 kernel for unified disk')
     ap.add_argument('--rootfs', default=None, help='Optional crispfs root partition image')
     ap.add_argument('--dsk', required=True)
     ap.add_argument('--hda', required=True)
@@ -255,15 +263,19 @@ def main():
     drv_bin = open(a.scsidrvr, 'rb').read()
     stage2 = open(a.stage2, 'rb').read()
     kernel = open(a.kernel, 'rb').read()
+    kernel020 = open(a.kernel020, 'rb').read() if a.kernel020 else None
     rootfs = open(a.rootfs, 'rb').read() if a.rootfs else None
 
-    dsk, k_aligned = build_hfs_dsk(boot_code, stage2, kernel)
+    dsk, k_aligned = build_hfs_dsk(boot_code, stage2, kernel, kernel020=kernel020)
     open(a.dsk, 'wb').write(dsk)
 
     hda = build_hda(dsk, drv_bin, rootfs=rootfs)
     open(a.hda, 'wb').write(hda)
 
-    print(f'the crisp image builder: kernel {len(kernel)} bytes ({k_aligned} aligned)')
+    if kernel020:
+        print(f'the crisp unified image: 68000={len(kernel)}B, 68020={len(kernel020)}B')
+    else:
+        print(f'the crisp image builder: kernel {len(kernel)} bytes ({k_aligned} aligned)')
     print(f'  wrote {a.dsk} ({len(dsk)} bytes, 800K bootable HFS floppy)')
     print(f'  wrote {a.hda} ({len(hda)} bytes, bootable SCSI hard disk with crispfs root)')
 

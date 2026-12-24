@@ -1,0 +1,201 @@
+/*
+ * the crisp kernel — MC68020 & Radius Accelerator 16 driver
+ *
+ * Uses raw 68020/68881 opcodes for probes so the exact same C source compiles
+ * cleanly for both -m68000 and -m68020 builds.
+ */
+#include "crisp.h"
+#include "radius.h"
+#include "kstring.h"
+
+static bool g_is_020;
+static bool g_radius_present;
+static bool g_has_fpu;
+static bool g_sram_enabled;
+static char g_board_name[36];
+static char g_rom_date[12];
+
+/* Raw movec %cacr, %d0 (0x4E7A 0x0002) and movec %d0, %cacr (0x4E7B 0x0002) */
+static inline uint32_t cacr_read(void)
+{
+    register uint32_t v __asm__("d0");
+    __asm__ __volatile__(".short 0x4E7A, 0x0002" : "=d"(v));
+    return v;
+}
+
+static inline void cacr_write(uint32_t val)
+{
+    register uint32_t v __asm__("d0") = val;
+    __asm__ __volatile__(".short 0x4E7B, 0x0002" : : "d"(v) : "memory");
+}
+
+/* Safe MC68020 probe: attempt movec %cacr catching Illegal Instruction (Vec 4) */
+static bool __attribute__((noinline)) probe_68020(void)
+{
+    volatile uint32_t *vec4 = (volatile uint32_t *)0x00000010UL;
+    uint32_t old_vec4 = *vec4;
+    int ok = 0;
+
+    __asm__ __volatile__(
+        "   move.l  %%sp, %%a1\n"
+        "   lea     1f(%%pc), %%a0\n"
+        "   move.l  %%a0, (%1)\n"
+        "   .short  0x4E7A, 0x0002\n"   /* movec %cacr, %d0 */
+        "   moveq   #1, %0\n"
+        "   bra.s   2f\n"
+        "1: move.l  %%a1, %%sp\n"
+        "   moveq   #0, %0\n"
+        "2:\n"
+        : "=&d"(ok)
+        : "a"(vec4)
+        : "d0", "a0", "a1", "memory", "cc"
+    );
+
+    *vec4 = old_vec4;
+    return ok != 0;
+}
+
+/* Safe 32-bit read catching Bus Error (Vec 2) */
+static bool __attribute__((noinline)) safe_read32(uint32_t addr, uint32_t *out)
+{
+    volatile uint32_t *vec2 = (volatile uint32_t *)0x00000008UL;
+    uint32_t old_vec2 = *vec2;
+    uint32_t val = 0;
+    int ok = 0;
+
+    __asm__ __volatile__(
+        "   move.l  %%sp, %%a1\n"
+        "   lea     1f(%%pc), %%a0\n"
+        "   move.l  %%a0, (%3)\n"
+        "   move.l  (%2), %0\n"
+        "   moveq   #1, %1\n"
+        "   bra.s   2f\n"
+        "1: move.l  %%a1, %%sp\n"
+        "   moveq   #0, %1\n"
+        "2:\n"
+        : "=d"(val), "=d"(ok)
+        : "a"(addr), "a"(vec2)
+        : "a0", "a1", "memory", "cc"
+    );
+
+    *vec2 = old_vec2;
+    if (ok)
+        *out = val;
+    return ok != 0;
+}
+
+/* Safe MC68881 FPU probe catching Line-F (Vec 11) and Coprocessor Protocol (Vec 13) */
+static bool __attribute__((noinline)) probe_fpu(void)
+{
+    volatile uint32_t *vec11 = (volatile uint32_t *)0x0000002CUL;
+    volatile uint32_t *vec13 = (volatile uint32_t *)0x00000034UL;
+    uint32_t old11 = *vec11, old13 = *vec13;
+    int found = 0;
+
+    __asm__ __volatile__(
+        "   move.l  %%sp, %%a1\n"
+        "   lea     1f(%%pc), %%a0\n"
+        "   move.l  %%a0, (%1)\n"
+        "   move.l  %%a0, (%2)\n"
+        "   moveq   #-1, %%d0\n"
+        "   .short  0xF200, 0x4000\n"   /* fmove.l %d0, %fp0 */
+        "   .short  0xF201, 0x6000\n"   /* fmove.l %fp0, %d1 */
+        "   addq.l  #1, %%d1\n"
+        "   bne.s   1f\n"
+        "   moveq   #1, %0\n"
+        "   bra.s   2f\n"
+        "1: move.l  %%a1, %%sp\n"
+        "   moveq   #0, %0\n"
+        "2:\n"
+        : "=&d"(found)
+        : "a"(vec11), "a"(vec13)
+        : "d0", "d1", "a0", "a1", "memory", "cc"
+    );
+
+    *vec11 = old11;
+    *vec13 = old13;
+    return found != 0;
+}
+
+static void copy_pstr(char *dst, size_t max, uint32_t addr)
+{
+    const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
+    size_t len = p[0];
+    if (len >= max) len = max - 1;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = p[1 + i];
+        dst[i] = (c >= 0x20 && c <= 0x7E) ? (char)c : ' ';
+    }
+    while (len > 0 && dst[len - 1] == ' ')
+        len--;
+    dst[len] = '\0';
+}
+
+/* Enable Radius 32 KB external SRAM cache and prime tags via 256 KB read */
+static void radius_sram_enable_prime(void)
+{
+    uint16_t sr = irq_save();
+    MMIO8(RADIUS_CACHE_REG) = 0xFF;
+    volatile uint32_t *p = (volatile uint32_t *)0x00000000UL;
+    for (uint32_t i = 0; i < 65536U; i++)
+        (void)p[i];
+    g_sram_enabled = true;
+    irq_restore(sr);
+}
+
+void radius_init(void)
+{
+    g_is_020 = probe_68020();
+    g_radius_present = false;
+    g_has_fpu = false;
+    g_sram_enabled = false;
+    g_board_name[0] = '\0';
+    g_rom_date[0] = '\0';
+
+    if (!g_is_020)
+        return;
+
+    /* Probe Radius Accelerator 16 ROM at 0xC80000 */
+    uint32_t magic = 0, id = 0;
+    if (safe_read32(RADIUS_ROM_BASE, &magic) && magic == RADIUS_ROM_MAGIC &&
+        safe_read32(RADIUS_ROM_BASE + 8, &id) && (id & RADIUS_ROM_ID_MASK) == RADIUS_ROM_ID_RA) {
+        g_radius_present = true;
+        const volatile uint8_t *dp = (const volatile uint8_t *)(RADIUS_ROM_BASE + 0x0E);
+        for (int i = 0; i < 8; i++)
+            g_rom_date[i] = (dp[i] >= 0x20 && dp[i] <= 0x7E) ? (char)dp[i] : ' ';
+        g_rom_date[8] = '\0';
+        copy_pstr(g_board_name, sizeof(g_board_name), RADIUS_ROM_BASE + 0x36);
+    }
+
+    g_has_fpu = probe_fpu();
+
+    /* Enable 32 KB external SRAM cache (if Radius board present) + 68020 I-cache */
+    if (g_radius_present)
+        radius_sram_enable_prime();
+    cacr_write(M68020_CACR_E | M68020_CACR_C);
+}
+
+void arch_icache_flush(void)
+{
+    if (!g_is_020)
+        return;
+    uint32_t v = cacr_read();
+    cacr_write(v | M68020_CACR_C);
+}
+
+void radius_prepare_reset(void)
+{
+    if (g_radius_present) {
+        (void)MMIO8(RADIUS_CACHE_REG); /* read disables SRAM cache */
+        g_sram_enabled = false;
+    }
+    if (g_is_020)
+        cacr_write(M68020_CACR_C);
+}
+
+bool        arch_is_68020(void)     { return g_is_020; }
+bool        radius_is_present(void) { return g_radius_present; }
+bool        radius_has_fpu(void)    { return g_has_fpu; }
+bool        radius_sram_active(void){ return g_sram_enabled; }
+const char *radius_board_name(void) { return g_board_name[0] ? g_board_name : "Radius Accelerator 16"; }
+const char *radius_rom_date(void)   { return g_rom_date[0] ? g_rom_date : "unknown"; }

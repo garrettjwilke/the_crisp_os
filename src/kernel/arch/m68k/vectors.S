@@ -1,4 +1,4 @@
-| the crisp kernel — 68000 exception & interrupt vectors
+| the crisp kernel — 68000 / 68020 exception, IRQ, syscall & preemptive switch vectors
 
 	.text
 	.globl	vectors_init
@@ -10,7 +10,7 @@ vectors_init:
 1:	move.l	%a1,(%a0)+
 	dbra	%d0,1b
 
-	| Install specific fault & autovector handlers
+	| Specific fault handlers
 	move.l	#vec_bus_err,0x0008	| Vector 2: Bus Error
 	move.l	#vec_addr_err,0x000C	| Vector 3: Address Error
 	move.l	#vec_illegal,0x0010	| Vector 4: Illegal Instruction
@@ -20,7 +20,7 @@ vectors_init:
 	move.l	#vec_linef,0x002C	| Vector 11: Line-F
 
 	| Mac Plus / SE / Classic autovectored IRQs
-	move.l	#vec_irq_via,0x0064	| Level 1: VIA
+	move.l	#vec_irq_via,0x0064	| Level 1: VIA (60 Hz VBL + kbd/ADB)
 	move.l	#vec_irq_scc,0x0068	| Level 2: SCC
 	move.l	#vec_irq_both,0x006C	| Level 3: VIA + SCC
 	move.l	#vec_irq_nmi,0x0070	| Level 4: Programmer's switch
@@ -28,17 +28,21 @@ vectors_init:
 	move.l	#vec_irq_nmi,0x0078	| Level 6
 	move.l	#vec_irq_nmi,0x007C	| Level 7
 
-	| System call & shared GUI API trap vectors (Phase 2 & Phase 4)
+	| System call, GUI API & cooperative yield traps
 	move.l	#vec_trap0,0x0080	| TRAP #0: the crisp Unix syscall ABI
 	move.l	#vec_trap1,0x0084	| TRAP #1: the crisp shared GUI/GFX API
+	move.l	#vec_trap2,0x0088	| TRAP #2: cooperative yield / resched
 	rts
 
-| ---- Interrupt handlers ----
+| ---- Level 1 VIA IRQ (preemptive 60 Hz scheduler) ----
 
 vec_irq_via:
-	movem.l	%d0-%d1/%a0-%a1,-(%sp)
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	jsr	via_irq_handler
-	movem.l	(%sp)+,%d0-%d1/%a0-%a1
+	move.l	%sp,-(%sp)
+	jsr	proc_irq_tick_and_sched
+	movea.l	%d0,%sp			| switch to returned task stack (may be same)
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rte
 
 vec_irq_scc:
@@ -48,14 +52,16 @@ vec_irq_scc:
 	rte
 
 vec_irq_both:
-	movem.l	%d0-%d1/%a0-%a1,-(%sp)
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	jsr	via_irq_handler
 	jsr	scc_irq_handler
-	movem.l	(%sp)+,%d0-%d1/%a0-%a1
+	move.l	%sp,-(%sp)
+	jsr	proc_irq_tick_and_sched
+	movea.l	%d0,%sp
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rte
 
 vec_irq_nmi:
-	| Programmer's switch: clean return for now
 	rte
 
 | ---- TRAP #0: the crisp Unix syscall ABI ----
@@ -74,10 +80,20 @@ vec_trap0:
 	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 	rte
 
-| ---- TRAP #1: the crisp shared GUI/GFX API (Phase 4) ----
+| ---- TRAP #1: the crisp shared GUI/GFX API ----
 
 vec_trap1:
 	moveq	#-1,%d0			| ENOSYS
+	rte
+
+| ---- TRAP #2: unified yield / scheduler switch ----
+
+vec_trap2:
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
+	move.l	%sp,-(%sp)
+	jsr	proc_yield_sched
+	movea.l	%d0,%sp
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rte
 
 | ---- Exception panic handlers ----
@@ -107,10 +123,9 @@ vec_unhandled:
 	move.l	#0,-(%sp)
 
 exc_common:
-	| Stack: [vec_num][original exception frame...]
 	move.l	%sp,%a0
-	addq.l	#4,%a0			| pointer to exception frame
+	addq.l	#4,%a0
 	move.l	%a0,-(%sp)
-	jsr	exception_handler	| exception_handler(frame_ptr, vec_num)
+	jsr	exception_handler
 	stop	#0x2700
 	bra.s	.

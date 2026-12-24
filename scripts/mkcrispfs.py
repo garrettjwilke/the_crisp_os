@@ -152,7 +152,8 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--blocks', type=int, default=8192, help='Total 512B blocks (default 8192 = 4 MB)')
     ap.add_argument('--inodes', type=int, default=512, help='Total inodes (default 512)')
-    ap.add_argument('--bin-dir', default=None, help='Directory of compiled CRX1 binaries to install in /bin')
+    ap.add_argument('--bin-dir', default=None, help='Directory of compiled 68000 CRX1 binaries to install in /bin')
+    ap.add_argument('--bin020-dir', default=None, help='Optional directory of 68020 CRX1 binaries to install in /bin020')
     ap.add_argument('--help-dir', default=None, help='Directory of builtin help-thingy .md pages (docs/help)')
     ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
@@ -178,6 +179,13 @@ def main():
             full = os.path.join(a.bin_dir, name)
             if os.path.isfile(full):
                 fs.add_file(bin_dir, name, open(full, 'rb').read())
+
+    if a.bin020_dir and os.path.isdir(a.bin020_dir):
+        bin020_dir = fs.mkdir(1, 'bin020')
+        for name in sorted(os.listdir(a.bin020_dir)):
+            full = os.path.join(a.bin020_dir, name)
+            if os.path.isfile(full):
+                fs.add_file(bin020_dir, name, open(full, 'rb').read())
 
     # Install help-thingy pages into /etc/help/
     help_dir = fs.mkdir(etc, 'help')

@@ -2,10 +2,16 @@
  * the crisp kernel — Zilog 8530 SCC serial driver (Channel A = modem port)
  */
 #include "crisp.h"
+#include "radius.h"
 
 static inline void scc_delay(void)
 {
-    __asm__ __volatile__("nop; nop");
+    if (arch_is_68020()) {
+        /* Bus-paced delay via motherboard VIA read (>1.1 us for 8530 PCLK recovery) */
+        (void)VIA_IFR;
+    } else {
+        __asm__ __volatile__("nop; nop");
+    }
 }
 
 static void scc_write(uint8_t ch_ctl, uint8_t reg, uint8_t val)

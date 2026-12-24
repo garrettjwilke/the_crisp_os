@@ -8,6 +8,7 @@
  */
 #include "crisp.h"
 #include "blk.h"
+#include "proc.h"
 #include "kstring.h"
 
 /* NCR 5380 registers */
@@ -395,10 +396,12 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
     uint32_t abs_lba = dev->start_lba + lba;
 
     /* Fast path: single-sector reads served from 8 KB LRU cache */
+    preempt_disable();
     if (count == 1) {
         bcache_slot_t *hit = bcache_lookup(dev->scsi_id, abs_lba);
         if (hit) {
             kmemcpy(dst, hit->data, 512);
+            preempt_enable();
             return 0;
         }
     }
@@ -416,8 +419,10 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         cdb[8] = (uint8_t)(chunk);
 
         int st = scsi_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false, true);
-        if (st != 0)
+        if (st != 0) {
+            preempt_enable();
             return -1;
+        }
 
         if (chunk == 1) {
             bcache_slot_t *slot = bcache_alloc(dev->scsi_id, abs_lba);
@@ -428,6 +433,7 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         dst += chunk * 512U;
         count -= chunk;
     }
+    preempt_enable();
     return 0;
 }
 
@@ -441,6 +447,7 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
     const uint8_t *src = (const uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
 
+    preempt_disable();
     while (count > 0) {
         uint32_t chunk = (count > 128) ? 128 : count;
         uint8_t cdb[10];
@@ -454,8 +461,10 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
         cdb[8] = (uint8_t)(chunk);
 
         int st = scsi_cmd(dev->scsi_id, cdb, 10, (uint8_t *)src, chunk * 512U, true, true);
-        if (st != 0)
+        if (st != 0) {
+            preempt_enable();
             return -1;
+        }
 
         /* Write-through update for any cached sectors */
         for (uint32_t s = 0; s < chunk; s++) {
@@ -468,6 +477,7 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
         src += chunk * 512U;
         count -= chunk;
     }
+    preempt_enable();
     return 0;
 }
 

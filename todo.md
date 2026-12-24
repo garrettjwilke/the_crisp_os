@@ -1,10 +1,32 @@
 # the crisp OS — Roadmap & TODO
 
-This document tracks the planned architecture and next steps for **the crisp OS**. Everything is written with intent from the ground up: keep **the crisp kernel** tiny, keep the userland clean and POSIX-friendly, and make sure every graphical app shares a single, fast, resident API.
+This document tracks the planned architecture and next steps for **the crisp OS**. Everything is written with intent from the ground up: keep **the crisp kernel** tiny, keep memory and CPU sharing rock-solid, keep the userland clean and POSIX-friendly, and make sure every graphical app shares a single, fast, resident API.
 
 ---
 
-## 1. Number One Architectural Goal: the crisp Shared App & Graphics API
+## 1. Number One Priority: Memory Management, Fair CPU Scheduling & Shared 68k ASM Core
+
+Before running a multi-window desktop and multiple concurrent apps on a 4 MB no-MMU 68000/68020, **the crisp kernel** and **the crisp API** must coordinate memory and CPU time cleanly so no single app can hog the CPU or leak/fragment RAM.
+
+### Memory Management (No-MMU 68k)
+- [x] **Per-process memory ownership & auto-reclaim**: every `kmalloc_pid` / slab allocation is tagged with its owning PID; `kalloc_free_pid(pid)` automatically frees 100% of a process's RAM on exit or `kill`.
+- [x] **Fragmentation resistance (slab pools)**: 64-byte and 128-byte fixed slab pools serve small allocations without fragmenting the main coalescing heap (movable handles still optional for future large bitmaps).
+- [x] **Per-app safety guards**: trailing `0xCAFEBABE` heap guard cookies + `0xDEADBEEF` stack overflow canaries checked on free/reap.
+- [ ] **Shared resident code in RAM**: keep common GUI/widget/font API routines resident once in RAM via `TRAP #1`.
+
+### Fair CPU Scheduling & Multi-App Coordination
+- [x] **Preemptive 68k ASM timeslicing**: unified 60 Hz VIA VBL IRQ & `TRAP #2` exception-frame context switch (`d0-d7/a0-a6`) safe on both MC68000 (6-byte frame) and MC68020 (8-byte Format 0 frame), with `preempt_disable()`/`preempt_enable()` around SCSI I/O.
+- [x] **Zero-CPU idle sleeping & background jobs (`&`) + `kill`**: sleeping processes wait at 0% CPU via `stop #0x2000`; shell supports `cmd &`, `ps` (live ticks & per-PID RAM), and `kill <pid>`.
+- [x] **Priority tiers**: `PRIO_HIGH` (shell/desktop), `PRIO_NORMAL` (foreground apps), `PRIO_LOW` (background jobs).
+- [ ] **Fast shared IPC & synchronization**: lightweight message queues / shared-memory buffers and atomic lock primitives in 68k ASM for desktop-to-app coordination.
+
+### Shared 68k ASM Core (`src/api/` & `src/kernel/arch/m68k/`)
+- [x] Hand-tuned 68000 ASM `memcpy` / `memset` (`src/api/asm_mem.S`) and `strlen` / `strcmp` (`src/api/asm_str.S`) shared by all apps via `libcrisp.a`.
+- [ ] Hand-tuned 68000 ASM 1-bit graphics/blitting routines exposed through the shared API.
+
+---
+
+## 2. Shared App & Graphics API (`the crisp API`)
 
 Before building a desktop environment or any GUI apps, we must design and build **the crisp API** — a single, resident, versioned system API in RAM (dispatched via `TRAP #1` or a shared library jump table) that **every app — including the desktop itself — calls into**.
 
@@ -55,7 +77,7 @@ Before building a desktop environment or any GUI apps, we must design and build 
 
 ---
 
-## 2. Shell, TTY & POSIX Polish (Immediate Next Work)
+## 3. Shell, TTY & POSIX Polish
 
 Before jumping into networking or graphics, the console, shell, and POSIX foundation need to feel rock-solid and pleasant to use every day.
 
@@ -114,7 +136,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 
 ---
 
-## 3. Networking (Modular TCP/IP Stack)
+## 4. Networking (Modular TCP/IP Stack)
 
 Keep networking cleanly modular so **the crisp kernel** stays small and fast when networking isn't needed, while supporting real Ethernet and serial networking when enabled.
 
@@ -139,14 +161,23 @@ Keep networking cleanly modular so **the crisp kernel** stays small and fast whe
 
 ---
 
-## 4. Hardware Drivers & Desktop Environment (Built on `the crisp API`)
+## 5. 68020 & Radius Full Page Display Builds (Snow Emulator Targets)
 
-Once **the crisp API** is in place and the shell/POSIX/network foundations are solid, build the graphical desktop and apps cleanly on top of the shared API.
+We already have Snow emulator setups for 68020 and Radius (`68020.snoww`, `68020_radius.snoww` in `mac68k-linux` / workspace root) and `68020` multilibs in our shared `m68k-elf-gcc` toolchain. Mirror how those boot so we can build and test dedicated 68020 and Radius targets in Snow:
+
+- [x] **68020 build target (`CPU=68020` / `make 68020`)**: compiles **the crisp kernel**, `libcrisp.a`, and all `src/apps/*` with `-m68020` into `build/HD00_the_crisp_os_020.hda` + Snow workspace `emu/the_crisp_020.snoww`.
+- [x] **Radius Accelerator 16 support**: runtime 68020 + Radius ROM (`0xC80000`) + MC68881 FPU detection, 32 KB external SRAM cache enable & priming (`0x800000`), 68020 I-cache enable & flush on `CRX1` load, 16 MHz bus-paced SCC delays + Snow workspace `emu/the_crisp_020_radius.snoww` (640×864 Radius Full Page Display HAL still TODO).
+- [x] **Unified boot disk support**: single `build/HD00_the_crisp_os.hda` (and 800K `the_crisp_os.dsk`) carries both 68000 and 68020/Radius kernels + `/bin` and `/bin020` apps, auto-selected by stage 2 at boot!
+
+---
+
+## 6. Hardware Drivers, Desktop Environment & Graphical Multi-OS Bootloader
+
+Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and networking are solid, build the graphical desktop, apps, and graphical bootloader cleanly on top of the shared API.
 
 ### Additional Hardware HAL Drivers
 - [ ] **Mouse driver**: Mac SE/Classic ADB mouse + Mac Plus VIA/SCC quadrature mouse (`/dev/mouse` + direct feed into the `ui_*` event queue).
 - [ ] **Sound driver**: Mac PWM audio (`/dev/dsp` + `the crisp API` sound calls).
-- [ ] **Radius Full Page Display** HAL driver (640×864 external display) + `CPU=68020` build target.
 
 ### the crisp Desktop (First Client of `the crisp API`)
 - [ ] Desktop shell (`desktop` / `/bin/desktop`): menu bar with clock & network indicator, dithered/custom wallpaper, Trash, window manager chrome, auto-hiding dock, and quick app launcher (`Cmd-Space`).
@@ -157,3 +188,8 @@ Once **the crisp API** is in place and the shell/POSIX/network foundations are s
   - **System Monitor**: live CPU, RAM (`kalloc`), processes (`ps`), and disk usage.
   - **Settings**: tabbed control panel (Display, Mouse, Sound, Network, Date/Time, Dock/Wallpaper).
   - **Network Apps**: lightweight IRC client, wiki/book reader, file transfer, and simple web/gopher client.
+
+### Graphical Multi-OS Bootloader (Built After Full Graphics API)
+- [ ] **Hotkey-triggered graphical boot picker**: hold a boot hotkey at startup to open a clean graphical bootloader UI built on **the crisp** Graphics API.
+- [ ] **Multi-OS boot support**: select and boot cleanly into **Mac OS**, **the crisp OS**, **nugget-linux**, **mac68k-linux**, or alternate kernels/volumes from the same menu.
+- [ ] **Default OS & timeout**: auto-boot the user's preferred default OS after a short configurable countdown unless the hotkey is pressed.

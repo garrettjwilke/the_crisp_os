@@ -5,6 +5,7 @@
 #include "syscall.h"
 #include "proc.h"
 #include "env.h"
+#include "radius.h"
 #include "vfs.h"
 #include "kalloc.h"
 #include "kstring.h"
@@ -215,8 +216,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_TICKS:
         return (int32_t)via_get_ticks();
 
-    case SYS_MALLOC:
-        return (int32_t)(uintptr_t)kmalloc(a1);
+    case SYS_MALLOC: {
+        uint16_t pid = proc_current() ? proc_current()->pid : 0;
+        return (int32_t)(uintptr_t)kmalloc_pid(a1, pid);
+    }
 
     case SYS_FREE:
         kfree((void *)(uintptr_t)a1);
@@ -293,6 +296,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
 
     case SYS_REBOOT:
         irq_disable();
+        radius_prepare_reset();
         __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
         return 0;
 

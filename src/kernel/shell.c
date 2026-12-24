@@ -16,6 +16,7 @@
 #include "proc.h"
 #include "env.h"
 #include "kalloc.h"
+#include "radius.h"
 #include "kstring.h"
 
 #define LINE_MAX    160
@@ -50,7 +51,7 @@ static void execute_line(const char *raw_line);
 /* ---- Builtin name list for Tab completion ---- */
 static const char *const g_builtins[] = {
     "cat", "cd", "clear", "cp", "df", "echo", "env", "export", "grep",
-    "head", "help", "hexdump", "info", "ls", "mem", "mkdir", "mount",
+    "head", "help", "hexdump", "info", "kill", "ls", "mem", "mkdir", "mount",
     "mv", "ps", "pwd", "reboot", "rm", "source", "stat", "tail", "test",
     "theme", "ticks", "touch", "umount", "uname", "unset", "wc", NULL
 };
@@ -604,6 +605,17 @@ static int cmd_info(cmd_io_t *io)
                                                                 : "Macintosh 68k";
     io_printf(io, "the crisp OS %s (the crisp kernel)\n", CRISP_VERSION);
     io_printf(io, "  machine:   %s (ROM 0x%04x)\n", model, g_bi->rom_version);
+    if (arch_is_68020()) {
+        io_printf(io, "  cpu:       MC68020 (I-cache ON, FPU: %s)\n",
+                  radius_has_fpu() ? "MC68881" : "none");
+        if (radius_is_present()) {
+            io_printf(io, "  accel:     %s (ROM %s, 32KB SRAM %s)\n",
+                      radius_board_name(), radius_rom_date(),
+                      radius_sram_active() ? "ON" : "OFF");
+        }
+    } else {
+        io_puts(io, "  cpu:       MC68000 (7.83 MHz)\n");
+    }
     io_printf(io, "  ram total: %u KB\n", g_bi->memtop >> 10);
     io_printf(io, "  kernel:    %u bytes\n", kbytes);
     io_printf(io, "  free ram:  %u KB (~%u.%u MB)\n",
@@ -990,20 +1002,45 @@ static int run_single(const char *stage, cmd_io_t *io)
     } else if (kstrcmp(c, "clear") == 0) {
         fb_console_clear();
     } else if (kstrcmp(c, "ps") == 0) {
-        static const char *st_names[] = { "UNUSED", "RUNNABLE", "RUNNING", "SLEEP", "ZOMBIE" };
-        io_puts(io, "  PID  PPID  STATE     MEM(KB)  NAME\n");
+        proc_reap_zombies();
+        static const char *st_names[] = { "UNUSED", "READY ", "RUN   ", "SLEEP ", "ZOMBIE" };
+        io_puts(io, "  PID  PPID  STATE   TICKS  MEM(KB)  NAME\n");
         for (int i = 0; i < PROC_MAX; i++) {
             proc_t *pr = proc_get(i);
             if (!pr || pr->state == PROC_UNUSED) continue;
-            io_printf(io, "%5u %5u  %s  %7u  %s\n",
+            uint32_t mem_kb = (pr->pid == 0)
+                ? (uint32_t)((_kernel_end - _kernel_start) >> 10)
+                : ((kalloc_pid_bytes(pr->pid) + 1023U) >> 10);
+            io_printf(io, "%5u %5u  %s %6u  %7u  %s\n",
                       pr->pid, pr->ppid, st_names[pr->state],
-                      (pr->image_size + pr->stack_size) >> 10, pr->name);
+                      pr->ticks, mem_kb, pr->name);
+        }
+    } else if (kstrcmp(c, "kill") == 0) {
+        if (argc < 2) {
+            io_puts(io, "usage: kill <pid>\n");
+            rc = 1;
+        } else {
+            uint16_t pid = (uint16_t)parse_uint(argv[1]);
+            if (proc_kill(pid) == 0)
+                io_printf(io, "killed pid %u\n", (uint32_t)pid);
+            else {
+                io_printf(io, "kill: no such pid %u\n", (uint32_t)pid);
+                rc = 1;
+            }
         }
     } else if (kstrcmp(c, "reboot") == 0) {
         kputs("rebooting...\n");
         irq_disable();
+        radius_prepare_reset();
         __asm__ __volatile__("reset; movea.l 0x00400004,%%a0; jmp (%%a0)" ::: "a0");
     } else {
+        /* Support trailing '&' to spawn in background */
+        bool wait_child = true;
+        if (argc > 1 && kstrcmp(argv[argc - 1], "&") == 0) {
+            wait_child = false;
+            argc--;
+        }
+
         /* Execute standalone CRX1 binary via PATH (with stdio pipe/redirection hooks!) */
         char bin_path[VFS_MAX_PATH];
         bool found = false;
@@ -1038,13 +1075,20 @@ static int run_single(const char *stage, cmd_io_t *io)
             io_printf(io, "the crisp: %s: command not found\n", c);
             rc = 127;
         } else {
-            syscall_set_stdio(io->in_buf, io->in_len,
-                              io->out_buf, &io->out_len, io->out_cap,
-                              io->redir_fd);
-            rc = proc_spawn(bin_path, argc, argv, true);
-            syscall_clear_stdio();
+            if (wait_child) {
+                syscall_set_stdio(io->in_buf, io->in_len,
+                                  io->out_buf, &io->out_len, io->out_cap,
+                                  io->redir_fd);
+            }
+            rc = proc_spawn(bin_path, argc, argv, wait_child);
+            if (wait_child)
+                syscall_clear_stdio();
             if (rc < 0)
                 io_printf(io, "the crisp: %s: exec error (%d)\n", bin_path, rc);
+            else if (!wait_child) {
+                io_printf(io, "[bg] started pid %d (%s)\n", rc, c);
+                rc = 0;
+            }
         }
     }
 

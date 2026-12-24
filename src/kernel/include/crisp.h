@@ -136,6 +136,7 @@ void via_init(void);
 void via_irq_handler(void);
 uint32_t via_get_ticks(void);
 uint32_t via_get_seconds(void);
+bool     via_consume_vbl(void);
 
 /* SCC serial (kernel/drivers/scc.c) */
 void scc_init(void);

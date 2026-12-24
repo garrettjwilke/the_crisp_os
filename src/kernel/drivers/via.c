@@ -9,6 +9,15 @@
 
 static volatile uint32_t g_vbl_ticks;
 static volatile uint32_t g_seconds;
+static volatile bool     g_vbl_fired;
+
+bool via_consume_vbl(void)
+{
+    if (!g_vbl_fired)
+        return false;
+    g_vbl_fired = false;
+    return true;
+}
 
 void via_init(void)
 {
@@ -18,6 +27,7 @@ void via_init(void)
 
     g_vbl_ticks = 0;
     g_seconds = 0;
+    g_vbl_fired = false;
 
     /* Enable CA1 (VBL, 60.15 Hz) and CA2 (1-second RTC) */
     VIA_IER = VIA_IER_SET | VIA_INT_CA1 | VIA_INT_CA2;
@@ -32,8 +42,8 @@ void via_irq_handler(void)
     if (ifr & VIA_INT_CA1) {
         VIA_IFR = VIA_INT_CA1;
         g_vbl_ticks++;
+        g_vbl_fired = true;
         kbd_poll_tick();
-        proc_tick();
     }
     if (ifr & VIA_INT_CA2) {
         VIA_IFR = VIA_INT_CA2;

@@ -17,10 +17,12 @@
 /* Offsets in stage 2 header at STAGE2_ADDR */
 #define S2_MAGIC        0   /* 16 bytes: "the crisp boot\0\0" */
 #define S2_INFO_OFF     16  /* long: payload byte offset on boot volume */
-#define S2_INFO_LEN     20  /* long: kernel size in bytes (512-byte aligned) */
+#define S2_INFO_LEN     20  /* long: 68000 kernel size in bytes (512-byte aligned) */
 #define S2_INFO_DRIVE   24  /* word: BootDrive (0x210) */
 #define S2_INFO_REFNUM  26  /* word: BtDskRfn (0xB34) */
-#define S2_ENTRY        28  /* stage 2 code entry point */
+#define S2_K020_OFF     28  /* long: 68020 kernel offset from payload_off (0 = none) */
+#define S2_K020_LEN     32  /* long: 68020 kernel size in bytes (512-byte aligned) */
+#define S2_ENTRY        36  /* stage 2 code entry point */
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>

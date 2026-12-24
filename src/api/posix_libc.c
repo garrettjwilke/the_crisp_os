@@ -58,19 +58,7 @@ int memcmp(const void *a, const void *b, size_t n)
     return 0;
 }
 
-size_t strlen(const char *s)
-{
-    size_t n = 0;
-    while (*s++) n++;
-    return n;
-}
-
-int strcmp(const char *a, const char *b)
-{
-    while (*a && *a == *b) { a++; b++; }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-
+/* strlen & strcmp are implemented in hand-tuned 68000 ASM (src/api/asm_str.S) */
 int strncmp(const char *a, const char *b, size_t n)
 {
     while (n && *a && *a == *b) { a++; b++; n--; }

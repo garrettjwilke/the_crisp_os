@@ -7,6 +7,7 @@
 #include "kalloc.h"
 #include "proc.h"
 #include "env.h"
+#include "radius.h"
 #include "kstring.h"
 
 /* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
@@ -92,6 +93,8 @@ static void init_home_and_xdg(void)
         env_set("HOME_MOUNTED", "0");
         env_set("USER", "the crisp");
         env_set("HOME", "/");
+        if (arch_is_68020())
+            env_set("PATH", "/bin020:/bin:/usr/bin:/mnt/bin");
         kputs("home:   NOT MOUNTED (attach HD20_the_crisp_home.hda on SCSI ID 2)\n");
         return;
     }
@@ -118,7 +121,11 @@ static void init_home_and_xdg(void)
     kstrcpy(cfg, home);   kstrcpy(cfg + kstrlen(cfg), "/.config");
     kstrcpy(data, home);  kstrcpy(data + kstrlen(data), "/.local/share");
     kstrcpy(cache, home); kstrcpy(cache + kstrlen(cache), "/.cache");
-    kstrcpy(path, home);  kstrcpy(path + kstrlen(path), "/.local/bin:/bin:/usr/bin:/mnt/bin");
+    kstrcpy(path, home);
+    if (arch_is_68020())
+        kstrcpy(path + kstrlen(path), "/.local/bin:/bin020:/bin:/usr/bin:/mnt/bin");
+    else
+        kstrcpy(path + kstrlen(path), "/.local/bin:/bin:/usr/bin:/mnt/bin");
 
     env_set("USER",            user);
     env_set("HOME",            home);
@@ -136,6 +143,9 @@ static void init_home_and_xdg(void)
 void kmain(void)
 {
     const boot_info_t *bi = (const boot_info_t *)BOOT_INFO_ADDR;
+
+    /* Detect 68020, Radius Accelerator 16 (32 KB SRAM cache), and MC68881 FPU */
+    radius_init();
 
     scc_init();
 
@@ -165,6 +175,13 @@ void kmain(void)
 
     kprintf("kernel: %u bytes @ %p | heap: %u KB\n",
             kbytes, _kernel_start, heap_size >> 10);
+    if (arch_is_68020()) {
+        kprintf("cpu:    MC68020 (I-cache ON%s%s)\n",
+                radius_sram_active() ? ", Radius 32KB SRAM ON" : "",
+                radius_has_fpu() ? ", MC68881 FPU" : "");
+    } else {
+        kputs("cpu:    MC68000 (7.83 MHz)\n");
+    }
 
     via_init();
     kbd_init(use_adb);
