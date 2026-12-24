@@ -14,8 +14,16 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <dirent.h>
 #include "syscall.h"
+#include "crisp_config.h"
+#include "crisp_net.h"
+#include "crisp_tui.h"
+#include "crisp_tty.h"
 
 void     yield(void);
 void     sleep_ticks(uint32_t ticks);

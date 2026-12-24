@@ -33,7 +33,8 @@ endif
 
 CFLAGS  := -m$(CPU) -O2 -ffreestanding -fno-builtin -fno-stack-protector \
            -fno-store-merging -fomit-frame-pointer --param=min-pagesize=0 \
-           -Wall -Wextra -Werror -Isrc/kernel/include
+           -Wall -Wextra -Werror -Isrc/kernel/include \
+           -Isrc/kernel/net -Isrc/kernel/net/lwip/include
 ASFLAGS := -m$(CPU) -Isrc/boot -Isrc/kernel/include
 BOOT_ASFLAGS := -m68000 -Isrc/boot -Isrc/kernel/include
 
@@ -65,15 +66,48 @@ KERNEL_C_SRCS := \
 	src/kernel/drivers/scc.c \
 	src/kernel/drivers/kbd.c \
 	src/kernel/drivers/scsi.c \
+	src/kernel/drivers/daynaport.c \
 	src/kernel/drivers/radius.c \
 	src/kernel/fs/vfs.c \
 	src/kernel/fs/devfs.c \
 	src/kernel/fs/crispfs.c \
-	src/kernel/fs/fat.c
+	src/kernel/fs/fat.c \
+	src/kernel/net/net.c \
+	src/kernel/net/sock.c
+
+LWIP_C_SRCS := \
+	src/kernel/net/lwip/core/init.c \
+	src/kernel/net/lwip/core/def.c \
+	src/kernel/net/lwip/core/dns.c \
+	src/kernel/net/lwip/core/inet_chksum.c \
+	src/kernel/net/lwip/core/ip.c \
+	src/kernel/net/lwip/core/mem.c \
+	src/kernel/net/lwip/core/memp.c \
+	src/kernel/net/lwip/core/netif.c \
+	src/kernel/net/lwip/core/pbuf.c \
+	src/kernel/net/lwip/core/raw.c \
+	src/kernel/net/lwip/core/stats.c \
+	src/kernel/net/lwip/core/sys.c \
+	src/kernel/net/lwip/core/tcp.c \
+	src/kernel/net/lwip/core/tcp_in.c \
+	src/kernel/net/lwip/core/tcp_out.c \
+	src/kernel/net/lwip/core/timeouts.c \
+	src/kernel/net/lwip/core/udp.c \
+	src/kernel/net/lwip/core/ethernet.c \
+	src/kernel/net/lwip/core/ipv4/dhcp.c \
+	src/kernel/net/lwip/core/ipv4/etharp.c \
+	src/kernel/net/lwip/core/ipv4/icmp.c \
+	src/kernel/net/lwip/core/ipv4/ip4.c \
+	src/kernel/net/lwip/core/ipv4/ip4_addr.c \
+	src/kernel/net/lwip/core/ipv4/ip4_frag.c
 
 KERNEL_OBJS := \
 	$(patsubst %.S,$(OBJROOT)/%.o,$(KERNEL_ASM_SRCS)) \
-	$(patsubst %.c,$(OBJROOT)/%.o,$(KERNEL_C_SRCS))
+	$(patsubst %.c,$(OBJROOT)/%.o,$(KERNEL_C_SRCS)) \
+	$(patsubst %.c,$(OBJROOT)/%.o,$(LWIP_C_SRCS))
+
+LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
+               -Wno-unused-function -Wno-address-of-packed-member
 
 # Auto-discover every app folder in src/apps/<name>/ containing main.c
 APP_SRCS    := $(wildcard src/apps/*/main.c)
@@ -127,6 +161,10 @@ $(OBJROOT)/%.o: %.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/kernel/net/lwip/%.o: src/kernel/net/lwip/%.c | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(LWIP_CFLAGS) -c $< -o $@
+
 $(OBJROOT)/%.o: %.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -160,7 +198,15 @@ $(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
+$(OBJROOT)/src/api/net_libc.o: src/api/net_libc.c | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(OBJROOT)/src/api/tui.o: src/api/tui.c src/api/include/crisp_tui.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----

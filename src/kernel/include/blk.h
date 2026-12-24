@@ -28,4 +28,10 @@ blk_dev_t *blk_find(const char *name);
 int        blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf);
 int        blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf);
 
+/* Generic SCSI command. `out` is true for DATA OUT. `got` may be NULL.
+ * Returns SCSI status (0 = GOOD) or -1 on bus error. */
+int        scsi_xfer(uint8_t id, const uint8_t *cdb, int clen,
+                     void *buf, uint32_t len, int out, uint32_t *got);
+int        scsi_inquiry(uint8_t id, uint8_t *inq, uint32_t len);
+
 #endif /* THE_CRISP_BLK_H */

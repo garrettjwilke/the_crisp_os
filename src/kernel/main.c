@@ -9,6 +9,7 @@
 #include "env.h"
 #include "radius.h"
 #include "kstring.h"
+#include "netif.h"
 
 /* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
 static void mount_from_etc_mounts(void)
@@ -188,6 +189,7 @@ void kmain(void)
     irq_enable();
 
     scsi_init();
+    net_init();
     vfs_init();
 
     if (vfs_mount("root", "/", "crispfs") == 0)

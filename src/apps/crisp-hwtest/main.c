@@ -6,7 +6,6 @@
  * verification.
  */
 #include <crisp_user.h>
-#include <crisp_tty.h>
 
 extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
@@ -228,6 +227,162 @@ static void test_storage(void)
     log_result(ok ? "PASS" : "FAIL", "SCSI / crispfs R/W", ok ? "write/read/unlink verified" : "data mismatch");
 }
 
+/* ---- Test 7: DaynaPORT / DHCP / ICMP / DNS / TCP / Wi-Fi ---- */
+static uint16_t hw_icmp_cksum(const uint8_t *p, int len)
+{
+    uint32_t sum = 0;
+    while (len > 1) {
+        sum += ((uint16_t)p[0] << 8) | p[1];
+        p += 2;
+        len -= 2;
+    }
+    if (len)
+        sum += (uint16_t)p[0] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+static int hw_ping(uint32_t dst)
+{
+    int fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    if (fd < 0)
+        return -1;
+    uint8_t pkt[16];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 8;
+    pkt[5] = 1;
+    pkt[7] = 1;
+    uint16_t c = hw_icmp_cksum(pkt, 16);
+    pkt[2] = (uint8_t)(c >> 8);
+    pkt[3] = (uint8_t)c;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = dst;
+    if (sendto(fd, pkt, 16, 0, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int ok = -1;
+    if (sock_poll(fd, 120) > 0) {
+        uint8_t rx[128];
+        int n = recvfrom(fd, rx, sizeof(rx), 0, NULL, NULL);
+        if (n >= 8 && rx[0] == 0)
+            ok = 0;
+    }
+    close(fd);
+    return ok;
+}
+
+static void test_network(void)
+{
+    sys_netif_info_t inf;
+    memset(&inf, 0, sizeof(inf));
+    if (net_info(&inf) != 0 || !inf.present) {
+        log_result("SKIP", "DaynaPORT probe", "no SCSI/Link adapter");
+        log_result("SKIP", "Link / DHCP", "no adapter");
+        log_result("SKIP", "ICMP ping gateway", "no adapter");
+        log_result("SKIP", "DNS lookup", "no adapter");
+        log_result("SKIP", "TCP connect", "no adapter");
+        log_result("SKIP", "BlueSCSI Wi-Fi", "no adapter");
+        return;
+    }
+
+    char buf[96];
+    snprintf(buf, sizeof(buf), "ID %u MAC %02x:%02x:%02x:%02x:%02x:%02x",
+             inf.scsi_id, inf.mac[0], inf.mac[1], inf.mac[2],
+             inf.mac[3], inf.mac[4], inf.mac[5]);
+    log_result("PASS", "DaynaPORT probe", buf);
+
+    if (inf.ip == 0) {
+        char iface[128], method[16], address[32], netmask[32], gateway[32], dns[32];
+        crisp_config_path("network/interfaces", iface, sizeof(iface));
+        method[0] = '\0';
+        crisp_config_get(iface, "method", method, sizeof(method));
+        if (method[0] && strcmp(method, "static") == 0) {
+            sys_netif_cfg_t cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.up = 1;
+            crisp_config_get(iface, "address", address, sizeof(address));
+            crisp_config_get(iface, "netmask", netmask, sizeof(netmask));
+            crisp_config_get(iface, "gateway", gateway, sizeof(gateway));
+            crisp_config_get(iface, "dns", dns, sizeof(dns));
+            net_parse_ip(address, &cfg.ip);
+            net_parse_ip(netmask[0] ? netmask : "255.255.255.0", &cfg.netmask);
+            net_parse_ip(gateway, &cfg.gateway);
+            net_parse_ip(dns[0] ? dns : gateway, &cfg.dns);
+            if (net_cfg(&cfg) != 0) {
+                log_result("FAIL", "Link / DHCP", "static config failed");
+                log_result("SKIP", "ICMP ping gateway", "no address");
+                log_result("SKIP", "DNS lookup", "no address");
+                log_result("SKIP", "TCP connect", "no address");
+                goto wifi;
+            }
+        } else if (net_dhcp_start() != 0 || net_dhcp_wait(300) != 0) {
+            log_result("FAIL", "Link / DHCP", "DHCP did not bind");
+            log_result("SKIP", "ICMP ping gateway", "no address");
+            log_result("SKIP", "DNS lookup", "no address");
+            log_result("SKIP", "TCP connect", "no address");
+            goto wifi;
+        }
+        net_info(&inf);
+    }
+    char ip[16], gw[16];
+    net_format_ip(inf.ip, ip, sizeof(ip));
+    net_format_ip(inf.gateway, gw, sizeof(gw));
+    snprintf(buf, sizeof(buf), "up inet %s gw %s", ip, gw);
+    log_result(inf.ip ? "PASS" : "FAIL", "Link / DHCP", buf);
+
+    uint32_t ping_dst = inf.gateway ? inf.gateway : 0x0A000001UL;
+    if (hw_ping(ping_dst) == 0) {
+        net_format_ip(ping_dst, gw, sizeof(gw));
+        snprintf(buf, sizeof(buf), "echo reply from %s", gw);
+        log_result("PASS", "ICMP ping gateway", buf);
+    } else {
+        log_result("FAIL", "ICMP ping gateway", "no echo reply");
+    }
+
+    uint32_t dip = 0;
+    if (net_dns("example.com", &dip) == 0) {
+        char sip[16];
+        net_format_ip(dip, sip, sizeof(sip));
+        snprintf(buf, sizeof(buf), "example.com -> %s", sip);
+        log_result("PASS", "DNS lookup", buf);
+
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sin_family = AF_INET;
+        sa.sin_port = 80;
+        sa.sin_addr.s_addr = dip;
+        if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
+            log_result("PASS", "TCP connect", "example.com:80");
+            close(fd);
+        } else {
+            if (fd >= 0) close(fd);
+            log_result("FAIL", "TCP connect", "example.com:80 failed");
+        }
+    } else {
+        log_result("FAIL", "DNS lookup", "example.com failed");
+        log_result("SKIP", "TCP connect", "DNS failed");
+    }
+
+wifi:
+    if (!inf.wifi) {
+        log_result("SKIP", "BlueSCSI Wi-Fi", "no Wi-Fi radio (Snow)");
+        return;
+    }
+    sys_wifi_ap_t w;
+    memset(&w, 0, sizeof(w));
+    if (net_wifi_info(&w) == 0 && w.ssid[0]) {
+        snprintf(buf, sizeof(buf), "associated '%s' rssi %d", w.ssid, w.rssi);
+        log_result("PASS", "BlueSCSI Wi-Fi", buf);
+    } else {
+        log_result("FAIL", "BlueSCSI Wi-Fi", "not associated (net wifi join)");
+    }
+}
+
 static void run_all_tests(void)
 {
     sys_hwinfo_t hw;
@@ -241,6 +396,7 @@ static void run_all_tests(void)
     test_memory();
     test_scheduler();
     test_storage();
+    test_network();
 
     char summary[96];
     snprintf(summary, sizeof(summary),
@@ -283,36 +439,46 @@ int main(int argc, char **argv)
     memset(&hw, 0, sizeof(hw));
     sys_call1(SYS_HWINFO, (uint32_t)(uintptr_t)&hw);
 
-    char choice[16];
+    char sub[48];
+    snprintf(sub, sizeof(sub), "%s%s%s",
+             hw.is_68020 ? "MC68020" : "MC68000",
+             hw.radius_present ? " + Radius 16" : "",
+             hw.has_fpu ? " + 68881" : "");
+
+    tui_item_t items[10];
+    tui_item_set(&items[0], "Run ALL tests", "save ~/crisp-hwtest.log", 1);
+    tui_item_set(&items[1], "CPU, ROM & Radius", NULL, 1);
+    tui_item_set(&items[2], "68020 I-Cache & SRAM", NULL, 1);
+    tui_item_set(&items[3], "MC68881 FPU", NULL, 1);
+    tui_item_set(&items[4], "Memory allocator", NULL, 1);
+    tui_item_set(&items[5], "Scheduler & spawn", NULL, 1);
+    tui_item_set(&items[6], "SCSI & crispfs", NULL, 1);
+    tui_item_set(&items[7], "DaynaPORT networking", NULL, 1);
+    tui_item_set(&items[8], "View saved log", NULL, 1);
+    tui_item_set(&items[9], "Quit", NULL, 1);
+
+    int sel = 0;
+    tui_init();
     for (;;) {
-        fputs("\n\x1b[7m the crisp-hwtest ", stdout);
-        printf("(%s%s%s) ",
-               hw.is_68020 ? "MC68020" : "MC68000",
-               hw.radius_present ? " + Radius 16" : "",
-               hw.has_fpu ? " + 68881" : "");
-        fputs("\x1b[0m\n", stdout);
-        puts("  1) Run ALL tests & save log to ~/crisp-hwtest.log");
-        puts("  2) CPU, ROM & Radius hardware detection");
-        puts("  3) 68020 I-Cache & Radius 32 KB SRAM cache test");
-        puts("  4) MC68881 FPU hardware test");
-        puts("  5) Memory allocator, slabs & zero-leak test");
-        puts("  6) Preemptive scheduler, 60Hz timer & spawn test");
-        puts("  7) SCSI & crispfs read/write test");
-        puts("  8) View saved ~/crisp-hwtest.log");
-        puts("  0) Quit");
-
-        if (crisp_readline("select [0-8]: ", choice, sizeof(choice), NULL) < 0)
+        sel = tui_menu("crisp-hwtest", sub, items, 10, sel < 0 ? 0 : sel);
+        if (sel < 0 || sel == 9)
             break;
-
-        if (choice[0] == '0' || choice[0] == 'q') break;
-        else if (choice[0] == '1') run_all_tests();
-        else if (choice[0] == '2') { g_log = NULL; test_hw_detect(&hw); }
-        else if (choice[0] == '3') { g_log = NULL; test_caches(&hw); }
-        else if (choice[0] == '4') { g_log = NULL; test_fpu(&hw); }
-        else if (choice[0] == '5') { g_log = NULL; test_memory(); }
-        else if (choice[0] == '6') { g_log = NULL; test_scheduler(); }
-        else if (choice[0] == '7') { g_log = NULL; test_storage(); }
-        else if (choice[0] == '8') view_log();
+        tui_shutdown();
+        if (sel == 0) run_all_tests();
+        else if (sel == 1) { g_log = NULL; test_hw_detect(&hw); }
+        else if (sel == 2) { g_log = NULL; test_caches(&hw); }
+        else if (sel == 3) { g_log = NULL; test_fpu(&hw); }
+        else if (sel == 4) { g_log = NULL; test_memory(); }
+        else if (sel == 5) { g_log = NULL; test_scheduler(); }
+        else if (sel == 6) { g_log = NULL; test_storage(); }
+        else if (sel == 7) { g_log = NULL; test_network(); }
+        else if (sel == 8) view_log();
+        {
+            char wait[8];
+            crisp_readline("Press Enter to return to the menu...", wait, sizeof(wait), NULL);
+        }
+        tui_init();
     }
+    tui_shutdown();
     return 0;
 }

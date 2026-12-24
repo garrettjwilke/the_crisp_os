@@ -6,6 +6,7 @@
  */
 #include "crisp.h"
 #include "proc.h"
+#include "netif.h"
 
 #define KBD_RING_SIZE 64
 
@@ -452,6 +453,7 @@ char kbd_getc(void)
         int c = kbd_getc_nonblock();
         if (c >= 0)
             return (char)c;
+        net_timer();
         cpu_halt();
     }
 }

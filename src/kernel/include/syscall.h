@@ -39,6 +39,25 @@
 #define SYS_HWINFO      31
 #define SYS_CACHE_BENCH 32
 #define SYS_FPU_TEST    33
+#define SYS_SOCKET      34
+#define SYS_CONNECT     35
+#define SYS_BIND        36
+#define SYS_LISTEN      37
+#define SYS_ACCEPT      38
+#define SYS_SENDTO      39
+#define SYS_RECVFROM    40
+#define SYS_SETSOCKOPT  41
+#define SYS_POLLSOCK    42
+#define SYS_NETINFO     43
+#define SYS_NETCFG      44
+#define SYS_NETDHCP     45
+#define SYS_NETDNS      46
+#define SYS_WIFI_SCAN   47
+#define SYS_WIFI_JOIN   48
+#define SYS_WIFI_INFO   49
+
+#define SOCK_FD_BASE    32
+#define SOCK_FD_COUNT   16
 
 /* Standard file descriptors */
 #define STDIN_FD     0
@@ -107,5 +126,43 @@ typedef struct {
     int32_t  add_mul_val;  /* expected: 3 * 7 + 4 = 25 */
     int32_t  sqrt_val;     /* expected: sqrt(144) = 12 */
 } sys_fpu_test_t;
+
+typedef struct {
+    uint8_t  present;
+    uint8_t  up;
+    uint8_t  link;
+    uint8_t  wifi;
+    uint8_t  scsi_id;
+    uint8_t  dhcp;       /* 1 = DHCP bound */
+    uint8_t  mac[6];
+    uint32_t ip;
+    uint32_t netmask;
+    uint32_t gateway;
+    uint32_t dns;
+    char     name[8];
+} sys_netif_info_t;
+
+typedef struct {
+    uint32_t ip;
+    uint32_t netmask;
+    uint32_t gateway;
+    uint32_t dns;
+    uint8_t  up;
+    uint8_t  use_dhcp;
+    uint8_t  pad[2];
+} sys_netif_cfg_t;
+
+typedef struct {
+    char    ssid[64];
+    int8_t  rssi;
+    uint8_t channel;
+    uint8_t flags;
+    uint8_t pad;
+} sys_wifi_ap_t;
+
+typedef struct {
+    char ssid[64];
+    char key[64];
+} sys_wifi_join_t;
 
 #endif /* THE_CRISP_SYSCALL_H */

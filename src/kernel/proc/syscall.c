@@ -9,6 +9,8 @@
 #include "vfs.h"
 #include "kalloc.h"
 #include "kstring.h"
+#include "net.h"
+#include "netif.h"
 
 /* Lightweight kernel pipe pool (FD numbers 64..79) */
 #define PIPE_MAX      4
@@ -113,6 +115,8 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             }
             return (int32_t)got;
         }
+        if (sock_is_fd(fd))
+            return sock_read_fd(fd, buf, len);
         if (fd >= 3)
             return vfs_read(fd - 3, buf, len);
         return -1;
@@ -152,6 +156,8 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             }
             return (int32_t)put;
         }
+        if (sock_is_fd(fd))
+            return sock_write_fd(fd, buf, len);
         if (fd >= 3)
             return vfs_write(fd - 3, buf, len);
         return -1;
@@ -169,6 +175,8 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             g_pipes[idx].used = false;
             return 0;
         }
+        if (sock_is_fd(fd))
+            return sock_close_fd(fd);
         return (fd >= 3) ? vfs_close(fd - 3) : -1;
     }
 
@@ -210,10 +218,13 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return 0;
 
     case SYS_SLEEP:
+        net_poll();
         proc_sleep_ticks(a1);
+        net_poll();
         return 0;
 
     case SYS_TICKS:
+        net_poll();
         return (int32_t)via_get_ticks();
 
     case SYS_MALLOC: {
@@ -332,6 +343,54 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         radius_run_fpu_test(ft);
         return 0;
     }
+
+    case SYS_SOCKET:
+        return sys_socket(a1, a2, a3);
+
+    case SYS_CONNECT:
+        return sys_connect(a1, a2, a3);
+
+    case SYS_BIND:
+        return sys_bind(a1, a2, a3);
+
+    case SYS_LISTEN:
+        return sys_listen(a1, a2);
+
+    case SYS_ACCEPT:
+        return sys_accept(a1, a2, a3);
+
+    case SYS_SENDTO:
+        return sys_sendto(a1, a2, a3, a4);
+
+    case SYS_RECVFROM:
+        return sys_recvfrom(a1, a2, a3, a4);
+
+    case SYS_SETSOCKOPT:
+        return sys_setsockopt(a1, a2, a3, a4);
+
+    case SYS_POLLSOCK:
+        return sys_pollsock(a1, a2, a3);
+
+    case SYS_NETINFO:
+        return sys_netinfo((sys_netif_info_t *)(uintptr_t)a1);
+
+    case SYS_NETCFG:
+        return sys_netcfg((const sys_netif_cfg_t *)(uintptr_t)a1);
+
+    case SYS_NETDHCP:
+        return sys_netdhcp(a1);
+
+    case SYS_NETDNS:
+        return sys_netdns((const char *)(uintptr_t)a1, (uint32_t *)(uintptr_t)a2);
+
+    case SYS_WIFI_SCAN:
+        return sys_wifi_scan((sys_wifi_ap_t *)(uintptr_t)a1, a2);
+
+    case SYS_WIFI_JOIN:
+        return sys_wifi_join((const sys_wifi_join_t *)(uintptr_t)a1);
+
+    case SYS_WIFI_INFO:
+        return sys_wifi_info((sys_wifi_ap_t *)(uintptr_t)a1);
 
     default:
         return -1;

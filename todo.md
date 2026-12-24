@@ -113,6 +113,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [x] **Key repeat**: auto-repeat when holding down a key (Backspace, Arrows, letters) on both ADB (SE/Classic) and VIA (Plus) keyboards.
 - [ ] **Job control signals**: `Ctrl-C` aborts the current shell line cleanly (done); still need `SIGINT` delivery to interrupt a running userland process + `Ctrl-D` EOF.
 - [x] **Expanded VT100/ANSI support**: cursor relative moves (`ESC[A/B/C/D`), clear line (`ESC[2K`), and `theme` dark/light toggle (scrollback buffer & bold/underline still TODO).
+- [x] **Shared CLI TUI (`<crisp_tui.h>`)**: boxes, headers, footers, separators, tables, arrow-key menus, text/password/number input, checkboxes, and confirm dialogs in `libcrisp.a` so apps share one look.
 
 ### Built-in Help (`crisp-help`) Documentation System (CLI Standard)
 - [x] **Rule: Every CLI app requires a `help.md` page** right inside `src/apps/<name>/help.md` before it is added — no cryptic, undocumented commands.
@@ -141,24 +142,27 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 Keep networking cleanly modular so **the crisp kernel** stays small and fast when networking isn't needed, while supporting real Ethernet and serial networking when enabled.
 
 ### Hardware Network Drivers
-- [ ] **DaynaPORT SCSI/Link** driver (also powers **BlueSCSI v2** Wi-Fi/network mode and **Snow** NAT Ethernet).
+- [x] **DaynaPORT SCSI/Link** driver (also powers **BlueSCSI v2** Wi-Fi/network mode and **Snow** NAT Ethernet).
 - [ ] **Asante EN/SC** SCSI Ethernet adapter driver.
 - [ ] **SLIP over SCC** (Channel B printer port) for serial networking with a host Mac/Linux box or Snow serial bridge.
-- [ ] Clean network interface abstraction (`netif_t`: MAC address, link state, `tx_packet()`, `rx_poll()`).
+- [x] Clean network interface abstraction (`netif_t`: MAC address, link state, `tx_packet()`, `rx_poll()`).
 
 ### TCP/IP Stack & Socket ABI
-- [ ] Integrate **lwIP** (lightweight MIT/BSD TCP/IP stack, ~50–70 KB) with ARP, IPv4, ICMP, UDP, TCP, DHCP, and DNS.
-- [ ] Add BSD socket syscalls to `TRAP #0`: `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `select`/`poll`, `setsockopt`, `closesocket`.
-- [ ] Add POSIX networking headers to `user/include/`: `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<netdb.h>`.
+- [x] Integrate **lwIP** (lightweight MIT/BSD TCP/IP stack, ~50–70 KB) with ARP, IPv4, ICMP, UDP, TCP, DHCP, and DNS.
+- [x] Add BSD socket syscalls to `TRAP #0`: `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, `setsockopt`, `closesocket`. (`select` still TODO.)
+- [x] Add POSIX networking headers to `src/api/include/`: `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`, `<netdb.h>`.
 
 ### Network Userland Tools (`/bin`) & `crisp-hwtest` Integration
-- [ ] `ifconfig` — view/configure IP, netmask, gateway, link status.
-- [ ] `dhcp` — automatic IP/DNS configuration via DHCP.
-- [ ] `ping` — ICMP echo test with round-trip timing.
-- [ ] `nslookup` — DNS resolver test.
-- [ ] `nc` / `telnet` — raw TCP client.
+- [x] `net` — bring DaynaPORT up from `~/.config/network/`, DHCP, and BlueSCSI Wi-Fi scan/join.
+- [x] `crisp-network` — TUI for status, Wi-Fi scan/join, saved networks, and interface settings.
+- [x] `ifconfig` — view/configure IP, netmask, gateway, link status.
+- [x] `dhcp` — automatic IP/DNS configuration via DHCP.
+- [x] `ping` — ICMP echo test with round-trip timing.
+- [x] `nslookup` — DNS resolver test.
+- [x] `nc` — raw TCP client.
+- [ ] `telnet` — interactive TCP client.
 - [ ] `httpget` — simple HTTP file downloader (useful for fetching packages/updates directly onto **the crisp OS**).
-- [ ] **Add Networking tests to `crisp-hwtest`**: DaynaPORT / Asante / SLIP hardware probe, link status, DHCP/ARP check, ICMP ping, and DNS/TCP loopback verification logged to `~/crisp-hwtest.log`.
+- [x] **Add Networking tests to `crisp-hwtest`**: DaynaPORT probe, link/DHCP, ICMP ping, DNS, TCP connect, and BlueSCSI Wi-Fi info logged to `~/crisp-hwtest.log`.
 
 ---
 

@@ -11,6 +11,8 @@
 #include "radius.h"
 #include "vfs.h"
 #include "kstring.h"
+#include "net.h"
+#include "netif.h"
 
 static proc_t           g_procs[PROC_MAX];
 static proc_t          *g_current;
@@ -146,6 +148,7 @@ void proc_sleep_ticks(uint32_t ticks)
     proc_yield();
 
     while (g_current->state == PROC_SLEEPING) {
+        net_timer();
         cpu_halt();
         if ((int32_t)(via_get_ticks() - g_current->sleep_until) >= 0) {
             g_current->state = PROC_RUNNING;
@@ -160,6 +163,8 @@ static void proc_reap(proc_t *p)
         if (*(uint32_t *)p->stack_base != PROC_STACK_CANARY)
             kprintf("proc: stack overflow detected in PID %u (%s)!\n", p->pid, p->name);
     }
+
+    sock_close_pid(p->pid);
 
     /* Reclaim ALL allocations owned by this PID (image, stack, leaked mallocs!) */
     kalloc_free_pid(p->pid);

@@ -311,8 +311,9 @@ stop:
     return err;
 }
 
-static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
-                    uint8_t *buf, uint32_t len, bool out, bool use_pdma)
+static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
+                       uint8_t *buf, uint32_t len, bool out, bool use_pdma,
+                       uint32_t *got)
 {
     if (scsi_select(id) != 0)
         return -1;
@@ -341,16 +342,22 @@ static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
                 n = len;
             } else {
                 r = scsi_byte_in(&b);
-                if (!out && n < len)
+                if (!out && buf && n < len)
                     buf[n++] = b;
+                else if (!out)
+                    n++;
             }
             break;
         case PH_DATA_OUT:
             if (use_pdma && out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, true);
                 n = len;
+            } else if (out && buf && n < len) {
+                r = scsi_byte_out(buf[n++]);
             } else {
-                r = scsi_byte_out((out && n < len) ? buf[n++] : 0);
+                r = scsi_byte_out(0);
+                if (out)
+                    n++;
             }
             break;
         case PH_STATUS:
@@ -372,11 +379,38 @@ static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
     }
 
     scsi_release();
+    if (got)
+        *got = (n < len || !buf) ? n : len;
     return status;
 
 fail:
     scsi_reset();
     return -1;
+}
+
+static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
+                    uint8_t *buf, uint32_t len, bool out, bool use_pdma)
+{
+    return scsi_cmd_ex(id, cdb, clen, buf, len, out, use_pdma, NULL);
+}
+
+int scsi_xfer(uint8_t id, const uint8_t *cdb, int clen,
+              void *buf, uint32_t len, int out, uint32_t *got)
+{
+    return scsi_cmd_ex(id, cdb, clen, (uint8_t *)buf, len, out ? true : false,
+                       false, got);
+}
+
+int scsi_inquiry(uint8_t id, uint8_t *inq, uint32_t len)
+{
+    uint8_t cdb[6] = { 0x12, 0, 0, 0, 0, 0 };
+    if (!inq || len == 0)
+        return -1;
+    if (len > 255)
+        len = 255;
+    cdb[4] = (uint8_t)len;
+    kmemset(inq, 0, len);
+    return scsi_cmd(id, cdb, 6, inq, len, false, false);
 }
 
 static uint32_t read_be32(const uint8_t *p)

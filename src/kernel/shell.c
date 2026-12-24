@@ -1654,6 +1654,18 @@ void shell_run(const boot_info_t *bi, const fb_info_t *fb)
             kstrcpy(rc, home);
             kstrcpy(rc + kstrlen(rc), "/.bashrc");
             source_if_exists(rc);
+
+            /* Auto-bring-up networking from ~/.config/network/interfaces */
+            {
+                const char *nbin = arch_is_68020() ? "/bin020/net" : "/bin/net";
+                vfs_stat_t nst;
+                if (vfs_stat(nbin, &nst) != 0)
+                    nbin = "/bin/net";
+                if (vfs_stat(nbin, &nst) == 0) {
+                    char *nargv[3] = { "net", "up", "--auto" };
+                    proc_spawn(nbin, 3, nargv, true);
+                }
+            }
         }
     }
 
