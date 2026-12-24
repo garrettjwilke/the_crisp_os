@@ -50,7 +50,11 @@ int     proc_spawn(const char *path, int argc, char **argv, bool wait);
 /* 68k context switch (kernel/arch/m68k/switch.S) */
 void    ctx_switch(uint32_t **old_sp, uint32_t *new_sp);
 
-/* TRAP #0 C dispatcher (kernel/proc/syscall.c) */
+/* TRAP #0 C dispatcher & stdio redirection hooks (kernel/proc/syscall.c) */
 int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+void    syscall_set_stdio(const char *in_buf, uint32_t in_len,
+                          char *out_buf, uint32_t *out_len, uint32_t out_cap,
+                          int redir_vfd);
+void    syscall_clear_stdio(void);
 
 #endif /* THE_CRISP_PROC_H */

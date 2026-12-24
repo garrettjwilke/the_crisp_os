@@ -49,6 +49,12 @@ static void draw_cursor_cell(bool on)
     fb_blit_glyph14_asm(cell_ptr(g_cx, g_cy), font_terminus_8x14[0], g_fb.stride, invert);
 }
 
+void fb_console_toggle_theme(void)
+{
+    g_dark = !g_dark;
+    fb_console_clear();
+}
+
 void fb_console_get_size(uint16_t *cols, uint16_t *rows)
 {
     if (cols) *cols = g_cols;
@@ -121,6 +127,26 @@ static void handle_csi(char cmd)
     }
 
     switch (cmd) {
+    case 'A': {
+        uint16_t n = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? g_csi_params[0] : 1;
+        g_cy = (g_cy >= n) ? (uint16_t)(g_cy - n) : 0;
+        break;
+    }
+    case 'B': {
+        uint16_t n = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? g_csi_params[0] : 1;
+        g_cy = (uint16_t)(g_cy + n < g_rows ? g_cy + n : g_rows - 1);
+        break;
+    }
+    case 'C': {
+        uint16_t n = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? g_csi_params[0] : 1;
+        g_cx = (uint16_t)(g_cx + n < g_cols ? g_cx + n : g_cols - 1);
+        break;
+    }
+    case 'D': {
+        uint16_t n = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? g_csi_params[0] : 1;
+        g_cx = (g_cx >= n) ? (uint16_t)(g_cx - n) : 0;
+        break;
+    }
     case 'H':
     case 'f': {
         uint16_t r = (g_csi_nparams >= 1 && g_csi_params[0] > 0) ? (uint16_t)(g_csi_params[0] - 1) : 0;
@@ -136,7 +162,14 @@ static void handle_csi(char cmd)
             fb_console_clear();
         break;
     case 'K':
-        clear_to_eol();
+        if (g_csi_nparams >= 1 && g_csi_params[0] == 2) {
+            uint16_t saved = g_cx;
+            g_cx = 0;
+            clear_to_eol();
+            g_cx = saved;
+        } else {
+            clear_to_eol();
+        }
         break;
     case 'm':
         if (g_csi_nparams == 0 || g_csi_params[0] == 0)

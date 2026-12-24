@@ -24,6 +24,39 @@ typedef struct {
 
 static kpipe_t g_pipes[PIPE_MAX];
 
+/* Active shell stdio redirection / pipe hooks for spawned /bin processes */
+static const char *g_hook_in_buf;
+static uint32_t    g_hook_in_len;
+static uint32_t    g_hook_in_pos;
+static char       *g_hook_out_buf;
+static uint32_t   *g_hook_out_len;
+static uint32_t    g_hook_out_cap;
+static int         g_hook_redir_vfd = -1;
+
+void syscall_set_stdio(const char *in_buf, uint32_t in_len,
+                       char *out_buf, uint32_t *out_len, uint32_t out_cap,
+                       int redir_vfd)
+{
+    g_hook_in_buf    = in_buf;
+    g_hook_in_len    = in_len;
+    g_hook_in_pos    = 0;
+    g_hook_out_buf   = out_buf;
+    g_hook_out_len   = out_len;
+    g_hook_out_cap   = out_cap;
+    g_hook_redir_vfd = redir_vfd;
+}
+
+void syscall_clear_stdio(void)
+{
+    g_hook_in_buf    = NULL;
+    g_hook_in_len    = 0;
+    g_hook_in_pos    = 0;
+    g_hook_out_buf   = NULL;
+    g_hook_out_len   = NULL;
+    g_hook_out_cap   = 0;
+    g_hook_redir_vfd = -1;
+}
+
 static int pipe_create(int fds[2])
 {
     for (int i = 0; i < PIPE_MAX; i++) {
@@ -54,6 +87,15 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         if (fd == STDIN_FD) {
             if (len == 0)
                 return 0;
+            if (g_hook_in_buf) {
+                uint32_t avail = g_hook_in_len - g_hook_in_pos;
+                uint32_t n = (len < avail) ? len : avail;
+                if (n > 0) {
+                    kmemcpy(buf, g_hook_in_buf + g_hook_in_pos, n);
+                    g_hook_in_pos += n;
+                }
+                return (int32_t)n;
+            }
             buf[0] = kbd_getc();
             return 1;
         }
@@ -79,7 +121,21 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         int fd = (int)a1;
         const char *buf = (const char *)(uintptr_t)a2;
         uint32_t len = a3;
-        if (fd == STDOUT_FD || fd == STDERR_FD) {
+        if (fd == STDOUT_FD) {
+            if (g_hook_out_buf && g_hook_out_len) {
+                uint32_t avail = g_hook_out_cap - *g_hook_out_len;
+                uint32_t n = (len < avail) ? len : avail;
+                kmemcpy(g_hook_out_buf + *g_hook_out_len, buf, n);
+                *g_hook_out_len += n;
+                return (int32_t)len;
+            }
+            if (g_hook_redir_vfd >= 0)
+                return vfs_write(g_hook_redir_vfd, buf, len);
+            for (uint32_t i = 0; i < len; i++)
+                kputc(buf[i]);
+            return (int32_t)len;
+        }
+        if (fd == STDERR_FD) {
             for (uint32_t i = 0; i < len; i++)
                 kputc(buf[i]);
             return (int32_t)len;

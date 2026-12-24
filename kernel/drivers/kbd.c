@@ -13,10 +13,16 @@ static volatile uint8_t  g_head;
 static volatile uint8_t  g_tail;
 static bool              g_use_adb;
 
-/* Modifier state */
-static bool g_shift;
-static bool g_caps;
-static bool g_ctrl;
+/* Modifier & key-repeat state */
+static bool     g_shift;
+static bool     g_caps;
+static bool     g_ctrl;
+static bool     g_rep_active;
+static uint8_t  g_rep_keycode;
+static uint32_t g_rep_next_tick;
+
+#define KBD_REP_DELAY 24U  /* ~400 ms before repeat starts */
+#define KBD_REP_RATE   3U  /* ~20 chars/sec repeat rate */
 
 /* Mac keycode (0x00..0x3F) -> unshifted ASCII */
 static const char mac_ascii_lo[64] = {
@@ -51,28 +57,8 @@ static void ring_push(char c)
     }
 }
 
-static void handle_mac_key(uint8_t keycode, bool key_up)
+static void emit_mac_key(uint8_t keycode)
 {
-    keycode &= 0x7FU;
-
-    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36), Cmd (0x37) */
-    if (keycode == 0x38 || keycode == 0x7B) {
-        g_shift = !key_up;
-        return;
-    }
-    if (keycode == 0x39) {
-        if (!key_up)
-            g_caps = !g_caps;
-        return;
-    }
-    if (keycode == 0x36 || keycode == 0x37) {
-        g_ctrl = !key_up;
-        return;
-    }
-
-    if (key_up)
-        return;
-
     /* Mac arrow keys -> standard VT100 escape sequences */
     if (keycode >= 0x3B && keycode <= 0x3E) {
         static const char arrow_ch[4] = { 'D', 'C', 'B', 'A' }; /* L, R, D, U */
@@ -100,6 +86,37 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
     }
 
     ring_push(c);
+}
+
+static void handle_mac_key(uint8_t keycode, bool key_up)
+{
+    keycode &= 0x7FU;
+
+    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36), Cmd (0x37) */
+    if (keycode == 0x38 || keycode == 0x7B) {
+        g_shift = !key_up;
+        return;
+    }
+    if (keycode == 0x39) {
+        if (!key_up)
+            g_caps = !g_caps;
+        return;
+    }
+    if (keycode == 0x36 || keycode == 0x37) {
+        g_ctrl = !key_up;
+        return;
+    }
+
+    if (key_up) {
+        if (g_rep_active && g_rep_keycode == keycode)
+            g_rep_active = false;
+        return;
+    }
+
+    emit_mac_key(keycode);
+    g_rep_active = true;
+    g_rep_keycode = keycode;
+    g_rep_next_tick = via_get_ticks() + KBD_REP_DELAY;
 }
 
 /* =========================================================================
@@ -359,6 +376,14 @@ void kbd_poll_tick(void)
 {
     if (g_use_adb)
         adb_poll_tick();
+
+    if (g_rep_active) {
+        uint32_t now = via_get_ticks();
+        if ((int32_t)(now - g_rep_next_tick) >= 0) {
+            emit_mac_key(g_rep_keycode);
+            g_rep_next_tick = now + KBD_REP_RATE;
+        }
+    }
 }
 
 int kbd_getc_nonblock(void)
