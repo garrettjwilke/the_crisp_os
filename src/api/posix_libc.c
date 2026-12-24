@@ -34,31 +34,17 @@ int errno = 0;
 /* =========================================================================
  * <string.h>
  * ========================================================================= */
-void *memcpy(void *dst, const void *src, size_t n)
-{
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    while (n--) *d++ = *s++;
-    return dst;
-}
-
+/* memcpy & memset are implemented in hand-tuned 68000 ASM (src/api/asm_mem.S) */
 void *memmove(void *dst, const void *src, size_t n)
 {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     if (d < s) {
-        while (n--) *d++ = *s++;
+        return memcpy(dst, src, n);
     } else if (d > s) {
         d += n; s += n;
         while (n--) *--d = *--s;
     }
-    return dst;
-}
-
-void *memset(void *dst, int c, size_t n)
-{
-    uint8_t *d = (uint8_t *)dst;
-    while (n--) *d++ = (uint8_t)c;
     return dst;
 }
 
@@ -389,9 +375,9 @@ int crisp_spawnp(const char *file, int argc, char **argv, int wait)
 /* =========================================================================
  * <stdio.h>
  * ========================================================================= */
-static FILE g_stdin_file  = { STDIN_FILENO,  0, 0 };
-static FILE g_stdout_file = { STDOUT_FILENO, 0, 0 };
-static FILE g_stderr_file = { STDERR_FILENO, 0, 0 };
+static FILE g_stdin_file  = { STDIN_FILENO,  0, 0, 0, 0, {0} };
+static FILE g_stdout_file = { STDOUT_FILENO, 0, 0, 0, 0, {0} };
+static FILE g_stderr_file = { STDERR_FILENO, 0, 0, 0, 0, {0} };
 
 FILE *stdin  = &g_stdin_file;
 FILE *stdout = &g_stdout_file;
@@ -411,6 +397,8 @@ FILE *fopen(const char *path, const char *mode)
     fp->fd = fd;
     fp->eof = 0;
     fp->err = 0;
+    fp->rbuf_pos = 0;
+    fp->rbuf_len = 0;
     return fp;
 }
 
@@ -441,9 +429,20 @@ size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp)
 
 int fgetc(FILE *fp)
 {
-    unsigned char c;
-    if (read(fp->fd, &c, 1) != 1) { fp->eof = 1; return EOF; }
-    return (int)c;
+    if (!fp) return EOF;
+    /* Interactive stdin stays unbuffered; regular files use 512B read buffer */
+    if (fp->fd == STDIN_FILENO) {
+        unsigned char c;
+        if (read(fp->fd, &c, 1) != 1) { fp->eof = 1; return EOF; }
+        return (int)c;
+    }
+    if (fp->rbuf_pos >= fp->rbuf_len) {
+        ssize_t n = read(fp->fd, fp->rbuf, sizeof(fp->rbuf));
+        if (n <= 0) { fp->eof = 1; return EOF; }
+        fp->rbuf_pos = 0;
+        fp->rbuf_len = (int)n;
+    }
+    return (unsigned char)fp->rbuf[fp->rbuf_pos++];
 }
 
 int fputc(int c, FILE *fp)
@@ -494,9 +493,11 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
     for (; *fmt; fmt++) {
         if (*fmt != '%') { EMIT(*fmt); continue; }
         fmt++;
+        int left_align = 0;
         char pad = ' ';
         int width = 0;
-        if (*fmt == '0') { pad = '0'; fmt++; }
+        if (*fmt == '-') { left_align = 1; fmt++; }
+        if (*fmt == '0') { if (!left_align) pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
         if (*fmt == 'l') fmt++;
 
@@ -508,8 +509,13 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
             int slen = (int)strlen(s);
-            while (slen < width) { EMIT(pad); width--; }
+            if (!left_align) {
+                while (slen < width) { EMIT(pad); width--; }
+            }
             while (*s) EMIT(*s++);
+            if (left_align) {
+                while (slen < width) { EMIT(' '); slen++; }
+            }
             break;
         }
         case 'd':

@@ -7,13 +7,11 @@
 void kputc(char c)
 {
     fb_console_putc(c);
-    scc_putc(c);
 }
 
 void kputs(const char *s)
 {
-    while (*s)
-        kputc(*s++);
+    fb_console_puts(s);
 }
 
 static void print_uint(uint32_t val, uint32_t base, int width, char pad, bool upper)

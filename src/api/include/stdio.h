@@ -8,9 +8,12 @@
 #define EOF (-1)
 
 typedef struct _CRISP_FILE {
-    int fd;
-    int eof;
-    int err;
+    int  fd;
+    int  eof;
+    int  err;
+    int  rbuf_pos;
+    int  rbuf_len;
+    char rbuf[512];
 } FILE;
 
 extern FILE *stdin;

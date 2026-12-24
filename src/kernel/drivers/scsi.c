@@ -66,6 +66,52 @@
 static blk_dev_t g_devs[BLK_MAX_DEVS];
 static int       g_dev_count;
 
+/* 16-sector (8 KB) LRU block cache — eliminates redundant SCSI reads */
+#define BCACHE_SLOTS 16
+typedef struct {
+    bool     valid;
+    uint8_t  scsi_id;
+    uint32_t abs_lba;
+    uint32_t age;
+    uint8_t  data[512];
+} bcache_slot_t;
+
+static bcache_slot_t g_bcache[BCACHE_SLOTS];
+static uint32_t      g_bcache_clock;
+
+static bcache_slot_t *bcache_lookup(uint8_t scsi_id, uint32_t abs_lba)
+{
+    for (int i = 0; i < BCACHE_SLOTS; i++) {
+        if (g_bcache[i].valid && g_bcache[i].scsi_id == scsi_id &&
+            g_bcache[i].abs_lba == abs_lba) {
+            g_bcache[i].age = ++g_bcache_clock;
+            return &g_bcache[i];
+        }
+    }
+    return NULL;
+}
+
+static bcache_slot_t *bcache_alloc(uint8_t scsi_id, uint32_t abs_lba)
+{
+    int victim = 0;
+    uint32_t best_age = 0xFFFFFFFFUL;
+    for (int i = 0; i < BCACHE_SLOTS; i++) {
+        if (!g_bcache[i].valid) {
+            victim = i;
+            break;
+        }
+        if (g_bcache[i].age < best_age) {
+            best_age = g_bcache[i].age;
+            victim = i;
+        }
+    }
+    g_bcache[victim].valid = true;
+    g_bcache[victim].scsi_id = scsi_id;
+    g_bcache[victim].abs_lba = abs_lba;
+    g_bcache[victim].age = ++g_bcache_clock;
+    return &g_bcache[victim];
+}
+
 /* ~1 us delay loop calibrated for 7.83 MHz 68000 */
 static inline void scsi_udelay(uint32_t us)
 {
@@ -348,6 +394,15 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
     uint8_t *dst = (uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
 
+    /* Fast path: single-sector reads served from 8 KB LRU cache */
+    if (count == 1) {
+        bcache_slot_t *hit = bcache_lookup(dev->scsi_id, abs_lba);
+        if (hit) {
+            kmemcpy(dst, hit->data, 512);
+            return 0;
+        }
+    }
+
     while (count > 0) {
         uint32_t chunk = (count > 128) ? 128 : count;
         uint8_t cdb[10];
@@ -363,6 +418,11 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         int st = scsi_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false, true);
         if (st != 0)
             return -1;
+
+        if (chunk == 1) {
+            bcache_slot_t *slot = bcache_alloc(dev->scsi_id, abs_lba);
+            kmemcpy(slot->data, dst, 512);
+        }
 
         abs_lba += chunk;
         dst += chunk * 512U;
@@ -396,6 +456,13 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
         int st = scsi_cmd(dev->scsi_id, cdb, 10, (uint8_t *)src, chunk * 512U, true, true);
         if (st != 0)
             return -1;
+
+        /* Write-through update for any cached sectors */
+        for (uint32_t s = 0; s < chunk; s++) {
+            bcache_slot_t *hit = bcache_lookup(dev->scsi_id, abs_lba + s);
+            if (hit)
+                kmemcpy(hit->data, src + s * 512U, 512);
+        }
 
         abs_lba += chunk;
         src += chunk * 512U;

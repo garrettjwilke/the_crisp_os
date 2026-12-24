@@ -313,8 +313,32 @@ void fb_console_putc(char c)
         draw_cursor_cell(true);
 }
 
+void fb_console_write(const char *buf, uint32_t len)
+{
+    if (!g_fb.base || len == 0)
+        return;
+    bool had_cursor = g_cursor_on;
+    if (had_cursor)
+        draw_cursor_cell(false);
+    g_cursor_on = false;
+    for (uint32_t i = 0; i < len; i++)
+        fb_console_putc(buf[i]);
+    g_cursor_on = had_cursor;
+    if (had_cursor)
+        draw_cursor_cell(true);
+}
+
 void fb_console_puts(const char *s)
 {
+    if (!g_fb.base)
+        return;
+    bool had_cursor = g_cursor_on;
+    if (had_cursor)
+        draw_cursor_cell(false);
+    g_cursor_on = false;
     while (*s)
         fb_console_putc(*s++);
+    g_cursor_on = had_cursor;
+    if (had_cursor)
+        draw_cursor_cell(true);
 }

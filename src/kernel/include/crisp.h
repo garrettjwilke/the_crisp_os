@@ -119,6 +119,7 @@ void fb_console_init(const fb_info_t *fb);
 void fb_console_clear(void);
 void fb_console_putc(char c);
 void fb_console_puts(const char *s);
+void fb_console_write(const char *buf, uint32_t len);
 void fb_console_set_cursor(bool visible);
 void fb_console_set_cursor_block(bool block);
 void fb_console_get_size(uint16_t *cols, uint16_t *rows);

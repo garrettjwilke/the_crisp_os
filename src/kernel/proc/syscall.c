@@ -131,13 +131,11 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             }
             if (g_hook_redir_vfd >= 0)
                 return vfs_write(g_hook_redir_vfd, buf, len);
-            for (uint32_t i = 0; i < len; i++)
-                kputc(buf[i]);
+            fb_console_write(buf, len);
             return (int32_t)len;
         }
         if (fd == STDERR_FD) {
-            for (uint32_t i = 0; i < len; i++)
-                kputc(buf[i]);
+            fb_console_write(buf, len);
             return (int32_t)len;
         }
         if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {

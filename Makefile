@@ -131,12 +131,16 @@ $(BUILD)/src/api/crt0.o: src/api/crt0.S | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+$(BUILD)/src/api/asm_mem.o: src/api/asm_mem.S | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
 $(BUILD)/src/api/posix_libc.o: src/api/posix_libc.c | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(BUILD)/src/api/posix_libc.o
-	$(AR) rcs $@ $<
+$(LIBCRISP): $(BUILD)/src/api/posix_libc.o $(BUILD)/src/api/asm_mem.o
+	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
