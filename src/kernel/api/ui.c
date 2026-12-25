@@ -1828,8 +1828,13 @@ int ui_set_title_btn_side(int side)
 {
     int i;
     int next = (side == UI_TITLE_BTNS_RIGHT) ? UI_TITLE_BTNS_RIGHT : UI_TITLE_BTNS_LEFT;
-    if (next == g_title_btn_side)
+    int any_title = 0;
+
+    ui_gui_lock();
+    if (next == g_title_btn_side) {
+        ui_gui_unlock();
         return 0;
+    }
     g_title_btn_side = next;
     for (i = 0; i < (int)g_order_n; i++) {
         int slot = (int)g_order[i];
@@ -1838,11 +1843,15 @@ int ui_set_title_btn_side(int side)
             continue;
         if (win_title_h(w) > 0) {
             redraw_title_only(slot + 1);
+            any_title = 1;
         } else if (w->flags & UI_WF_CLOSE_BTN) {
             damage_win(w);
             post_redraw();
         }
     }
+    if (any_title && g_frame_depth == 0)
+        gfx_flush_present();
+    ui_gui_unlock();
     return 0;
 }
 
@@ -5586,18 +5595,52 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
 int ui_set_theme_pats(const ui_theme_pats_t *pats)
 {
     int i;
+    int title_changed;
+    int desk_changed;
+
     if (!pats)
         return -1;
     ui_gui_lock();
+    title_changed = (pats->active_title_pat != g_theme_pats.active_title_pat ||
+                     pats->inactive_title_pat != g_theme_pats.inactive_title_pat ||
+                     pats->slim_title_pat != g_theme_pats.slim_title_pat ||
+                     pats->active_title_custom != g_theme_pats.active_title_custom ||
+                     pats->inactive_title_custom != g_theme_pats.inactive_title_custom ||
+                     pats->slim_title_custom != g_theme_pats.slim_title_custom);
+    desk_changed = (pats->desktop_pat != g_theme_pats.desktop_pat ||
+                    pats->desktop_custom != g_theme_pats.desktop_custom);
+    if (!title_changed && !desk_changed) {
+        ui_gui_unlock();
+        return 0;
+    }
     g_theme_pats = *pats;
-    for (i = 0; i < UI_WIN_MAX; i++) {
-        if (g_wins[i].used && !g_wins[i].minimized) {
-            g_wins[i].chrome_dirty = 1;
-            damage_win(&g_wins[i]);
+    if (title_changed) {
+        for (i = 0; i < (int)g_order_n; i++) {
+            int slot = (int)g_order[i];
+            ui_win_t *w = &g_wins[slot];
+            if (!w->used || w->minimized)
+                continue;
+            if (win_title_h(w) > 0)
+                redraw_title_only(slot + 1);
+        }
+        if (g_frame_depth == 0)
+            gfx_flush_present();
+    }
+    if (desk_changed) {
+        int any_desk = 0;
+        for (i = 0; i < UI_WIN_MAX; i++) {
+            if (g_wins[i].used && !g_wins[i].minimized &&
+                g_wins[i].type == UI_WIN_DESKTOP) {
+                damage_win(&g_wins[i]);
+                any_desk = 1;
+            }
+        }
+        if (any_desk) {
+            post_redraw();
+        } else {
+            redraw_all();
         }
     }
-    redraw_all();
-    gfx_flush_present();
     ui_gui_unlock();
     return 0;
 }

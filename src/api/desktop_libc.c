@@ -236,9 +236,11 @@ int crisp_desk_prefs_apply(const crisp_desk_prefs_t *p)
     if (!p)
         return -1;
     ui_get_theme_pats(&pats);
-    pats.desktop_pat = (uint16_t)p->wallpaper;
-    pats.desktop_custom = 0;
-    ui_set_theme_pats(&pats);
+    if (pats.desktop_pat != (uint16_t)p->wallpaper || pats.desktop_custom != 0) {
+        pats.desktop_pat = (uint16_t)p->wallpaper;
+        pats.desktop_custom = 0;
+        ui_set_theme_pats(&pats);
+    }
     ui_set_title_btn_side(p->title_side);
     ui_set_title_dblclick(p->title_dbl);
     ui_mouse_set_speed(p->mouse_speed);

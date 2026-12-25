@@ -731,8 +731,6 @@ void dock_autohide_apply(void)
     if (!g_prefs.dock_autohide && g_dock_hidden && g_dock > 0) {
         g_dock_hidden = 0;
         ui_win_minimize(g_dock, 0);
-        if (g_desk > 0)
-            ui_win_invalidate(g_desk, 0);
     }
     sync_watch_timer();
 }

@@ -407,10 +407,6 @@ static void draw(void)
     }
     do {
         layout(&c, &side, &page);
-        {
-            gfx_rect_t fill = c;
-            gfx_fill_rect(&fill, GFX_PAT_WHITE);
-        }
         ui_w_sidebar_draw(&side, &g_sb);
         gfx_vline(side.w + 2, 0, c.h);
         draw_page(&page);
@@ -429,7 +425,7 @@ static int hit_radio_col(const gfx_rect_t *page, int x, int y, int y0, int n, in
     return -1;
 }
 
-static void click_page(const gfx_rect_t *page, int x, int y)
+static int click_page(const gfx_rect_t *page, int x, int y)
 {
     int i;
     int y0;
@@ -438,50 +434,60 @@ static void click_page(const gfx_rect_t *page, int x, int y)
     case PG_DESK:
         y0 = 4 + g_m.header_font_h + 6;
         i = hit_radio_col(page, x, y, y0, GFX_PAT_COUNT, 16);
-        if (i >= 0) {
+        if (i >= 0 && g_prefs.wallpaper != i) {
             g_prefs.wallpaper = i;
             save_prefs();
+            return 1;
         }
-        break;
+        return 0;
     case PG_DOCK:
         y0 = 4 + g_m.header_font_h + 6;
         i = hit_radio_col(page, x, y, y0, 2, 16);
-        if (i == 0)
+        if (i == 0 && g_prefs.dock_icon != 32) {
             g_prefs.dock_icon = 32;
-        else if (i == 1)
-            g_prefs.dock_icon = 16;
-        if (i >= 0) {
             save_prefs();
-            break;
+            return 1;
         }
+        if (i == 1 && g_prefs.dock_icon != 16) {
+            g_prefs.dock_icon = 16;
+            save_prefs();
+            return 1;
+        }
+        if (i >= 0)
+            return 0;
         y0 += 16 + 22 + g_m.header_font_h + 6;
         i = hit_radio_col(page, x, y, y0, 2, 16);
         if (i >= 0) {
-            g_prefs.dock_edit_side = i;
-            save_prefs();
-            break;
+            if (g_prefs.dock_edit_side != i) {
+                g_prefs.dock_edit_side = i;
+                save_prefs();
+                return 1;
+            }
+            return 0;
         }
         y0 += 16 + 22 + g_m.header_font_h + 6;
         if (y >= page->y + y0 && y < page->y + y0 + 14 &&
             x >= page->x && x < page->x + page->w) {
             g_prefs.dock_autohide = !g_prefs.dock_autohide;
             save_prefs();
-            break;
+            return 1;
         }
         if (g_prefs.dock_autohide) {
             y0 += 18;
             i = hit_radio_col(page, x, y, y0, 3, 16);
-            if (i >= 0) {
+            if (i >= 0 && g_prefs.dock_autohide_delay != i) {
                 g_prefs.dock_autohide_delay = i;
                 save_prefs();
+                return 1;
             }
         }
-        break;
+        return 0;
     case PG_PANEL: {
         const crisp_panel_setting_t *cat = 0;
         int ncat = crisp_panel_settings_catalog(&cat);
         int py = page->y + 4 + g_m.header_font_h + 4;
         gfx_rect_t br;
+        int was_cap = g_capturing_key;
 
         g_capturing_key = 0;
         br.x = (int16_t)(page->x + 68);
@@ -491,52 +497,58 @@ static void click_page(const gfx_rect_t *page, int x, int y)
         if (gfx_rect_contains(&br, x, y)) {
             g_prefs.panel_corner = (g_prefs.panel_corner + 1) % (CRISP_PANEL_OFF + 1);
             save_prefs();
-            break;
+            return 1;
         }
         py += 20;
         br.y = (int16_t)py;
         if (gfx_rect_contains(&br, x, y)) {
             g_capturing_key = 1;
-            break;
+            return 1;
         }
         py += 21;
         if (y >= py && y < py + 14 && x >= page->x && x < page->x + page->w) {
             g_prefs.panel_indicator = !g_prefs.panel_indicator;
             save_prefs();
-            break;
+            return 1;
         }
         py += 18 + 15;
         for (i = 0; i < ncat; i++) {
             int ry = py + i * 15;
             if (y >= ry && y < ry + 14 && x >= page->x && x < page->x + page->w) {
                 panel_pin_toggle(cat[i].id);
-                break;
+                return 1;
             }
         }
-        break;
+        return was_cap ? 1 : 0;
     }
     case PG_WIN:
         y0 = 4 + g_m.header_font_h + 8;
         i = hit_radio_col(page, x, y, y0, 2, 18);
         if (i >= 0) {
-            g_prefs.title_side = i;
-            save_prefs();
+            if (g_prefs.title_side != i) {
+                g_prefs.title_side = i;
+                save_prefs();
+                return 1;
+            }
+            return 0;
         }
         y0 = y0 + 2 * 18 + 6 + g_m.header_font_h + 8;
         i = hit_radio_col(page, x, y, y0, 3, 18);
-        if (i >= 0) {
+        if (i >= 0 && g_prefs.title_dbl != i) {
             g_prefs.title_dbl = i;
             save_prefs();
+            return 1;
         }
-        break;
+        return 0;
     case PG_MOUSE:
         y0 = 4 + g_m.header_font_h + 8;
         i = hit_radio_col(page, x, y, y0, 4, 18);
-        if (i >= 0) {
+        if (i >= 0 && g_prefs.mouse_speed != i) {
             g_prefs.mouse_speed = i;
             save_prefs();
+            return 1;
         }
-        break;
+        return 0;
     case PG_TIME: {
         int by = page->y + 4 + g_m.header_font_h + 8 + 20 + 16 + 20;
         if (y >= by && y < by + g_m.button_h && x >= page->x && x < page->x + 64) {
@@ -547,17 +559,18 @@ static void click_page(const gfx_rect_t *page, int x, int y)
                 crisp_set_time(t);
                 g_time_dirty = 0;
             }
+            return 1;
         }
-        break;
+        return 0;
     }
     case PG_SOUND: {
         int by = page->y + 4 + g_m.header_font_h + 8 + 20;
         if (y >= by && y < by + g_m.button_h && x >= page->x && x < page->x + 72)
             crisp_beep();
-        break;
+        return 0;
     }
     default:
-        break;
+        return 0;
     }
 }
 
@@ -665,8 +678,8 @@ int main(int argc, char **argv)
             }
         }
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
-            click_page(&page, ev.x, ev.y);
-            ui_win_invalidate(g_win, 0);
+            if (click_page(&page, ev.x, ev.y))
+                ui_win_invalidate(g_win, &page);
         }
         if (ev.type == UI_EV_KEY && g_sb.selected == PG_PANEL && g_capturing_key) {
             if (ev.key == UI_KEY_ESC) {
