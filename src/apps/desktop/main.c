@@ -24,7 +24,12 @@ ui_metrics_t g_m;
 gfx_info_t g_fb;
 
 static uint32_t g_prefs_mtime;
-static int g_dsel = -1;
+static uint32_t g_dsel_mask;
+static int g_drag_sel;
+static int g_drag_moved;
+static int16_t g_drag_x0;
+static int16_t g_drag_y0;
+static uint32_t g_drag_base_mask;
 static int g_panel_hotkey_reg;
 
 enum { DI_DISK = 0, DI_HOME, DI_TRASH, DI_COUNT };
@@ -117,14 +122,63 @@ static void desk_invalidate_icon(int i)
     ui_win_invalidate(g_desk, &r);
 }
 
-static void desk_select(int i)
+static void desk_icon_bounds(int i, const gfx_rect_t *c, gfx_rect_t *out)
 {
-    int was = g_dsel;
-    if (was == i)
+    gfx_rect_t icon;
+    int cx, ly, lw, lx0, lx1, x0, x1, y1;
+    const char *name = desk_icon_name(i);
+
+    desk_icon_geom(i, c, &icon, &cx, &ly);
+    lw = gfx_measure_text(name);
+    lx0 = cx - lw / 2 - 4;
+    lx1 = cx + lw / 2 + 4;
+    x0 = icon.x < lx0 ? icon.x : lx0;
+    x1 = (icon.x + icon.w) > lx1 ? (icon.x + icon.w) : lx1;
+    y1 = ly + gfx_font_height() + 2;
+    out->x = (int16_t)x0;
+    out->y = icon.y;
+    out->w = (int16_t)(x1 - x0);
+    out->h = (int16_t)(y1 - icon.y);
+}
+
+static void desk_set_mask(uint32_t mask)
+{
+    uint32_t diff = g_dsel_mask ^ mask;
+    int i;
+
+    if (!diff)
         return;
-    g_dsel = i;
-    desk_invalidate_icon(was);
-    desk_invalidate_icon(i);
+    g_dsel_mask = mask;
+    for (i = 0; i < DI_COUNT; i++) {
+        if (diff & (1u << i))
+            desk_invalidate_icon(i);
+    }
+}
+
+static void desk_marquee_rect(const gfx_rect_t *c, int x0, int y0, int x1, int y1,
+                              gfx_rect_t *out)
+{
+    int max_y = dock_is_hidden() ? c->h : (c->h - dock_height());
+    int rx0, ry0, rx1, ry1;
+
+    if (max_y < 1)
+        max_y = c->h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x0 >= c->w) x0 = c->w - 1;
+    if (y0 >= max_y) y0 = max_y - 1;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x1 >= c->w) x1 = c->w - 1;
+    if (y1 >= max_y) y1 = max_y - 1;
+    rx0 = x0 < x1 ? x0 : x1;
+    rx1 = x0 > x1 ? x0 : x1;
+    ry0 = y0 < y1 ? y0 : y1;
+    ry1 = y0 > y1 ? y0 : y1;
+    out->x = (int16_t)rx0;
+    out->y = (int16_t)ry0;
+    out->w = (int16_t)(rx1 - rx0 + 1);
+    out->h = (int16_t)(ry1 - ry0 + 1);
 }
 
 static void desk_open_files(const char *arg)
@@ -239,11 +293,12 @@ void desk_draw(void)
             for (i = 0; i < DI_COUNT; i++) {
                 gfx_rect_t icon;
                 int cx, ly;
+                int sel = (g_dsel_mask & (1u << i)) != 0;
                 desk_icon_geom(i, &c, &icon, &cx, &ly);
                 gfx_draw_icon_size(icon.x, icon.y, desk_icon_set(i), GFX_ICON_LARGE);
-                if (i == g_dsel)
+                if (sel)
                     gfx_invert_rect(&icon);
-                gfx_draw_icon_label(cx, ly, desk_icon_name(i), i == g_dsel);
+                gfx_draw_icon_label(cx, ly, desk_icon_name(i), sel);
             }
         }
         panel_draw_indicator(&c);
@@ -260,6 +315,54 @@ void desk_event(const ui_event_t *ev)
         return;
     if (ev->type == UI_EV_MOUSE_MOVE) {
         dock_clear_hot();
+        if (g_drag_sel) {
+            gfx_rect_t box;
+            uint32_t mask;
+            int i;
+            if (!(ev->buttons & 1)) {
+                ui_outline_hide();
+                ui_capture_release();
+                g_drag_sel = 0;
+                g_drag_moved = 0;
+                return;
+            }
+            if (ui_win_content(g_desk, &c) != 0)
+                return;
+            desk_marquee_rect(&c, g_drag_x0, g_drag_y0, ev->x, ev->y, &box);
+            if (!g_drag_moved && box.w < 3 && box.h < 3)
+                return;
+            g_drag_moved = 1;
+            ui_outline_show(g_desk, &box);
+            mask = g_drag_base_mask;
+            for (i = 0; i < DI_COUNT; i++) {
+                gfx_rect_t ib;
+                desk_icon_bounds(i, &c, &ib);
+                if (gfx_rect_intersect(0, &box, &ib))
+                    mask |= (1u << i);
+            }
+            desk_set_mask(mask);
+        }
+        return;
+    }
+    if (ev->type == UI_EV_MOUSE_UP) {
+        if (g_drag_sel) {
+            ui_outline_hide();
+            ui_capture_release();
+            g_drag_sel = 0;
+            g_drag_moved = 0;
+        }
+        return;
+    }
+    if (ev->type == UI_EV_KEY) {
+        if ((ev->mods & UI_MOD_CMD) && (ev->key == 'a' || ev->key == 'A')) {
+            desk_set_mask((1u << DI_COUNT) - 1u);
+        } else if (ev->key == UI_KEY_ENTER && g_dsel_mask) {
+            int i;
+            for (i = 0; i < DI_COUNT; i++) {
+                if (g_dsel_mask & (1u << i))
+                    desk_open_icon(i);
+            }
+        }
         return;
     }
     if (ev->type != UI_EV_MOUSE_DOWN && ev->type != UI_EV_DOUBLE_CLICK)
@@ -271,11 +374,26 @@ void desk_event(const ui_event_t *ev)
     }
     hit = desk_hit_icon(ev->x, ev->y);
     if (ev->type == UI_EV_MOUSE_DOWN) {
-        desk_select(hit);
+        int mod = (ev->mods & (UI_MOD_SHIFT | UI_MOD_CMD)) != 0;
+        if (hit >= 0) {
+            if (mod)
+                desk_set_mask(g_dsel_mask ^ (1u << hit));
+            else
+                desk_set_mask(1u << hit);
+            return;
+        }
+        g_drag_sel = 1;
+        g_drag_moved = 0;
+        g_drag_x0 = ev->x;
+        g_drag_y0 = ev->y;
+        g_drag_base_mask = mod ? g_dsel_mask : 0;
+        if (!mod)
+            desk_set_mask(0);
+        ui_capture_set(g_desk);
         return;
     }
     if (hit >= 0) {
-        desk_select(hit);
+        desk_set_mask(1u << hit);
         desk_open_icon(hit);
     }
 }

@@ -5342,11 +5342,20 @@ static void win_adjust_for_menu_strip(ui_win_t *w, int had_strip, int now_strip)
         w->h = (int16_t)(w->h + delta);
 }
 
+static void expose_diff_rects(const gfx_rect_t *old_r, const gfx_rect_t *new_r)
+{
+    gfx_rect_t parts[4];
+    int n = rect_subtract(old_r, new_r, parts);
+    int i;
+    for (i = 0; i < n; i++)
+        expose_screen_rect(&parts[i]);
+}
+
 static int menu_show_internal(int win, int visible)
 {
     ui_win_t *w = win_get(win);
     ui_win_menus_t *m = win_menus(w);
-    gfx_rect_t old_r;
+    gfx_rect_t old_r, new_r;
     int had_strip;
 
     if (!w || !m || m->nmenus == 0)
@@ -5362,11 +5371,16 @@ static int menu_show_internal(int win, int visible)
     win_damage_rect(w, &old_r);
     m->visible = (uint8_t)visible;
     win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
-    expose_screen_rect(&old_r);
-    damage_win(w);
-    post_content_resize(win);
-    post_redraw();
-    win_paint_chrome_now(win);
+    win_damage_rect(w, &new_r);
+    expose_diff_rects(&old_r, &new_r);
+    if (w->shaded) {
+        redraw_title_only(win);
+        gfx_flush_present();
+    } else {
+        damage_win(w);
+        post_content_resize(win);
+        post_redraw();
+    }
     return 0;
 }
 
@@ -5400,15 +5414,21 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         menu_close();
 
     if (nmenus == 0) {
+        gfx_rect_t new_r;
         win_damage_rect(w, &old_r);
         menu_free_win(win);
         win_adjust_for_menu_strip(w, had_strip, 0);
-        expose_screen_rect(&old_r);
-        damage_win(w);
-        if (had_strip)
-            post_content_resize(win);
-        post_redraw();
-        win_paint_chrome_now(win);
+        win_damage_rect(w, &new_r);
+        expose_diff_rects(&old_r, &new_r);
+        if (w->shaded) {
+            redraw_title_only(win);
+            gfx_flush_present();
+        } else {
+            damage_win(w);
+            if (had_strip)
+                post_content_resize(win);
+            post_redraw();
+        }
         return 0;
     }
 
@@ -5452,13 +5472,19 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
     }
 
     if (had_strip != win_menu_visible(w)) {
+        gfx_rect_t new_r;
         win_damage_rect(w, &old_r);
         win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
-        expose_screen_rect(&old_r);
-        damage_win(w);
-        post_content_resize(win);
-        post_redraw();
-        win_paint_chrome_now(win);
+        win_damage_rect(w, &new_r);
+        expose_diff_rects(&old_r, &new_r);
+        if (w->shaded) {
+            redraw_title_only(win);
+            gfx_flush_present();
+        } else {
+            damage_win(w);
+            post_content_resize(win);
+            post_redraw();
+        }
     } else if (win_menu_visible(w)) {
         /* Strip height unchanged: only repaint the title+menu strip chrome */
         int bw = win_border_w(w);

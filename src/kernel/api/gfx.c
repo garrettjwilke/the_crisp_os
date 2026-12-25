@@ -48,7 +48,14 @@ static int        g_fl_w;
 static int        g_fl_h;
 static char       g_fl_text[32];
 
+static int        g_ol_x;
+static int        g_ol_y;
+static int        g_ol_w;
+static int        g_ol_h;
+static int        g_ol_shown;
+
 static void gfx_float_label_stamp(void);
+static void ol_invert_frame(int x, int y, int w, int h);
 static int  gfx_rects_overlap(int ax, int ay, int aw, int ah,
                               int bx, int by, int bw, int bh);
 
@@ -346,6 +353,7 @@ void gfx_flush_present(void)
         uint16_t sr = irq_save();
         int hit = 0;
         int restamp = 0;
+        int restamp_ol = 0;
         for (i = 0; i < g_pq_n; i++) {
             if (cursor_present_overlaps(g_pq[i].x, g_pq[i].y,
                                         g_pq[i].w, g_pq[i].h))
@@ -354,13 +362,25 @@ void gfx_flush_present(void)
                 gfx_rects_overlap(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h,
                                   g_fl_x, g_fl_y, g_fl_w, g_fl_h))
                 restamp = 1;
+            if (g_ol_shown &&
+                gfx_rects_overlap(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h,
+                                  g_ol_x, g_ol_y, g_ol_w, g_ol_h))
+                restamp_ol = 1;
         }
         if (restamp && !hit)
             hit = cursor_present_overlaps(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
+        if (restamp_ol && !hit)
+            hit = cursor_present_overlaps(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
         if (hit)
             cursor_present_hide();
+        if (restamp_ol)
+            fb_restore_frame_asm(g_fb.base, g_back, g_fb.stride,
+                                 (uint32_t)g_ol_x, (uint32_t)g_ol_y,
+                                 (uint32_t)g_ol_w, (uint32_t)g_ol_h);
         for (i = 0; i < g_pq_n; i++)
             gfx_copy_present_rect(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h);
+        if (restamp_ol)
+            ol_invert_frame(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
         if (restamp)
             gfx_float_label_stamp();
         if (hit)
@@ -932,12 +952,6 @@ int gfx_draw_icon_label(int cx, int y, const char *s, int selected)
     return 0;
 }
 
-static int     g_ol_x;
-static int     g_ol_y;
-static int     g_ol_w;
-static int     g_ol_h;
-static int     g_ol_shown;
-
 static int ol_clip_span(int *x, int *y, int *w, int *h)
 {
     if (*w <= 0 || *h <= 0)
@@ -957,12 +971,61 @@ static int ol_clip_span(int *x, int *y, int *w, int *h)
     return *w > 0 && *h > 0;
 }
 
+static void ol_xor_dither_hline(int x, int y, int w)
+{
+    uint8_t *row = g_fb.base + (uint32_t)y * g_fb.stride;
+    uint8_t pat = (y & 1) ? 0x55u : 0xAAu;
+    int x1 = x + w - 1;
+    int bx0 = x >> 3;
+    int bx1 = x1 >> 3;
+    uint8_t m0 = (uint8_t)(0xFFu >> (x & 7));
+    uint8_t m1 = (uint8_t)(0xFFu << (7 - (x1 & 7)));
+
+    if (bx0 == bx1) {
+        row[bx0] ^= (uint8_t)(pat & m0 & m1);
+    } else {
+        int b;
+        row[bx0] ^= (uint8_t)(pat & m0);
+        for (b = bx0 + 1; b < bx1; b++)
+            row[b] ^= pat;
+        row[bx1] ^= (uint8_t)(pat & m1);
+    }
+}
+
 static void ol_invert_frame(int x, int y, int w, int h)
 {
+    int ry, rx;
+    uint8_t *row;
+    uint8_t lmask, rmask;
+    int lbyte, rbyte;
+
     if (!g_fb.base || w <= 0 || h <= 0)
         return;
-    fb_xor_frame_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
-                     (uint32_t)w, (uint32_t)h);
+
+    /* Top edge */
+    ol_xor_dither_hline(x, y, w);
+    if (h <= 1)
+        return;
+
+    /* Bottom edge */
+    ol_xor_dither_hline(x, y + h - 1, w);
+    if (h <= 2)
+        return;
+
+    /* Left and right vertical edges (checkerboard: (x + ry) even) */
+    rx = x + w - 1;
+    lbyte = x >> 3;
+    lmask = (uint8_t)(0x80u >> (x & 7));
+    rbyte = rx >> 3;
+    rmask = (uint8_t)(0x80u >> (rx & 7));
+    row = g_fb.base + (uint32_t)(y + 1) * g_fb.stride;
+    for (ry = y + 1; ry < y + h - 1; ry++) {
+        if (((x + ry) & 1) == 0)
+            row[lbyte] ^= lmask;
+        if (w > 1 && ((rx + ry) & 1) == 0)
+            row[rbyte] ^= rmask;
+        row += g_fb.stride;
+    }
 }
 
 /* Classic 1-bit drag outline: XOR a 1px frame so a second draw erases it. */
@@ -1030,8 +1093,7 @@ void gfx_outline_show(int x, int y, int w, int h)
             fb_restore_frame_asm(g_fb.base, g_back, g_fb.stride,
                                  (uint32_t)ox, (uint32_t)oy,
                                  (uint32_t)ow, (uint32_t)oh);
-        fb_xor_frame_asm(g_fb.base, g_fb.stride,
-                         (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+        ol_invert_frame(x, y, w, h);
         if (hit)
             cursor_present_show();
         irq_restore(sr);
