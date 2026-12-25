@@ -22,11 +22,13 @@ enum {
     WT_TOAST,
     WT_OVERLAY,
     WT_FULLSCREEN,
+    WT_FONTS,
+    WT_RICHTEXT,
     WT_SYS_MODAL,
     WT_COUNT
 };
 
-#define LAUNCHER_COUNT 9
+#define LAUNCHER_COUNT 11
 
 #define TIMER_TOAST_HIDE   1
 #define TIMER_TOOLTIP_HIDE 2
@@ -41,6 +43,8 @@ static const char *g_labels[WT_COUNT] = {
     "Toast",
     "Overlay",
     "Fullscreen",
+    "Fonts",
+    "Rich Text",
     "Sys Modal"
 };
 
@@ -48,6 +52,14 @@ static int g_main;
 static int g_wins[WT_COUNT];
 static ui_metrics_t g_m;
 static ui_scrollbar_t g_doc_sb;
+static ui_scrollbar_t g_font_sb;
+static int g_font_sel;
+static uint32_t g_font_style;
+static ui_scrollbar_t g_rt_sb;
+static rt_doc_t g_rt_doc;
+static rt_line_t g_rt_lines[256];
+static int g_rt_selecting;
+static int g_rt_ready;
 static int g_pressed_btn = -1;
 static int g_modal_pressed = -1;    /* 0 = OK, 1 = Cancel */
 static int g_sysmodal_pressed = -1; /* 0 = OK, 1 = Cancel */
@@ -472,6 +484,258 @@ static void draw_fullscreen_window(void)
     ui_win_end_draw();
 }
 
+static void font_layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *sb_r,
+                        gfx_rect_t *spec_r, gfx_rect_t style_btns[6])
+{
+    gfx_rect_t rem = *c;
+    gfx_rect_t left;
+    gfx_rect_t right;
+    gfx_rect_t sbar;
+    int i;
+    int bw;
+
+    left = gfx_rect_split_left(&rem, 134, g_m.pad);
+    *sb_r = gfx_rect_split_right(&left, g_m.scrollbar_w, 0);
+    *list_r = left;
+    if (list_r->w > 0)
+        list_r->w = (int16_t)(list_r->w + 1);
+
+    right = rem;
+    sbar = gfx_rect_split_top(&right, 18, 4);
+    bw = (sbar.w - 5 * 3) / 6;
+    if (bw < 18) bw = 18;
+    for (i = 0; i < 6; i++) {
+        style_btns[i].x = (int16_t)(sbar.x + i * (bw + 3));
+        style_btns[i].y = sbar.y;
+        style_btns[i].w = (int16_t)bw;
+        style_btns[i].h = sbar.h;
+    }
+    *spec_r = right;
+}
+
+static void draw_fonts_window(void)
+{
+    gfx_rect_t c, list_r, sb_r, spec_r, sbtns[6];
+    gfx_rect_t inner;
+    gfx_font_info_t fi;
+    int nfonts;
+    int row_h = 14;
+    int i, y;
+    static const char *slabels[6] = { "B", "I", "U", "S", "Dim", "Inv" };
+    static const uint32_t sflags[6] = {
+        GFX_TEXT_BOLD, GFX_TEXT_ITALIC, GFX_TEXT_UNDERLINE,
+        GFX_TEXT_STRIKE, GFX_TEXT_DIM, GFX_TEXT_INVERT
+    };
+
+    if (g_wins[WT_FONTS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_FONTS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_FONTS], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    nfonts = gfx_font_count();
+    if (g_font_sel >= nfonts)
+        g_font_sel = 0;
+    font_layout(&c, &list_r, &sb_r, &spec_r, sbtns);
+    g_font_sb.content = nfonts;
+    g_font_sb.viewport = (list_r.h - 4) / row_h;
+    if (g_font_sb.viewport < 1) g_font_sb.viewport = 1;
+    if (g_font_sb.pos > g_font_sb.content - g_font_sb.viewport) {
+        g_font_sb.pos = g_font_sb.content - g_font_sb.viewport;
+        if (g_font_sb.pos < 0) g_font_sb.pos = 0;
+    }
+
+    do {
+        /* Left font list */
+        gfx_box(&list_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        inner = gfx_rect_inset(&list_r, 2, 2);
+        if (gfx_push_clip(&inner) == 0) {
+            y = inner.y;
+            for (i = (int)g_font_sb.pos;
+                 i < nfonts && y < inner.y + inner.h;
+                 i++, y += row_h) {
+                if (gfx_font_info(i, &fi) == 0) {
+                    gfx_rect_t rr = { inner.x, (int16_t)y, inner.w, (int16_t)row_h };
+                    uint32_t st = (i == g_font_sel) ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
+                    if (i == g_font_sel)
+                        gfx_fill_rect(&rr, GFX_PAT_BLACK);
+                    gfx_draw_text_ex(inner.x + 3, y + 1, fi.name, -1,
+                                     GFX_FONT_GENEVA_9, st);
+                }
+            }
+            gfx_pop_clip();
+        }
+        ui_draw_scrollbar(&sb_r, &g_font_sb);
+
+        /* Right style toggle buttons */
+        for (i = 0; i < 6; i++) {
+            uint32_t fl = (g_font_style & sflags[i]) ? UI_BUTTON_PRESSED : 0;
+            ui_draw_button(&sbtns[i], slabels[i], fl);
+        }
+
+        /* Specimen box */
+        gfx_box(&spec_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        inner = gfx_rect_inset(&spec_r, 6, 4);
+        if (gfx_font_info(g_font_sel, &fi) == 0 && gfx_push_clip(&inner) == 0) {
+            char meta[64];
+            const char *src = (fi.flags & GFX_FONT_F_ROM) ? "ROM" :
+                              ((fi.flags & GFX_FONT_F_DISK) ? "Disk" : "Kernel");
+            int line_step = (int)fi.height + (int)fi.leading + 2;
+            int sy = inner.y;
+
+            snprintf(meta, sizeof(meta), "#%d %s (%dx%d, %s, %s)",
+                     (int)fi.id, fi.name, (int)fi.max_width, (int)fi.height,
+                     (fi.flags & GFX_FONT_F_MONO) ? "Mono" : "Prop", src);
+            gfx_draw_text_ex(inner.x, sy, meta, -1, GFX_FONT_GENEVA_9, GFX_TEXT_NORMAL);
+            sy += 14;
+            gfx_separator(inner.x, sy, inner.w, GFX_SEP_GRAY);
+            sy += 6;
+
+            {
+                uint32_t st = g_font_style | GFX_TEXT_OPAQUE;
+                gfx_draw_text_ex(inner.x, sy, "The quick brown fox", -1, g_font_sel, st);
+                sy += line_step;
+                gfx_draw_text_ex(inner.x, sy, "jumps over the lazy dog.", -1, g_font_sel, st);
+                sy += line_step;
+                gfx_draw_text_ex(inner.x, sy, "ABCDEFGHIJKLM NOPQRSTUVWXYZ", -1, g_font_sel, st);
+                sy += line_step;
+                gfx_draw_text_ex(inner.x, sy, "abcdefghijklm nopqrstuvwxyz", -1, g_font_sel, st);
+                sy += line_step;
+                gfx_draw_text_ex(inner.x, sy, "0123456789 !@#$%^&*()[]{}", -1, g_font_sel, st);
+            }
+            gfx_pop_clip();
+        }
+    } while (ui_win_more_draw(g_wins[WT_FONTS]));
+    ui_win_end_draw();
+}
+
+static const rt_span_t g_rt_spans[] = {
+    /* 0: H1 */
+    { "the crisp OS Rich Text Engine", 29, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 1..7: Intro para with mixed fonts & styles */
+    { "Phase 4 unlocks all 4 Mac ROM fonts (", 37, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Chicago 12", 10, GFX_FONT_CHICAGO_12, GFX_TEXT_NORMAL, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Geneva 9/12", 11, GFX_FONT_GENEVA_12, GFX_TEXT_ITALIC, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Monaco 9", 8, GFX_FONT_MONACO_9, GFX_TEXT_NORMAL, 0, 0 },
+    { ") plus 21 on-demand CC0 & open-source fonts in /etc/fonts/.", 59, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 8: H2 */
+    { "Inline Styles & Links", 21, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 9..17: Mixed styles */
+    { "Supports ", 9, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "bold", 4, 0xFF, GFX_TEXT_BOLD, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "italic", 6, 0xFF, GFX_TEXT_ITALIC, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "underline", 9, 0xFF, GFX_TEXT_UNDERLINE, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "strikethrough", 13, 0xFF, GFX_TEXT_STRIKE, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 18..22 */
+    { "dithered dim text", 17, 0xFF, GFX_TEXT_DIM, 0, 0 },
+    { ", ", 2, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { " BADGE ", 7, GFX_FONT_GENEVA_9, GFX_TEXT_NORMAL, 0, RT_SPAN_BADGE },
+    { ", and clickable links like ", 27, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Open Font Browser", 17, 0xFF, GFX_TEXT_NORMAL, 1, 0 },
+    /* 23: Quote */
+    { "Drag across any text to select it, or resize this window to watch the cached line-wrap engine reflow instantly on a 68000.", 122, 0xFF, GFX_TEXT_ITALIC, 0, 0 },
+    /* 24: H2 */
+    { "Fast 68k ASM Code Block", 23, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 25: Code */
+    { "int n = gfx_font_count();\ngfx_set_font(gfx_font_find(\"Spleen 8x16\"));\nrt_scroll(&doc, &view, old_y, new_y);", 107, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 26: H2 */
+    { "Highlights", 10, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 27..29: List items */
+    { "Zero per-span heap allocations (safe in 4 MB RAM).", 50, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "64 KB LRU disk-font cache with pinned ROM built-ins.", 52, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Strip-only ASM scrolling via gfx_scroll_rect() + clip.", 54, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    /* 30..31: Footer link */
+    { "Ready for crisp-help, Markdown docs, and readers. ", 50, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
+    { "Clear Selection", 15, 0xFF, GFX_TEXT_NORMAL, 2, 0 },
+};
+
+static const rt_block_t g_rt_blocks[] = {
+    { RT_BLK_H1,    0,  0,  1,  4, 0 },
+    { RT_BLK_PARA,  0,  1,  7,  4, 0 },
+    { RT_BLK_HR,    0,  0,  0,  4, 0 },
+    { RT_BLK_H2,    0,  8,  1,  4, 0 },
+    { RT_BLK_PARA,  0,  9, 14,  2, 0 },
+    { RT_BLK_QUOTE, 0, 23,  1,  6, 0 },
+    { RT_BLK_H2,    0, 24,  1,  6, 0 },
+    { RT_BLK_CODE,  0, 25,  1,  3, 0 },
+    { RT_BLK_H2,    0, 26,  1,  6, 0 },
+    { RT_BLK_LIST,  0, 27,  1,  2, 0 },
+    { RT_BLK_LIST,  0, 28,  1,  2, 0 },
+    { RT_BLK_LIST,  0, 29,  1,  2, 0 },
+    { RT_BLK_HR,    0,  0,  0,  6, 0 },
+    { RT_BLK_PARA,  0, 30,  2,  4, 0 },
+};
+
+static void rt_init_doc(void)
+{
+    if (g_rt_ready)
+        return;
+    memset(&g_rt_doc, 0, sizeof(g_rt_doc));
+    g_rt_doc.blocks = g_rt_blocks;
+    g_rt_doc.block_count = (uint16_t)(sizeof(g_rt_blocks) / sizeof(g_rt_blocks[0]));
+    g_rt_doc.spans = g_rt_spans;
+    g_rt_doc.span_count = (uint16_t)(sizeof(g_rt_spans) / sizeof(g_rt_spans[0]));
+    g_rt_doc.lines = g_rt_lines;
+    g_rt_doc.line_cap = (uint16_t)(sizeof(g_rt_lines) / sizeof(g_rt_lines[0]));
+    g_rt_doc.sel_start = -1;
+    g_rt_doc.sel_end = -1;
+    g_rt_ready = 1;
+}
+
+static void rt_win_layout(const gfx_rect_t *c, gfx_rect_t *box_r,
+                          gfx_rect_t *view_r, gfx_rect_t *sb_r)
+{
+    gfx_rect_t rem = *c;
+    *sb_r = gfx_rect_split_right(&rem, g_m.scrollbar_w, 0);
+    *box_r = rem;
+    if (box_r->w > 0)
+        box_r->w = (int16_t)(box_r->w + 1);
+    *view_r = gfx_rect_inset(box_r, 6, 4);
+}
+
+static void draw_richtext_window(void)
+{
+    gfx_rect_t c, box_r, view_r, sb_r;
+
+    if (g_wins[WT_RICHTEXT] <= 0)
+        return;
+    rt_init_doc();
+    if (ui_win_begin_draw(g_wins[WT_RICHTEXT]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_RICHTEXT], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    rt_win_layout(&c, &box_r, &view_r, &sb_r);
+    if (view_r.w > 16)
+        rt_layout(&g_rt_doc, view_r.w);
+    g_rt_sb.content = g_rt_doc.total_h;
+    g_rt_sb.viewport = view_r.h > 1 ? view_r.h : 1;
+    g_rt_sb.step = 16;
+    if (g_rt_sb.pos > g_rt_sb.content - g_rt_sb.viewport) {
+        g_rt_sb.pos = g_rt_sb.content - g_rt_sb.viewport;
+        if (g_rt_sb.pos < 0) g_rt_sb.pos = 0;
+    }
+
+    do {
+        gfx_box(&box_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        if (view_r.w > 8 && view_r.h > 8)
+            rt_draw(&g_rt_doc, &view_r, g_rt_sb.pos);
+        ui_draw_scrollbar(&sb_r, &g_rt_sb);
+    } while (ui_win_more_draw(g_wins[WT_RICHTEXT]));
+    ui_win_end_draw();
+}
+
 static void draw_all(void)
 {
     int ids[16];
@@ -489,6 +753,8 @@ static void draw_all(void)
         else if (ids[i] == g_wins[WT_TOAST])   draw_toast_window();
         else if (ids[i] == g_wins[WT_OVERLAY])    draw_overlay_window();
         else if (ids[i] == g_wins[WT_FULLSCREEN]) draw_fullscreen_window();
+        else if (ids[i] == g_wins[WT_FONTS])      draw_fonts_window();
+        else if (ids[i] == g_wins[WT_RICHTEXT])   draw_richtext_window();
         else if (ids[i] == g_wins[WT_SYS_MODAL])  draw_sys_modal_window();
     }
 }
@@ -560,6 +826,23 @@ static void open_test_window(int wt)
     case WT_FULLSCREEN:
         d.type = UI_WIN_FULLSCREEN;
         break;
+    case WT_FONTS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 30; d.y = 32; d.w = 436; d.h = 248;
+        d.min_w = 320; d.min_h = 170;
+        d.title = "Font Browser";
+        memset(&g_font_sb, 0, sizeof(g_font_sb));
+        g_font_sb.step = 1;
+        break;
+    case WT_RICHTEXT:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 76; d.y = 26; d.w = 372; d.h = 262;
+        d.min_w = 210; d.min_h = 140;
+        d.title = "Rich Text Viewer";
+        rt_init_doc();
+        memset(&g_rt_sb, 0, sizeof(g_rt_sb));
+        g_rt_sb.step = 16;
+        break;
     case WT_SYS_MODAL:
         d.type = UI_WIN_SYS_MODAL;
         d.w = 260; d.h = 132;
@@ -613,7 +896,7 @@ int main(int argc, char **argv)
     desc.x = 12;
     desc.y = 12;
     desc.w = 316;
-    desc.h = 182;
+    desc.h = 212;
     desc.title = "crisp-gui-lab";
     g_main = ui_win_create(&desc);
     if (g_main < 0) {
@@ -695,6 +978,101 @@ int main(int argc, char **argv)
                 ui_win_invalidate(g_wins[WT_DOC], &hdr);
                 ui_win_invalidate(g_wins[WT_DOC], &view);
                 ui_win_invalidate(g_wins[WT_DOC], &sb_r);
+                continue;
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_FONTS] &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
+             ev.type == UI_EV_MOUSE_UP) &&
+            ui_win_content(g_wins[WT_FONTS], &c) == 0) {
+            gfx_rect_t list_r, sb_r, spec_r, sbtns[6];
+            font_layout(&c, &list_r, &sb_r, &spec_r, sbtns);
+            if (ui_scrollbar_event(&sb_r, &g_font_sb, &ev)) {
+                ui_win_invalidate(g_wins[WT_FONTS], &list_r);
+                ui_win_invalidate(g_wins[WT_FONTS], &sb_r);
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_DOWN) {
+                static const uint32_t sflags[6] = {
+                    GFX_TEXT_BOLD, GFX_TEXT_ITALIC, GFX_TEXT_UNDERLINE,
+                    GFX_TEXT_STRIKE, GFX_TEXT_DIM, GFX_TEXT_INVERT
+                };
+                if (gfx_rect_contains(&list_r, ev.x, ev.y)) {
+                    int row = (ev.y - list_r.y - 2) / 14;
+                    int idx = (int)g_font_sb.pos + row;
+                    if (idx >= 0 && idx < gfx_font_count() && idx != g_font_sel) {
+                        g_font_sel = idx;
+                        ui_win_invalidate(g_wins[WT_FONTS], &list_r);
+                        ui_win_invalidate(g_wins[WT_FONTS], &spec_r);
+                    }
+                    continue;
+                }
+                for (i = 0; i < 6; i++) {
+                    if (gfx_rect_contains(&sbtns[i], ev.x, ev.y)) {
+                        g_font_style ^= sflags[i];
+                        ui_win_invalidate(g_wins[WT_FONTS], &sbtns[i]);
+                        ui_win_invalidate(g_wins[WT_FONTS], &spec_r);
+                        break;
+                    }
+                }
+                if (i < 6)
+                    continue;
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_RICHTEXT] &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
+             ev.type == UI_EV_MOUSE_UP) &&
+            ui_win_content(g_wins[WT_RICHTEXT], &c) == 0) {
+            gfx_rect_t box_r, view_r, sb_r;
+            int32_t old_pos = g_rt_sb.pos;
+            rt_win_layout(&c, &box_r, &view_r, &sb_r);
+            if (ui_scrollbar_event(&sb_r, &g_rt_sb, &ev)) {
+                if (g_rt_sb.pos != old_pos) {
+                    if (ui_win_begin_draw(g_wins[WT_RICHTEXT]) == 0) {
+                        do {
+                            rt_scroll(&g_rt_doc, &view_r, old_pos, g_rt_sb.pos);
+                            ui_draw_scrollbar(&sb_r, &g_rt_sb);
+                        } while (ui_win_more_draw(g_wins[WT_RICHTEXT]));
+                        ui_win_end_draw();
+                    }
+                } else {
+                    ui_win_invalidate(g_wins[WT_RICHTEXT], &sb_r);
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&view_r, ev.x, ev.y)) {
+                rt_hit_t hit;
+                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0) {
+                    if (hit.link_id == 1) {
+                        open_test_window(WT_FONTS);
+                        set_status("Link: opened Font Browser");
+                    } else if (hit.link_id == 2) {
+                        g_rt_doc.sel_start = -1;
+                        g_rt_doc.sel_end = -1;
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                        set_status("Link: cleared selection");
+                    } else {
+                        g_rt_doc.sel_start = hit.char_index;
+                        g_rt_doc.sel_end = hit.char_index;
+                        g_rt_selecting = 1;
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                    }
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_MOVE && g_rt_selecting) {
+                rt_hit_t hit;
+                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0 &&
+                    hit.char_index != g_rt_doc.sel_end) {
+                    g_rt_doc.sel_end = hit.char_index;
+                    ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_UP && g_rt_selecting) {
+                g_rt_selecting = 0;
                 continue;
             }
         }
