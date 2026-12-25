@@ -642,7 +642,7 @@ static const rt_span_t g_rt_spans[] = {
     { ", and clickable links like ", 27, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
     { "Open Font Browser", 17, 0xFF, GFX_TEXT_NORMAL, 1, 0 },
     /* 23: Quote */
-    { "Drag across any text to select it, or resize this window to watch the cached line-wrap engine reflow instantly on a 68000.", 122, 0xFF, GFX_TEXT_ITALIC, 0, 0 },
+    { "Drag across any text to select it, or resize this window to watch the cached line-wrap engine reflow instantly on a 68000.", 122, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
     /* 24: H2 */
     { "Fast 68k ASM Code Block", 23, 0xFF, GFX_TEXT_NORMAL, 0, 0 },
     /* 25: Code */
