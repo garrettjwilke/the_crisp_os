@@ -18,6 +18,7 @@
 enum {
     PG_DESK = 0,
     PG_DOCK,
+    PG_PANEL,
     PG_WIN,
     PG_USER,
     PG_TIME,
@@ -31,6 +32,7 @@ enum {
 static const ui_sidebar_item_t g_items[] = {
     { "Desktop", 0, 0 },
     { "Dock", 0, 0 },
+    { "Status Panel", 0, 0 },
     { "Windows", 0, 0 },
     { "User", 0, 0 },
     { "Date & Time", 0, 0 },
@@ -38,6 +40,10 @@ static const ui_sidebar_item_t g_items[] = {
     { "Sound", 0, 0 },
     { "Display", 0, 0 },
     { "Network", 0, 0 }
+};
+
+static const char *const g_corner_names[] = {
+    "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right", "Disabled"
 };
 
 static const char *const g_wall_names[] = {
@@ -66,6 +72,52 @@ static char g_user_buf[24];
 static int g_time_field; /* 0=hour 1=min 2=year 3=mon 4=day */
 static int g_time_dirty;
 static struct tm g_tm;
+static char g_panel_pins[CRISP_PANEL_PIN_MAX][CRISP_PANEL_ID_MAX];
+static int g_npanel_pins;
+static int g_capturing_key;
+
+static int panel_pin_has(const char *id)
+{
+    int i;
+    for (i = 0; i < g_npanel_pins; i++) {
+        if (strcmp(g_panel_pins[i], id) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void panel_pin_toggle(const char *id)
+{
+    int i;
+    for (i = 0; i < g_npanel_pins; i++) {
+        if (strcmp(g_panel_pins[i], id) == 0) {
+            for (; i + 1 < g_npanel_pins; i++)
+                strcpy(g_panel_pins[i], g_panel_pins[i + 1]);
+            g_npanel_pins--;
+            crisp_panel_pins_save(g_panel_pins, g_npanel_pins);
+            return;
+        }
+    }
+    if (g_npanel_pins < CRISP_PANEL_PIN_MAX) {
+        strncpy(g_panel_pins[g_npanel_pins], id, CRISP_PANEL_ID_MAX - 1);
+        g_panel_pins[g_npanel_pins][CRISP_PANEL_ID_MAX - 1] = '\0';
+        g_npanel_pins++;
+        crisp_panel_pins_save(g_panel_pins, g_npanel_pins);
+    }
+}
+
+static void format_hotkey(int key, char *out, size_t cap)
+{
+    if (g_capturing_key) {
+        strncpy(out, "Press key...", cap - 1);
+        out[cap - 1] = '\0';
+        return;
+    }
+    if (key <= 0)
+        snprintf(out, cap, "Off");
+    else
+        snprintf(out, cap, "Cmd-%c", (char)key);
+}
 
 static void load_user(void)
 {
@@ -159,7 +211,6 @@ static void draw_page(const gfx_rect_t *page)
                        (int16_t)g_prefs.wallpaper);
             y += 16;
         }
-        draw_check(page->x, page->y + y + 4, "Show clock", g_prefs.clock);
         break;
     case PG_DOCK:
         gfx_draw_header(page->x, page->y + y, "Dock icons");
@@ -187,6 +238,46 @@ static void draw_page(const gfx_rect_t *page)
             }
         }
         break;
+    case PG_PANEL: {
+        const crisp_panel_setting_t *cat = 0;
+        int ncat = crisp_panel_settings_catalog(&cat);
+        int corner = g_prefs.panel_corner;
+        char hk[20];
+
+        if (corner < 0 || corner > CRISP_PANEL_OFF)
+            corner = CRISP_PANEL_TL;
+        gfx_draw_header(page->x, page->y + y, "Status Panel");
+        y += g_m.header_font_h + 4;
+
+        gfx_draw_text(page->x, page->y + y + 2, "Corner:");
+        snprintf(line, sizeof(line), "%s >", g_corner_names[corner]);
+        r.x = (int16_t)(page->x + 68);
+        r.y = (int16_t)(page->y + y);
+        r.w = 112;
+        r.h = 16;
+        ui_draw_button(&r, line, 0);
+        y += 20;
+
+        gfx_draw_text(page->x, page->y + y + 2, "Shortcut:");
+        format_hotkey(g_prefs.panel_hotkey, hk, sizeof(hk));
+        r.x = (int16_t)(page->x + 68);
+        r.y = (int16_t)(page->y + y);
+        r.w = 112;
+        r.h = 16;
+        ui_draw_button(&r, hk, g_capturing_key ? UI_BUTTON_PRESSED : 0);
+        y += 21;
+
+        draw_check(page->x, page->y + y, "Show corner nub", g_prefs.panel_indicator);
+        y += 18;
+
+        gfx_draw_bold(page->x, page->y + y, "Pinned Quick Settings");
+        y += 15;
+        for (i = 0; i < ncat; i++) {
+            draw_check(page->x, page->y + y, cat[i].label, panel_pin_has(cat[i].id));
+            y += 15;
+        }
+        break;
+    }
     case PG_WIN:
         gfx_draw_header(page->x, page->y + y, "Title buttons");
         y += g_m.header_font_h + 8;
@@ -350,10 +441,6 @@ static void click_page(const gfx_rect_t *page, int x, int y)
         if (i >= 0) {
             g_prefs.wallpaper = i;
             save_prefs();
-        } else if (y >= page->y + y0 + GFX_PAT_COUNT * 16 + 4 &&
-                   y < page->y + y0 + GFX_PAT_COUNT * 16 + 18) {
-            g_prefs.clock = !g_prefs.clock;
-            save_prefs();
         }
         break;
     case PG_DOCK:
@@ -390,6 +477,44 @@ static void click_page(const gfx_rect_t *page, int x, int y)
             }
         }
         break;
+    case PG_PANEL: {
+        const crisp_panel_setting_t *cat = 0;
+        int ncat = crisp_panel_settings_catalog(&cat);
+        int py = page->y + 4 + g_m.header_font_h + 4;
+        gfx_rect_t br;
+
+        g_capturing_key = 0;
+        br.x = (int16_t)(page->x + 68);
+        br.y = (int16_t)py;
+        br.w = 112;
+        br.h = 16;
+        if (gfx_rect_contains(&br, x, y)) {
+            g_prefs.panel_corner = (g_prefs.panel_corner + 1) % (CRISP_PANEL_OFF + 1);
+            save_prefs();
+            break;
+        }
+        py += 20;
+        br.y = (int16_t)py;
+        if (gfx_rect_contains(&br, x, y)) {
+            g_capturing_key = 1;
+            break;
+        }
+        py += 21;
+        if (y >= py && y < py + 14 && x >= page->x && x < page->x + page->w) {
+            g_prefs.panel_indicator = !g_prefs.panel_indicator;
+            save_prefs();
+            break;
+        }
+        py += 18 + 15;
+        for (i = 0; i < ncat; i++) {
+            int ry = py + i * 15;
+            if (y >= ry && y < ry + 14 && x >= page->x && x < page->x + page->w) {
+                panel_pin_toggle(cat[i].id);
+                break;
+            }
+        }
+        break;
+    }
     case PG_WIN:
         y0 = 4 + g_m.header_font_h + 8;
         i = hit_radio_col(page, x, y, y0, 2, 18);
@@ -469,6 +594,9 @@ int main(int argc, char **argv)
     ui_get_metrics(&g_m);
     ui_get_work_area(&wa);
     crisp_desk_prefs_load(&g_prefs);
+    g_npanel_pins = crisp_panel_pins_load(g_panel_pins, CRISP_PANEL_PIN_MAX);
+    if (g_npanel_pins < 0)
+        g_npanel_pins = 0;
     load_user();
     now = time(NULL);
     if (localtime(&now))
@@ -523,6 +651,7 @@ int main(int argc, char **argv)
             continue;
         layout(&c, &side, &page);
         if (ui_w_sidebar_event(&side, &g_sb, &ev)) {
+            g_capturing_key = 0;
             ui_win_invalidate(g_win, 0);
             continue;
         }
@@ -538,6 +667,26 @@ int main(int argc, char **argv)
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
             click_page(&page, ev.x, ev.y);
             ui_win_invalidate(g_win, 0);
+        }
+        if (ev.type == UI_EV_KEY && g_sb.selected == PG_PANEL && g_capturing_key) {
+            if (ev.key == UI_KEY_ESC) {
+                g_capturing_key = 0;
+            } else if (ev.key == UI_KEY_BACK || ev.key == UI_KEY_DEL) {
+                g_prefs.panel_hotkey = 0;
+                g_capturing_key = 0;
+                save_prefs();
+            } else if (ev.key >= 33 && ev.key <= 126) {
+                int k = (int)ev.key;
+                if (k >= 'A' && k <= 'Z')
+                    k += 'a' - 'A';
+                if (k != ' ' && k != 'q') {
+                    g_prefs.panel_hotkey = k;
+                    save_prefs();
+                }
+                g_capturing_key = 0;
+            }
+            ui_win_invalidate(g_win, 0);
+            continue;
         }
         if (ev.type == UI_EV_KEY && g_sb.selected == PG_TIME) {
             if (ev.key == UI_KEY_LEFT)

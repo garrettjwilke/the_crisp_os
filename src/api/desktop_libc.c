@@ -148,8 +148,10 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->dock_autohide_delay = 1;
     p->title_side = 0;
     p->title_dbl = UI_DBLCLICK_SHADE;
-    p->clock = 0;
     p->mouse_speed = 1;
+    p->panel_corner = CRISP_PANEL_TL;
+    p->panel_indicator = 1;
+    p->panel_hotkey = '/';
 }
 
 static int parse_int_key(const char *path, const char *key, int fallback)
@@ -182,7 +184,6 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
         p->dock_autohide_delay = 2;
     p->title_side = parse_int_key(path, "title_side", p->title_side) ? 1 : 0;
     p->title_dbl = parse_int_key(path, "title_dbl", p->title_dbl);
-    p->clock = parse_int_key(path, "clock", p->clock) ? 1 : 0;
     p->mouse_speed = parse_int_key(path, "mouse_speed", p->mouse_speed);
     if (p->mouse_speed < 0)
         p->mouse_speed = 0;
@@ -190,13 +191,20 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
         p->mouse_speed = 3;
     if (p->wallpaper < 0 || p->wallpaper >= GFX_PAT_COUNT)
         p->wallpaper = GFX_PAT_LTGRAY;
+    p->panel_corner = parse_int_key(path, "panel_corner", p->panel_corner);
+    if (p->panel_corner < CRISP_PANEL_TL || p->panel_corner > CRISP_PANEL_OFF)
+        p->panel_corner = CRISP_PANEL_TL;
+    p->panel_indicator = parse_int_key(path, "panel_indicator", p->panel_indicator) ? 1 : 0;
+    p->panel_hotkey = parse_int_key(path, "panel_hotkey", p->panel_hotkey);
+    if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
+        p->panel_hotkey = '/';
     return 0;
 }
 
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[128];
-    char body[256];
+    char body[320];
 
     if (!p)
         return -1;
@@ -210,11 +218,14 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "dock_autohide_delay=%d\n"
              "title_side=%d\n"
              "title_dbl=%d\n"
-             "clock=%d\n"
-             "mouse_speed=%d\n",
+             "mouse_speed=%d\n"
+             "panel_corner=%d\n"
+             "panel_indicator=%d\n"
+             "panel_hotkey=%d\n",
              p->wallpaper, p->dock_icon, p->dock_edit_side,
              p->dock_autohide, p->dock_autohide_delay,
-             p->title_side, p->title_dbl, p->clock, p->mouse_speed);
+             p->title_side, p->title_dbl, p->mouse_speed,
+             p->panel_corner, p->panel_indicator, p->panel_hotkey);
     return crisp_config_write(path, body);
 }
 
@@ -390,4 +401,189 @@ int crisp_launch_uses_bump(const char *name)
     if (counts[slot] < 65535)
         counts[slot]++;
     return crisp_launch_uses_save(names, counts, n);
+}
+
+static const crisp_panel_setting_t g_panel_catalog[] = {
+    { "dock_autohide", "Dock auto-hide",      CRISP_POPT_TOGGLE },
+    { "wallpaper",     "Wallpaper",           CRISP_POPT_CYCLE  },
+    { "dock_icon",     "Compact dock (16px)", CRISP_POPT_TOGGLE },
+    { "mouse_speed",   "Mouse speed",         CRISP_POPT_CYCLE  },
+    { "title_side",    "Title buttons right", CRISP_POPT_TOGGLE },
+    { "title_dbl",     "Title double-click",  CRISP_POPT_CYCLE  },
+    { "sound_beep",    "Test alert beep",     CRISP_POPT_ACTION }
+};
+
+int crisp_panel_settings_catalog(const crisp_panel_setting_t **out)
+{
+    if (out)
+        *out = g_panel_catalog;
+    return (int)(sizeof(g_panel_catalog) / sizeof(g_panel_catalog[0]));
+}
+
+int crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max)
+{
+    static const char *const defaults[] = {
+        "dock_autohide", "wallpaper", "dock_icon", "mouse_speed"
+    };
+    char path[128];
+    FILE *fp;
+    char line[48];
+    int n = 0;
+
+    if (!ids || max <= 0)
+        return -1;
+    if (crisp_config_app_path("desktop", "panel", path, sizeof(path)) == 0) {
+        fp = fopen(path, "r");
+        if (fp) {
+            while (n < max && fgets(line, sizeof(line), fp)) {
+                char *p = line;
+                size_t len;
+                while (*p == ' ' || *p == '\t')
+                    p++;
+                if (*p == '#' || *p == '\0' || *p == '\n')
+                    continue;
+                len = strlen(p);
+                while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r'))
+                    p[--len] = '\0';
+                if (!len)
+                    continue;
+                strncpy(ids[n], p, CRISP_PANEL_ID_MAX - 1);
+                ids[n][CRISP_PANEL_ID_MAX - 1] = '\0';
+                n++;
+            }
+            fclose(fp);
+            return n;
+        }
+    }
+    for (n = 0; n < (int)(sizeof(defaults) / sizeof(defaults[0])) && n < max; n++) {
+        strncpy(ids[n], defaults[n], CRISP_PANEL_ID_MAX - 1);
+        ids[n][CRISP_PANEL_ID_MAX - 1] = '\0';
+    }
+    return n;
+}
+
+int crisp_panel_pins_save(char ids[][CRISP_PANEL_ID_MAX], int n)
+{
+    char path[128];
+    char body[256];
+    size_t used = 0;
+    int i;
+
+    if (!ids || n < 0)
+        return -1;
+    if (crisp_config_app_path("desktop", "panel", path, sizeof(path)) != 0)
+        return -1;
+    body[0] = '\0';
+    for (i = 0; i < n; i++) {
+        int w;
+        if (!ids[i][0])
+            continue;
+        w = snprintf(body + used, sizeof(body) - used, "%s\n", ids[i]);
+        if (w < 0 || used + (size_t)w >= sizeof(body))
+            break;
+        used += (size_t)w;
+    }
+    return crisp_config_write(path, body);
+}
+
+int crisp_app_panel_publish(const char *app_name,
+                            const crisp_app_panel_opt_t *opts, int count)
+{
+    char path[48];
+    char body[512];
+    size_t used = 0;
+    int i, fd;
+
+    if (!app_name || !app_name[0] || !opts || count <= 0)
+        return crisp_app_panel_clear();
+    if (count > CRISP_APP_PANEL_MAX)
+        count = CRISP_APP_PANEL_MAX;
+    snprintf(path, sizeof(path), "/tmp/panel.%d", (int)getpid());
+    used = (size_t)snprintf(body, sizeof(body), "app=%s\n", app_name);
+    for (i = 0; i < count; i++) {
+        int w = snprintf(body + used, sizeof(body) - used, "%u|%u|%u|%s\n",
+                         (unsigned)opts[i].id, (unsigned)opts[i].kind,
+                         (unsigned)opts[i].value, opts[i].label);
+        if (w < 0 || used + (size_t)w >= sizeof(body))
+            break;
+        used += (size_t)w;
+    }
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    write(fd, body, used);
+    close(fd);
+    return 0;
+}
+
+int crisp_app_panel_clear(void)
+{
+    char path[48];
+    snprintf(path, sizeof(path), "/tmp/panel.%d", (int)getpid());
+    return unlink(path);
+}
+
+int crisp_app_panel_poll(uint16_t *opt_id_out, uint8_t *val_out)
+{
+    ipc_msg_t msg;
+    while (ipc_recv(&msg, 0) == 0) {
+        if (msg.type == CRISP_IPC_PANEL_OPT) {
+            if (opt_id_out)
+                *opt_id_out = (uint16_t)msg.a;
+            if (val_out)
+                *val_out = (uint8_t)msg.b;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int crisp_app_panel_read(uint16_t pid, char *app_out, int app_cap,
+                         crisp_app_panel_opt_t *opts, int max)
+{
+    char path[48];
+    FILE *fp;
+    char line[64];
+    int n = 0;
+
+    if (!opts || max <= 0)
+        return 0;
+    if (app_out && app_cap > 0)
+        app_out[0] = '\0';
+    snprintf(path, sizeof(path), "/tmp/panel.%u", (unsigned)pid);
+    fp = fopen(path, "r");
+    if (!fp)
+        return 0;
+    while (fgets(line, sizeof(line), fp)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (!len)
+            continue;
+        if (strncmp(line, "app=", 4) == 0) {
+            if (app_out && app_cap > 0) {
+                strncpy(app_out, line + 4, (size_t)(app_cap - 1));
+                app_out[app_cap - 1] = '\0';
+            }
+            continue;
+        }
+        if (n >= max)
+            break;
+        {
+            char *p1 = strchr(line, '|');
+            char *p2 = p1 ? strchr(p1 + 1, '|') : 0;
+            char *p3 = p2 ? strchr(p2 + 1, '|') : 0;
+            if (!p1 || !p2 || !p3)
+                continue;
+            *p1 = *p2 = *p3 = '\0';
+            opts[n].id = (uint16_t)atoi(line);
+            opts[n].kind = (uint8_t)atoi(p1 + 1);
+            opts[n].value = (uint8_t)atoi(p2 + 1);
+            strncpy(opts[n].label, p3 + 1, sizeof(opts[n].label) - 1);
+            opts[n].label[sizeof(opts[n].label) - 1] = '\0';
+            n++;
+        }
+    }
+    fclose(fp);
+    return n;
 }

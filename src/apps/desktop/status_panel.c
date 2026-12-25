@@ -1,0 +1,823 @@
+/*
+ * /bin/desktop — corner-activated Status Panel
+ *
+ * Replaces a traditional menu bar with a crisp tabbed overlay card
+ * spawned by nudging the mouse into the configured screen corner
+ * (default Top-Left) or pressing the configured Cmd+<key> shortcut.
+ */
+#include "desktop.h"
+#include <crisp_user.h>
+#include <crisp_net.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+
+#define PANEL_W          264
+#define PANEL_H          216
+#define PANEL_CORNER_SZ  8
+#define PANEL_DWELL_TKS  2   /* ~240ms at 120ms timer */
+#define PANEL_MAX_APPS   4
+#define PANEL_QUICK_MAX  5
+
+enum {
+    PTAB_QUICK = 0,
+    PTAB_SYSTEM,
+    PTAB_APPS
+};
+
+typedef struct {
+    uint16_t pid;
+    char     app[16];
+    int      nopts;
+    crisp_app_panel_opt_t opts[CRISP_APP_PANEL_MAX];
+} app_panel_entry_t;
+
+int g_panel;
+
+static ui_tabs_t g_tabs;
+static const char *g_tab_labels[3];
+static int g_corner_dwell;
+static int g_corner_armed = 1;
+
+static char g_pins[CRISP_PANEL_PIN_MAX][CRISP_PANEL_ID_MAX];
+static int  g_npins;
+
+static app_panel_entry_t g_app_panels[PANEL_MAX_APPS];
+static int g_napp_panels;
+
+/* Live status cache */
+static char g_clock_str[24];
+static char g_net_badge[12];
+static char g_net_line[40];
+static int  g_net_present;
+static int  g_net_up;
+static char g_cpu_line[40];
+static char g_ram_line[44];
+static char g_disk_line[44];
+static ui_progress_t g_ram_bar;
+static uint32_t g_last_ticks;
+static uint32_t g_last_busy;
+
+static const char *const g_wall_short[] = {
+    "White", "Black", "Gray", "LtGray", "DkGray",
+    "Stripe", "Diag", "Dots", "Wave", "Brick", "Tile"
+};
+
+static const char *const g_mouse_labs[] = {
+    "Slow", "Normal", "Fast", "Faster"
+};
+
+static const char *const g_dbl_labs[] = {
+    "None", "Shade", "Max"
+};
+
+int panel_is_open(void)
+{
+    return g_panel > 0;
+}
+
+static int in_corner_zone(int x, int y)
+{
+    int w = (int)g_fb.width;
+    int h = (int)g_fb.height;
+    switch (g_prefs.panel_corner) {
+    case CRISP_PANEL_TL:
+        return x >= 0 && x < PANEL_CORNER_SZ && y >= 0 && y < PANEL_CORNER_SZ;
+    case CRISP_PANEL_TR:
+        return x >= w - PANEL_CORNER_SZ && x < w && y >= 0 && y < PANEL_CORNER_SZ;
+    case CRISP_PANEL_BL:
+        return x >= 0 && x < PANEL_CORNER_SZ && y >= h - PANEL_CORNER_SZ && y < h;
+    case CRISP_PANEL_BR:
+        return x >= w - PANEL_CORNER_SZ && x < w && y >= h - PANEL_CORNER_SZ && y < h;
+    default:
+        return 0;
+    }
+}
+
+int panel_hit_indicator(const gfx_rect_t *c, int x, int y)
+{
+    int sz = 10;
+    if (!c || !g_prefs.panel_indicator || g_prefs.panel_corner == CRISP_PANEL_OFF)
+        return 0;
+    switch (g_prefs.panel_corner) {
+    case CRISP_PANEL_TL:
+        return x >= 0 && x < sz && y >= 0 && y < sz;
+    case CRISP_PANEL_TR:
+        return x >= c->w - sz && x < c->w && y >= 0 && y < sz;
+    case CRISP_PANEL_BL:
+        return x >= 0 && x < sz && y >= c->h - sz && y < c->h;
+    case CRISP_PANEL_BR:
+        return x >= c->w - sz && x < c->w && y >= c->h - sz && y < c->h;
+    default:
+        return 0;
+    }
+}
+
+void panel_draw_indicator(const gfx_rect_t *c)
+{
+    int i;
+    int sz = 7;
+
+    if (!c || !g_prefs.panel_indicator || g_prefs.panel_corner == CRISP_PANEL_OFF)
+        return;
+
+    /* Crisp 7x7 corner dog-ear triangle */
+    switch (g_prefs.panel_corner) {
+    case CRISP_PANEL_TL:
+        for (i = 0; i < sz; i++)
+            gfx_hline(0, i, sz - i);
+        break;
+    case CRISP_PANEL_TR:
+        for (i = 0; i < sz; i++)
+            gfx_hline(c->w - (sz - i), i, sz - i);
+        break;
+    case CRISP_PANEL_BL:
+        for (i = 0; i < sz; i++)
+            gfx_hline(0, c->h - 1 - i, sz - i);
+        break;
+    case CRISP_PANEL_BR:
+        for (i = 0; i < sz; i++)
+            gfx_hline(c->w - (sz - i), c->h - 1 - i, sz - i);
+        break;
+    default:
+        break;
+    }
+}
+
+static void refresh_app_panels(void)
+{
+    ui_win_info_t wins[16];
+    int n, i, j;
+
+    g_napp_panels = 0;
+    n = ui_session_list(wins, 16);
+    if (n < 0)
+        n = 0;
+    for (i = 0; i < n && g_napp_panels < PANEL_MAX_APPS; i++) {
+        int dup = 0;
+        app_panel_entry_t *e;
+        int nopts;
+
+        if (!wins[i].pid)
+            continue;
+        for (j = 0; j < g_napp_panels; j++) {
+            if (g_app_panels[j].pid == wins[i].pid) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        e = &g_app_panels[g_napp_panels];
+        memset(e, 0, sizeof(*e));
+        nopts = crisp_app_panel_read(wins[i].pid, e->app, sizeof(e->app),
+                                     e->opts, CRISP_APP_PANEL_MAX);
+        if (nopts <= 0)
+            continue;
+        e->pid = wins[i].pid;
+        e->nopts = nopts;
+        if (!e->app[0])
+            strncpy(e->app, wins[i].app[0] ? wins[i].app : "App",
+                    sizeof(e->app) - 1);
+        g_napp_panels++;
+    }
+
+    g_tab_labels[0] = "Quick";
+    g_tab_labels[1] = "System";
+    if (g_napp_panels == 1)
+        g_tab_labels[2] = g_app_panels[0].app;
+    else
+        g_tab_labels[2] = "Apps";
+    g_tabs.labels = g_tab_labels;
+    g_tabs.count = (int16_t)(g_napp_panels > 0 ? 3 : 2);
+    if (g_tabs.selected >= g_tabs.count)
+        g_tabs.selected = PTAB_QUICK;
+}
+
+void panel_refresh(void)
+{
+    time_t now;
+    struct tm *tm;
+    sys_netif_info_t ni;
+    sys_procinfo_t procs[16];
+    sys_meminfo_t mi;
+    struct statfs sfs;
+    uint32_t ticks, busy = 0;
+    int nproc, i;
+
+    /* Reload pinned settings */
+    g_npins = crisp_panel_pins_load(g_pins, CRISP_PANEL_PIN_MAX);
+    if (g_npins < 0)
+        g_npins = 0;
+
+    /* Clock */
+    now = time(NULL);
+    tm = localtime(&now);
+    if (tm && strftime(g_clock_str, sizeof(g_clock_str), "%H:%M  %b %d", tm) > 0)
+        ;
+    else
+        strcpy(g_clock_str, "--:--");
+
+    /* Network */
+    memset(&ni, 0, sizeof(ni));
+    if (net_info(&ni) == 0) {
+        char ip[20];
+        g_net_present = ni.present ? 1 : 0;
+        g_net_up = (ni.present && ni.link && ni.up) ? 1 : 0;
+        if (g_net_up) {
+            strcpy(g_net_badge, "NET up");
+            net_format_ip(ni.ip, ip, sizeof(ip));
+            snprintf(g_net_line, sizeof(g_net_line), "Net: %s",
+                     ni.ip ? ip : "link up");
+        } else if (ni.present) {
+            strcpy(g_net_badge, "NET dn");
+            strcpy(g_net_line, "Net: link down");
+        } else {
+            strcpy(g_net_badge, "NET --");
+            strcpy(g_net_line, "Net: no adapter");
+        }
+    } else {
+        g_net_present = 0;
+        g_net_up = 0;
+        strcpy(g_net_badge, "NET --");
+        strcpy(g_net_line, "Net: unavailable");
+    }
+
+    /* System stats */
+    ticks = get_ticks();
+    nproc = crisp_proc_list(procs, 16);
+    if (nproc < 0)
+        nproc = 0;
+    for (i = 0; i < nproc; i++)
+        busy += procs[i].ticks;
+    if (g_last_ticks > 0 && ticks > g_last_ticks) {
+        uint32_t dt = ticks - g_last_ticks;
+        uint32_t db = busy > g_last_busy ? busy - g_last_busy : 0;
+        uint32_t pct = dt ? (db * 100U) / dt : 0;
+        if (pct > 100)
+            pct = 100;
+        snprintf(g_cpu_line, sizeof(g_cpu_line), "CPU: %lu%% busy  (%d procs)",
+                 (unsigned long)pct, nproc);
+    } else {
+        snprintf(g_cpu_line, sizeof(g_cpu_line), "CPU: --%%  (%d procs)", nproc);
+    }
+    g_last_ticks = ticks;
+    g_last_busy = busy;
+
+    memset(&mi, 0, sizeof(mi));
+    meminfo(&mi);
+    g_ram_bar.max = (int32_t)(mi.total_bytes ? mi.total_bytes : 1);
+    g_ram_bar.value = (int32_t)mi.used_bytes;
+    snprintf(g_ram_line, sizeof(g_ram_line), "RAM: %lu / %lu KB",
+             (unsigned long)(mi.used_bytes / 1024UL),
+             (unsigned long)(mi.total_bytes / 1024UL));
+
+    memset(&sfs, 0, sizeof(sfs));
+    if (statfs("/", &sfs) == 0) {
+        snprintf(g_disk_line, sizeof(g_disk_line), "Disk /: %lu / %lu blks",
+                 (unsigned long)(sfs.f_blocks - sfs.f_bfree),
+                 (unsigned long)sfs.f_blocks);
+    } else {
+        strcpy(g_disk_line, "Disk /: unavailable");
+    }
+
+    /* Dynamic open-app panel options */
+    refresh_app_panels();
+}
+
+void panel_close(void)
+{
+    if (g_panel > 0) {
+        ui_timer_cancel(g_panel, DESK_TIMER_PANEL);
+        ui_win_destroy(g_panel);
+        g_panel = 0;
+    }
+}
+
+void panel_open(void)
+{
+    ui_win_desc_t d;
+    int x = 6, y = 6;
+    int corner = g_prefs.panel_corner;
+    int bot_pad;
+
+    if (g_panel > 0)
+        return;
+    if (launch_is_open())
+        launch_close();
+
+    if (corner == CRISP_PANEL_OFF)
+        corner = CRISP_PANEL_TL;
+
+    bot_pad = (!dock_is_hidden() && g_dock > 0) ? (dock_height() + 8) : 6;
+    if (corner == CRISP_PANEL_TR || corner == CRISP_PANEL_BR)
+        x = (int)g_fb.width - PANEL_W - 6;
+    if (corner == CRISP_PANEL_BL || corner == CRISP_PANEL_BR)
+        y = (int)g_fb.height - PANEL_H - bot_pad;
+    if (x < 4) x = 4;
+    if (y < 4) y = 4;
+
+    memset(&g_tabs, 0, sizeof(g_tabs));
+    g_last_ticks = 0;
+    g_last_busy = 0;
+    panel_refresh();
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_OVERLAY;
+    d.x = (int16_t)x;
+    d.y = (int16_t)y;
+    d.w = PANEL_W;
+    d.h = PANEL_H;
+    g_panel = ui_win_create(&d);
+    if (g_panel > 0)
+        ui_timer_set(g_panel, DESK_TIMER_PANEL, 1000);
+}
+
+void panel_toggle(void)
+{
+    if (g_panel > 0)
+        panel_close();
+    else
+        panel_open();
+}
+
+void panel_poll_corner(void)
+{
+    mouse_state_t ms;
+    int inside;
+
+    if (g_prefs.panel_corner == CRISP_PANEL_OFF) {
+        g_corner_dwell = 0;
+        return;
+    }
+    if (mouse_get(&ms) != 0)
+        return;
+    inside = in_corner_zone(ms.x, ms.y);
+    if (g_panel > 0 || launch_is_open()) {
+        if (inside)
+            g_corner_armed = 0;
+        g_corner_dwell = 0;
+        return;
+    }
+    if (!inside) {
+        g_corner_dwell = 0;
+        g_corner_armed = 1;
+        return;
+    }
+    if (!g_corner_armed || ms.buttons != 0) {
+        g_corner_dwell = 0;
+        return;
+    }
+    g_corner_dwell++;
+    if (g_corner_dwell >= PANEL_DWELL_TKS) {
+        g_corner_dwell = 0;
+        g_corner_armed = 0;
+        panel_open();
+    }
+}
+
+/* ---- Pinned quick-setting lookup & mutation ---- */
+
+static const crisp_panel_setting_t *find_catalog(const char *id)
+{
+    const crisp_panel_setting_t *cat = 0;
+    int n = crisp_panel_settings_catalog(&cat);
+    int i;
+    for (i = 0; i < n; i++) {
+        if (strcmp(cat[i].id, id) == 0)
+            return &cat[i];
+    }
+    return 0;
+}
+
+static int setting_toggle_val(const char *id)
+{
+    if (strcmp(id, "dock_autohide") == 0)
+        return g_prefs.dock_autohide;
+    if (strcmp(id, "dock_icon") == 0)
+        return g_prefs.dock_icon == CRISP_DOCK_ICON_16;
+    if (strcmp(id, "title_side") == 0)
+        return g_prefs.title_side;
+    return 0;
+}
+
+static const char *setting_cycle_text(const char *id)
+{
+    if (strcmp(id, "wallpaper") == 0) {
+        int v = g_prefs.wallpaper;
+        if (v < 0 || v >= GFX_PAT_COUNT) v = 0;
+        return g_wall_short[v];
+    }
+    if (strcmp(id, "mouse_speed") == 0) {
+        int v = g_prefs.mouse_speed;
+        if (v < 0 || v > 3) v = 1;
+        return g_mouse_labs[v];
+    }
+    if (strcmp(id, "title_dbl") == 0) {
+        int v = g_prefs.title_dbl;
+        if (v < 0 || v > 2) v = 0;
+        return g_dbl_labs[v];
+    }
+    return "?";
+}
+
+static void setting_activate(const char *id)
+{
+    int dirty = 0;
+
+    if (strcmp(id, "dock_autohide") == 0) {
+        g_prefs.dock_autohide = !g_prefs.dock_autohide;
+        dirty = 1;
+    } else if (strcmp(id, "dock_icon") == 0) {
+        g_prefs.dock_icon = (g_prefs.dock_icon == CRISP_DOCK_ICON_16)
+                            ? CRISP_DOCK_ICON_32 : CRISP_DOCK_ICON_16;
+        dirty = 1;
+    } else if (strcmp(id, "title_side") == 0) {
+        g_prefs.title_side = !g_prefs.title_side;
+        dirty = 1;
+    } else if (strcmp(id, "wallpaper") == 0) {
+        g_prefs.wallpaper = (g_prefs.wallpaper + 1) % GFX_PAT_COUNT;
+        dirty = 1;
+    } else if (strcmp(id, "mouse_speed") == 0) {
+        g_prefs.mouse_speed = (g_prefs.mouse_speed + 1) % 4;
+        dirty = 1;
+    } else if (strcmp(id, "title_dbl") == 0) {
+        g_prefs.title_dbl = (g_prefs.title_dbl + 1) % 3;
+        dirty = 1;
+    } else if (strcmp(id, "sound_beep") == 0) {
+        crisp_beep();
+    }
+
+    if (dirty) {
+        crisp_desk_prefs_save(&g_prefs);
+        desk_prefs_reload(1);
+    }
+}
+
+/* ---- Layout helpers ---- */
+
+static void header_rects(const gfx_rect_t *c, gfx_rect_t *cfg_r, gfx_rect_t *close_r)
+{
+    close_r->w = 18;
+    close_r->h = 16;
+    close_r->x = (int16_t)(c->w - 22);
+    close_r->y = 3;
+
+    cfg_r->w = 30;
+    cfg_r->h = 16;
+    cfg_r->x = (int16_t)(close_r->x - 34);
+    cfg_r->y = 3;
+}
+
+static void tabs_rect(const gfx_rect_t *c, gfx_rect_t *r)
+{
+    r->x = 6;
+    r->y = 25;
+    r->w = (int16_t)(c->w - 12);
+    r->h = 18;
+}
+
+static const struct {
+    const char *label;
+    const char *path;
+    const char *name;
+} g_shortcuts[] = {
+    { "Term",  "/bin/terminal", "terminal" },
+    { "Files", "/bin/files",    "files"    },
+    { "Edit",  "/bin/editor",   "editor"   },
+    { "Mon",   "/bin/monitor",  "monitor"  }
+};
+
+/* ---- Drawing ---- */
+
+static void draw_quick_tab(const gfx_rect_t *c)
+{
+    int i, y = 48;
+    int shown = 0;
+    gfx_rect_t r;
+
+    for (i = 0; i < g_npins && shown < PANEL_QUICK_MAX; i++) {
+        const crisp_panel_setting_t *s = find_catalog(g_pins[i]);
+        if (!s)
+            continue;
+        if (s->kind == CRISP_POPT_TOGGLE) {
+            ui_checkbox_t cb;
+            memset(&cb, 0, sizeof(cb));
+            cb.label = s->label;
+            cb.checked = setting_toggle_val(s->id) ? 1 : 0;
+            r.x = 8;
+            r.y = (int16_t)y;
+            r.w = 12;
+            r.h = 12;
+            ui_w_checkbox_draw(&r, &cb);
+        } else if (s->kind == CRISP_POPT_CYCLE) {
+            char valbuf[24];
+            gfx_draw_text(8, y + 1, s->label);
+            snprintf(valbuf, sizeof(valbuf), "%s >", setting_cycle_text(s->id));
+            r.x = (int16_t)(c->w - 92);
+            r.y = (int16_t)(y - 1);
+            r.w = 84;
+            r.h = 15;
+            ui_draw_button(&r, valbuf, 0);
+        } else {
+            gfx_draw_text(8, y + 1, s->label);
+            r.x = (int16_t)(c->w - 64);
+            r.y = (int16_t)(y - 1);
+            r.w = 56;
+            r.h = 15;
+            ui_draw_button(&r, "Run", 0);
+        }
+        y += 18;
+        shown++;
+    }
+    if (shown == 0)
+        gfx_draw_text(8, y, "No quick settings pinned.");
+
+    /* Network strip */
+    gfx_hline(6, 144, c->w - 12);
+    gfx_draw_text(8, 151, g_net_line);
+    if (g_net_present) {
+        r.x = (int16_t)(c->w - 50);
+        r.y = 148;
+        r.w = 42;
+        r.h = 16;
+        ui_draw_button(&r, "DHCP", 0);
+    }
+
+    /* Quick app shortcuts */
+    gfx_hline(6, 169, c->w - 12);
+    {
+        int bw = (c->w - 16 - 3 * 4) / 4;
+        for (i = 0; i < 4; i++) {
+            r.x = (int16_t)(8 + i * (bw + 4));
+            r.y = 175;
+            r.w = (int16_t)bw;
+            r.h = 18;
+            ui_draw_button(&r, g_shortcuts[i].label, 0);
+        }
+    }
+}
+
+static void draw_system_tab(const gfx_rect_t *c)
+{
+    gfx_rect_t bar, btn;
+    int y = 50;
+
+    gfx_draw_bold(8, y, "System Status");
+    y += 18;
+    gfx_draw_text(8, y, g_cpu_line);
+    y += 18;
+    gfx_draw_text(8, y, g_ram_line);
+    y += 16;
+    bar.x = 8;
+    bar.y = (int16_t)y;
+    bar.w = (int16_t)(c->w - 16);
+    bar.h = 12;
+    ui_w_progress_draw(&bar, &g_ram_bar);
+    y += 20;
+    gfx_draw_text(8, y, g_disk_line);
+    y += 18;
+    gfx_draw_text(8, y, g_net_line);
+
+    btn.x = 8;
+    btn.y = (int16_t)(c->h - 24);
+    btn.w = 104;
+    btn.h = 18;
+    ui_draw_button(&btn, "Open Monitor", 0);
+}
+
+static void draw_apps_tab(const gfx_rect_t *c)
+{
+    int i, j, y = 48;
+    gfx_rect_t r;
+
+    if (g_napp_panels <= 0) {
+        gfx_draw_text(8, y, "No open app options.");
+        return;
+    }
+    for (i = 0; i < g_napp_panels && y < c->h - 16; i++) {
+        app_panel_entry_t *e = &g_app_panels[i];
+        gfx_draw_bold(8, y, e->app);
+        y += 15;
+        for (j = 0; j < e->nopts && y < c->h - 14; j++) {
+            crisp_app_panel_opt_t *o = &e->opts[j];
+            if (o->kind == CRISP_POPT_TOGGLE) {
+                ui_checkbox_t cb;
+                memset(&cb, 0, sizeof(cb));
+                cb.label = o->label;
+                cb.checked = o->value ? 1 : 0;
+                r.x = 12;
+                r.y = (int16_t)y;
+                r.w = 12;
+                r.h = 12;
+                ui_w_checkbox_draw(&r, &cb);
+            } else {
+                r.x = 12;
+                r.y = (int16_t)(y - 1);
+                r.w = (int16_t)(c->w - 24);
+                r.h = 16;
+                ui_draw_button(&r, o->label, 0);
+            }
+            y += 18;
+        }
+        if (i + 1 < g_napp_panels && y < c->h - 16) {
+            gfx_hline(8, y, c->w - 16);
+            y += 5;
+        }
+    }
+}
+
+void panel_draw(void)
+{
+    gfx_rect_t c, cfg_r, close_r, tr, badge;
+
+    if (g_panel <= 0)
+        return;
+    if (ui_win_begin_draw(g_panel) != 0)
+        return;
+    if (ui_win_content(g_panel, &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_rect_t fill = { 0, 0, c.w, c.h };
+        gfx_fill_rect(&fill, GFX_PAT_WHITE);
+
+        /* Persistent Header */
+        gfx_draw_bold(8, 5, g_clock_str);
+        header_rects(&c, &cfg_r, &close_r);
+
+        badge.w = 46;
+        badge.h = 14;
+        badge.x = (int16_t)(cfg_r.x - badge.w - 4);
+        badge.y = 4;
+        if (g_net_up) {
+            gfx_fill_rect(&badge, GFX_PAT_BLACK);
+            gfx_draw_text_ex(badge.x + 4, badge.y + 2, g_net_badge, -1,
+                             UI_FONT_BODY, GFX_TEXT_INVERT);
+        } else {
+            gfx_frame_rect(&badge);
+            gfx_draw_text(badge.x + 4, badge.y + 2, g_net_badge);
+        }
+
+        ui_draw_button(&cfg_r, "Cfg", 0);
+        ui_draw_button(&close_r, "x", 0);
+        gfx_hline(4, 22, c.w - 8);
+
+        /* Tabs */
+        tabs_rect(&c, &tr);
+        ui_w_tabs_draw(&tr, &g_tabs);
+
+        /* Active tab body */
+        if (g_tabs.selected == PTAB_QUICK)
+            draw_quick_tab(&c);
+        else if (g_tabs.selected == PTAB_SYSTEM)
+            draw_system_tab(&c);
+        else
+            draw_apps_tab(&c);
+    } while (ui_win_more_draw(g_panel));
+    ui_win_end_draw();
+}
+
+/* ---- Event handling ---- */
+
+static void click_quick_tab(const gfx_rect_t *c, int x, int y)
+{
+    int i, row_y = 48, shown = 0;
+    gfx_rect_t r;
+
+    for (i = 0; i < g_npins && shown < PANEL_QUICK_MAX; i++) {
+        const crisp_panel_setting_t *s = find_catalog(g_pins[i]);
+        if (!s)
+            continue;
+        if (y >= row_y - 2 && y < row_y + 16 && x >= 6 && x < c->w - 6) {
+            setting_activate(s->id);
+            panel_refresh();
+            if (g_panel > 0)
+                ui_win_invalidate(g_panel, 0);
+            return;
+        }
+        row_y += 18;
+        shown++;
+    }
+
+    if (g_net_present) {
+        r.x = (int16_t)(c->w - 50);
+        r.y = 148;
+        r.w = 42;
+        r.h = 16;
+        if (gfx_rect_contains(&r, x, y)) {
+            net_dhcp_start();
+            panel_refresh();
+            if (g_panel > 0)
+                ui_win_invalidate(g_panel, 0);
+            return;
+        }
+    }
+
+    {
+        int bw = (c->w - 16 - 3 * 4) / 4;
+        for (i = 0; i < 4; i++) {
+            r.x = (int16_t)(8 + i * (bw + 4));
+            r.y = 175;
+            r.w = (int16_t)bw;
+            r.h = 18;
+            if (gfx_rect_contains(&r, x, y)) {
+                panel_close();
+                desk_launch_path(g_shortcuts[i].path, g_shortcuts[i].name);
+                dock_rebuild();
+                return;
+            }
+        }
+    }
+}
+
+static void click_system_tab(const gfx_rect_t *c, int x, int y)
+{
+    gfx_rect_t btn = { 8, (int16_t)(c->h - 24), 104, 18 };
+    if (gfx_rect_contains(&btn, x, y)) {
+        panel_close();
+        desk_launch_path("/bin/monitor", "monitor");
+        dock_rebuild();
+    }
+}
+
+static void click_apps_tab(const gfx_rect_t *c, int x, int y)
+{
+    int i, j, row_y = 48;
+
+    for (i = 0; i < g_napp_panels && row_y < c->h - 16; i++) {
+        app_panel_entry_t *e = &g_app_panels[i];
+        row_y += 15;
+        for (j = 0; j < e->nopts && row_y < c->h - 14; j++) {
+            if (y >= row_y - 2 && y < row_y + 16 && x >= 8 && x < c->w - 8) {
+                ipc_msg_t msg;
+                crisp_app_panel_opt_t *o = &e->opts[j];
+                uint8_t next_val = (o->kind == CRISP_POPT_TOGGLE) ? (uint8_t)!o->value : 0;
+                memset(&msg, 0, sizeof(msg));
+                msg.type = CRISP_IPC_PANEL_OPT;
+                msg.a = o->id;
+                msg.b = next_val;
+                if (o->kind == CRISP_POPT_TOGGLE)
+                    o->value = next_val;
+                ipc_send(e->pid, &msg);
+                ui_win_invalidate(g_panel, 0);
+                return;
+            }
+            row_y += 18;
+        }
+        if (i + 1 < g_napp_panels)
+            row_y += 5;
+    }
+}
+
+void panel_event(const ui_event_t *ev)
+{
+    gfx_rect_t c, cfg_r, close_r, tr;
+
+    if (!ev || g_panel <= 0)
+        return;
+    if (ev->type == UI_EV_CLOSE ||
+        (ev->type == UI_EV_KEY && ev->key == UI_KEY_ESC)) {
+        panel_close();
+        return;
+    }
+    if (ev->type == UI_EV_TIMER && ev->win == (uint16_t)g_panel &&
+        ev->key == DESK_TIMER_PANEL) {
+        panel_refresh();
+        ui_win_invalidate(g_panel, 0);
+        ui_timer_set(g_panel, DESK_TIMER_PANEL, 1000);
+        return;
+    }
+    if (ev->win != (uint16_t)g_panel)
+        return;
+    if (ui_win_content(g_panel, &c) != 0)
+        return;
+
+    tabs_rect(&c, &tr);
+    if (ui_w_tabs_event(&tr, &g_tabs, ev)) {
+        ui_win_invalidate(g_panel, 0);
+        return;
+    }
+
+    if (ev->type == UI_EV_MOUSE_UP) {
+        header_rects(&c, &cfg_r, &close_r);
+        if (gfx_rect_contains(&close_r, ev->x, ev->y)) {
+            panel_close();
+            return;
+        }
+        if (gfx_rect_contains(&cfg_r, ev->x, ev->y)) {
+            panel_close();
+            desk_launch_path("/bin/settings", "settings");
+            dock_rebuild();
+            return;
+        }
+        if (g_tabs.selected == PTAB_QUICK)
+            click_quick_tab(&c, ev->x, ev->y);
+        else if (g_tabs.selected == PTAB_SYSTEM)
+            click_system_tab(&c, ev->x, ev->y);
+        else
+            click_apps_tab(&c, ev->x, ev->y);
+    }
+}

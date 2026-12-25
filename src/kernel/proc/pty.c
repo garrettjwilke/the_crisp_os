@@ -233,7 +233,7 @@ int pty_master_read(int idx, void *buf, uint32_t len)
     pty_note_master(p);
     /* Non-blocking: GUI Terminal polls the master. */
     while (got < len && p->out_n > 0) {
-        uint8_t c;
+        uint8_t c = 0;
         ring_get(p->out_buf, &p->out_r, &p->out_n, &c);
         dst[got++] = c;
     }
@@ -290,7 +290,7 @@ int pty_slave_read(int idx, void *buf, uint32_t len)
             return -1;
     }
     while (got < len && p->in_n > 0) {
-        uint8_t c;
+        uint8_t c = 0;
         ring_get(p->in_buf, &p->in_r, &p->in_n, &c);
         dst[got++] = c;
         if (!p->raw)

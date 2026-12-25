@@ -818,6 +818,29 @@ static void rename_sel(void)
     load_dir();
 }
 
+enum {
+    POPT_LIST_VIEW = 1,
+    POPT_EMPTY_TRASH = 2
+};
+
+static void publish_panel_opts(void)
+{
+    crisp_app_panel_opt_t opts[2];
+
+    memset(opts, 0, sizeof(opts));
+    opts[0].id = POPT_LIST_VIEW;
+    opts[0].kind = CRISP_POPT_TOGGLE;
+    opts[0].value = g_icon_view ? 0 : 1;
+    strcpy(opts[0].label, "List view");
+
+    opts[1].id = POPT_EMPTY_TRASH;
+    opts[1].kind = CRISP_POPT_ACTION;
+    opts[1].value = 0;
+    strcpy(opts[1].label, "Empty Trash");
+
+    crisp_app_panel_publish("Files", opts, 2);
+}
+
 static void handle_menu(uint16_t id)
 {
     if (id == CMD_OPEN)
@@ -842,10 +865,12 @@ static void handle_menu(uint16_t id)
         g_icon_view = 1;
         g_top = 0;
         refresh_menus();
+        publish_panel_opts();
     } else if (id == CMD_VIEW_LIST) {
         g_icon_view = 0;
         g_top = 0;
         refresh_menus();
+        publish_panel_opts();
     }
 }
 
@@ -912,9 +937,27 @@ int main(int argc, char **argv)
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
     refresh_menus();
     ui_win_menu_show(g_win, 1);
+    publish_panel_opts();
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        uint16_t pid_opt;
+        uint8_t pval;
+        int got = ui_wait_event_timeout(&ev, 200);
+
+        while (crisp_app_panel_poll(&pid_opt, &pval)) {
+            if (pid_opt == POPT_LIST_VIEW) {
+                g_icon_view = pval ? 0 : 1;
+                g_top = 0;
+                refresh_menus();
+                publish_panel_opts();
+                ui_win_invalidate(g_win, 0);
+            } else if (pid_opt == POPT_EMPTY_TRASH) {
+                empty_trash();
+                refresh_menus();
+                ui_win_invalidate(g_win, 0);
+            }
+        }
+        if (got <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE)
             break;
@@ -1026,6 +1069,7 @@ int main(int argc, char **argv)
             ui_win_invalidate(g_win, 0);
         }
     }
+    crisp_app_panel_clear();
     ui_win_destroy(g_win);
     ui_shutdown();
     return 0;

@@ -25,6 +25,7 @@ gfx_info_t g_fb;
 
 static uint32_t g_prefs_mtime;
 static int g_dsel = -1;
+static int g_panel_hotkey_reg;
 
 enum { DI_DISK = 0, DI_HOME, DI_TRASH, DI_COUNT };
 
@@ -165,6 +166,17 @@ void desk_launch_path(const char *path, const char *name)
         crisp_launch_uses_bump(name);
 }
 
+static void sync_panel_hotkey(void)
+{
+    if (g_panel_hotkey_reg == g_prefs.panel_hotkey)
+        return;
+    if (g_panel_hotkey_reg > 0)
+        ui_hotkey_unregister((uint16_t)g_panel_hotkey_reg, UI_MOD_CMD);
+    g_panel_hotkey_reg = g_prefs.panel_hotkey;
+    if (g_panel_hotkey_reg > 0)
+        ui_hotkey_register((uint16_t)g_panel_hotkey_reg, UI_MOD_CMD);
+}
+
 void desk_prefs_reload(int apply_theme)
 {
     int old_icon = g_prefs.dock_icon;
@@ -173,6 +185,7 @@ void desk_prefs_reload(int apply_theme)
     if (apply_theme)
         crisp_desk_prefs_apply(&g_prefs);
     g_prefs_mtime = prefs_mtime();
+    sync_panel_hotkey();
     if (g_dock > 0 && old_icon != g_prefs.dock_icon) {
         apps_popup_close();
         ui_float_label_hide();
@@ -186,14 +199,15 @@ void desk_prefs_reload(int apply_theme)
         ui_win_invalidate(g_desk, 0);
     if (g_dock > 0 && !dock_is_hidden())
         ui_win_invalidate(g_dock, 0);
+    if (g_panel > 0) {
+        panel_refresh();
+        ui_win_invalidate(g_panel, 0);
+    }
 }
 
 void desk_draw(void)
 {
     gfx_rect_t c;
-    char clock[16];
-    time_t now;
-    struct tm *tm;
 
     if (g_desk <= 0)
         return;
@@ -218,18 +232,14 @@ void desk_draw(void)
                 gfx_draw_icon_label(cx, ly, desk_icon_name(i), i == g_dsel);
             }
         }
-        if (g_prefs.clock) {
-            now = time(NULL);
-            tm = localtime(&now);
-            if (tm && strftime(clock, sizeof(clock), "%H:%M", tm) > 0)
-                gfx_draw_icon_label(8 + gfx_measure_text(clock) / 2, 8, clock, 0);
-        }
+        panel_draw_indicator(&c);
     } while (ui_win_more_draw(g_desk));
     ui_win_end_draw();
 }
 
 void desk_event(const ui_event_t *ev)
 {
+    gfx_rect_t c;
     int hit;
 
     if (!ev || ev->win != (uint16_t)g_desk)
@@ -240,6 +250,11 @@ void desk_event(const ui_event_t *ev)
     }
     if (ev->type != UI_EV_MOUSE_DOWN && ev->type != UI_EV_DOUBLE_CLICK)
         return;
+    if (ev->type == UI_EV_MOUSE_DOWN && ui_win_content(g_desk, &c) == 0 &&
+        panel_hit_indicator(&c, ev->x, ev->y)) {
+        panel_toggle();
+        return;
+    }
     hit = desk_hit_icon(ev->x, ev->y);
     if (ev->type == UI_EV_MOUSE_DOWN) {
         desk_select(hit);
@@ -268,6 +283,8 @@ static void draw_all(void)
             apps_popup_draw();
         else if (ids[i] == g_launch)
             launch_draw();
+        else if (ids[i] == g_panel)
+            panel_draw();
     }
 }
 
@@ -307,17 +324,22 @@ int main(int argc, char **argv)
     dock_create();
     ui_hotkey_register(' ', UI_MOD_CMD);
     ui_hotkey_register('q', UI_MOD_CMD);
+    sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
-    ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
+    ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
 
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
             continue;
         if (ev.type == UI_EV_HOTKEY) {
-            if (ev.key == ' ' || ev.key == 0)
+            if (ev.key == ' ' || ev.key == 0) {
+                panel_close();
                 launch_toggle();
-            else if (ev.key == 'q' || ev.key == 'Q')
+            } else if (g_panel_hotkey_reg > 0 && ev.key == (uint16_t)g_panel_hotkey_reg) {
+                panel_toggle();
+            } else if (ev.key == 'q' || ev.key == 'Q') {
                 g_quit = 1;
+            }
             continue;
         }
         if (ev.type == UI_EV_TIMER && ev.win == (uint16_t)g_desk) {
@@ -327,19 +349,24 @@ int main(int argc, char **argv)
                     desk_prefs_reload(1);
                 dock_refresh_running();
                 ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
-            } else if (ev.key == DESK_TIMER_CLOCK) {
-                if (g_prefs.clock && g_desk > 0) {
-                    gfx_rect_t cr = { 4, 6, 56, 16 };
-                    ui_win_invalidate(g_desk, &cr);
-                }
-                ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
             } else if (ev.key == DESK_TIMER_AUTOHIDE) {
                 dock_autohide_tick();
+            } else if (ev.key == DESK_TIMER_CORNER) {
+                panel_poll_corner();
+                ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
             }
             continue;
         }
         if (launch_is_open()) {
             launch_event(&ev);
+            if (ev.type == UI_EV_REDRAW)
+                draw_all();
+            continue;
+        }
+        if (panel_is_open() &&
+            (ev.win == (uint16_t)g_panel || ev.type == UI_EV_CLOSE ||
+             (ev.type == UI_EV_KEY && ev.key == UI_KEY_ESC))) {
+            panel_event(&ev);
             if (ev.type == UI_EV_REDRAW)
                 draw_all();
             continue;
@@ -368,6 +395,7 @@ int main(int argc, char **argv)
 
     apps_popup_close();
     ui_float_label_hide();
+    panel_close();
     launch_close();
     ui_shutdown();
     return 0;
