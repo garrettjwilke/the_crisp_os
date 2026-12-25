@@ -91,6 +91,12 @@
 #define GFX_FONT_TERMINUS_14  4
 #define GFX_FONT_CURRENT      (-1)
 
+/* Semantic UI typography roles */
+#define UI_FONT_BODY          GFX_FONT_GENEVA_9
+#define UI_FONT_HEADER        GFX_FONT_GENEVA_12
+#define UI_FONT_CHROME        GFX_FONT_CHICAGO_12
+#define UI_FONT_MONO          GFX_FONT_MONACO_9
+
 /* Font info flags */
 #define GFX_FONT_F_MONO       (1U << 0)
 #define GFX_FONT_F_SERIF      (1U << 1)
@@ -243,6 +249,11 @@ typedef struct {
     uint16_t grow_size;
     uint16_t pad;
     uint16_t scrollbar_w;
+    uint16_t header_font_h;
+    uint16_t body_font;
+    uint16_t header_font;
+    uint16_t chrome_font;
+    uint16_t mono_font;
 } ui_metrics_t;
 
 typedef struct {

@@ -27,6 +27,16 @@ int      gfx_get_font(void);
 int      gfx_font_height(void);
 int      gfx_draw_text_ex(int x, int y, const char *s, int len, int font_id, uint32_t style);
 int      gfx_measure_text_ex(const char *s, int len, int font_id, uint32_t style);
+
+static inline int gfx_draw_bold(int x, int y, const char *s)
+{
+    return gfx_draw_text_ex(x, y, s, -1, UI_FONT_BODY, GFX_TEXT_BOLD);
+}
+
+static inline int gfx_draw_header(int x, int y, const char *s)
+{
+    return gfx_draw_text_ex(x, y, s, -1, UI_FONT_HEADER, GFX_TEXT_BOLD);
+}
 int      rt_layout(rt_doc_t *doc, int width);
 int      rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);
 int      rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y);

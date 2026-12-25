@@ -94,7 +94,7 @@ static void launcher_btn_rect(const gfx_rect_t *c, int idx, gfx_rect_t *out)
     int bw = (c->w - (cols - 1) * gap) / cols;
     int col = idx % cols;
     int row = idx / cols;
-    int top_y = g_m.font_h + g_m.pad + 1 + g_m.pad;
+    int top_y = g_m.header_font_h + g_m.pad + 1 + g_m.pad;
     out->x = (int16_t)(col * (bw + gap));
     out->y = (int16_t)(top_y + row * (g_m.button_h + gap));
     out->w = (int16_t)bw;
@@ -139,11 +139,11 @@ static void draw_main_window(void)
     }
 
     do {
-        int sep_top = g_m.font_h + g_m.pad;
+        int sep_top = g_m.header_font_h + g_m.pad;
         int status_y = c.h - g_m.font_h;
         int sep_bot = status_y - g_m.pad;
 
-        gfx_draw_text(0, 0, "Window type testbed (click to open/raise):");
+        gfx_draw_header(0, 0, "Window type testbed");
         gfx_separator(0, sep_top, c.w, GFX_SEP_GRAY);
 
         for (i = 0; i < LAUNCHER_COUNT; i++) {
@@ -251,7 +251,7 @@ static void draw_settings_window(void)
     }
 
     do {
-        gfx_draw_text(0, 0, "Fixed-size Settings window");
+        gfx_draw_header(0, 0, "Fixed-size Settings window");
         gfx_separator(0, 18, c.w, GFX_SEP_DOUBLE | GFX_SEP_GRAY);
 
         box.x = 0;
@@ -259,7 +259,7 @@ static void draw_settings_window(void)
         box.w = c.w;
         box.h = 44;
         gfx_box(&box, GFX_BOX_INSET, GFX_PAT_LTGRAY);
-        gfx_draw_text(8, 34, "Close + Minimize only.");
+        gfx_draw_bold(8, 34, "Close + Minimize only.");
         gfx_draw_text(8, 50, "No resize grip.");
 
         gfx_draw_text(0, 78, "Fill patterns:");
@@ -896,7 +896,7 @@ int main(int argc, char **argv)
     desc.x = 12;
     desc.y = 12;
     desc.w = 316;
-    desc.h = 212;
+    desc.h = 200;
     desc.title = "crisp-gui-lab";
     g_main = ui_win_create(&desc);
     if (g_main < 0) {

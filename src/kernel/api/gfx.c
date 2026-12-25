@@ -29,7 +29,7 @@ static gfx_rect_t g_clip_stack[GFX_CLIP_STACK_MAX];
 static int        g_clip_sp;
 static int        g_ox;
 static int        g_oy;
-static int        g_font_id = GFX_FONT_CHICAGO_12;
+static int        g_font_id = UI_FONT_BODY;
 
 /* Active draw target: offscreen backbuffer when enabled, else live framebuffer */
 static inline uint8_t *draw_base(void)
@@ -49,7 +49,7 @@ void gfx_init(const fb_info_t *fb)
     g_clip_sp = 0;
     gfx_reset_clip();
     font_init();
-    g_font_id = GFX_FONT_CHICAGO_12;
+    g_font_id = UI_FONT_BODY;
 }
 
 int gfx_backbuffer_enable(uint16_t pid)

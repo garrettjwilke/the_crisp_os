@@ -154,8 +154,10 @@ void font_init(void)
     t->font.advance = NULL;
     t->font.bitmap = &font_terminus_8x14[0][0];
 
-    /* Eagerly load Chicago 12 so window chrome is instant */
+    /* Eagerly load core ROM UI fonts (Chicago 12 chrome, Geneva 9 body, Geneva 12 header) */
     (void)load_rom_slot(&g_slots[GFX_FONT_CHICAGO_12]);
+    (void)load_rom_slot(&g_slots[GFX_FONT_GENEVA_9]);
+    (void)load_rom_slot(&g_slots[GFX_FONT_GENEVA_12]);
 }
 
 static bool has_cfnt_ext(const char *name)

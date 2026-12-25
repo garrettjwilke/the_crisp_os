@@ -570,7 +570,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int strip_w = title_btn_strip_width(w);
         char clipped[UI_TITLE_MAX + 1];
 
-        gfx_set_font(GFX_FONT_CHICAGO_12);
+        gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
         font_h = gfx_font_height();
         text_y = title_y + (th - 1 - font_h) / 2;
 
@@ -1182,6 +1182,7 @@ void ui_get_work_area(gfx_rect_t *out)
 
 void ui_get_metrics(ui_metrics_t *out)
 {
+    gfx_font_info_t fi;
     if (!out)
         return;
     out->border = UI_BORDER;
@@ -1189,7 +1190,12 @@ void ui_get_metrics(ui_metrics_t *out)
     out->slim_title_h = UI_SLIM_TITLE_H;
     out->content_margin = UI_CONTENT_MARGIN;
     out->button_h = UI_BUTTON_H;
-    out->font_h = (uint16_t)gfx_font_height();
+    out->font_h = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (uint16_t)fi.height : UI_FONT_H;
+    out->header_font_h = (gfx_font_info(UI_FONT_HEADER, &fi) == 0) ? (uint16_t)fi.height : 15;
+    out->body_font = UI_FONT_BODY;
+    out->header_font = UI_FONT_HEADER;
+    out->chrome_font = UI_FONT_CHROME;
+    out->mono_font = UI_FONT_MONO;
     out->grow_size = UI_GROW_SIZE;
     out->pad = UI_PAD;
     out->scrollbar_w = UI_SCROLLBAR_W;
@@ -2095,14 +2101,19 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
     if ((flags & UI_BUTTON_DEFAULT) && r->w > 6 && h > 6)
         gfx_frame_rect(r->x + 2, r->y + 2, r->w - 4, h - 4);
     if (label) {
-        int saved_font = gfx_get_font();
-        gfx_set_font(GFX_FONT_CHICAGO_12);
-        tw = gfx_measure_text(label);
-        th = gfx_font_height();
+        gfx_text_req_t req;
+        gfx_font_info_t fi;
+        req.font_id = UI_FONT_BODY;
+        req.len = -1;
+        req.style = (flags & UI_BUTTON_DEFAULT) ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL;
+        req.text = label;
+        tw = gfx_measure_text_ex(&req);
+        th = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (int)fi.height : UI_FONT_H;
         tx = r->x + (r->w - tw) / 2;
         ty = r->y + (h - th) / 2;
-        gfx_draw_text(tx, ty, label, 0);
-        gfx_set_font(saved_font);
+        req.x = (int16_t)tx;
+        req.y = (int16_t)ty;
+        gfx_draw_text_ex(&req);
     }
     if (flags & UI_BUTTON_PRESSED)
         gfx_invert_rect(r->x, r->y, r->w, h);

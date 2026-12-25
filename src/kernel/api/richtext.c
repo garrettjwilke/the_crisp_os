@@ -11,20 +11,16 @@
 
 static int rt_default_font(uint8_t kind)
 {
-    int id;
     switch (kind) {
     case RT_BLK_H1:
-        id = font_find("Helvetica 18");
-        return id >= 0 ? id : GFX_FONT_CHICAGO_12;
     case RT_BLK_H2:
-        id = font_find("Helvetica 14");
-        return id >= 0 ? id : GFX_FONT_CHICAGO_12;
+        return UI_FONT_HEADER;
     case RT_BLK_H3:
-        return GFX_FONT_CHICAGO_12;
+        return UI_FONT_BODY;
     case RT_BLK_CODE:
-        return GFX_FONT_TERMINUS_14;
+        return UI_FONT_MONO;
     default:
-        return GFX_FONT_GENEVA_12;
+        return UI_FONT_BODY;
     }
 }
 
@@ -38,8 +34,7 @@ static int rt_span_font(const rt_block_t *blk, const rt_span_t *sp)
 static uint32_t rt_span_style(const rt_block_t *blk, const rt_span_t *sp, uint16_t hover_link)
 {
     uint32_t st = (uint32_t)sp->style;
-    if (blk->kind == RT_BLK_H1 && sp->font_id == 0xFF &&
-        rt_default_font(RT_BLK_H1) == GFX_FONT_CHICAGO_12)
+    if ((blk->kind == RT_BLK_H1 || blk->kind == RT_BLK_H3) && sp->font_id == 0xFF)
         st |= GFX_TEXT_BOLD;
     if (sp->link_id != 0) {
         st |= GFX_TEXT_UNDERLINE;
