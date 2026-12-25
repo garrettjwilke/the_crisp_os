@@ -21,7 +21,7 @@
 #define UI_BTN_GAP          3
 #define UI_TITLE_BTN_SIDE   0             /* 0 = left, 1 = right */
 #define UI_TITLE_DBLCLICK   1             /* 0 = none, 1 = shade, 2 = maximize */
-#define UI_GROW_SIZE        11
+#define UI_GROW_SIZE        0
 #define UI_TITLE_INVERT     0             /* plain white title bar */
 #define UI_WIN_DEFAULT_X    48
 #define UI_WIN_DEFAULT_Y    40
@@ -29,7 +29,7 @@
 #define UI_WIN_DEFAULT_H    180
 #define UI_FONT_W           6
 #define UI_FONT_H           12
-#define UI_CONTENT_MARGIN   10
+#define UI_CONTENT_MARGIN   4
 #define UI_BUTTON_H         18
 #define UI_BUTTON_PAD_X     12
 #define UI_BOX_PAD          6

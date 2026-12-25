@@ -858,17 +858,6 @@ static bool hit_title(const ui_win_t *w, int16_t x, int16_t y)
            y >= w->y && y < w->y + bw + th;
 }
 
-static bool hit_grow(const ui_win_t *w, int16_t x, int16_t y)
-{
-    int bw;
-    if (!(w->flags & UI_WF_RESIZABLE) || w->shaded)
-        return false;
-    bw = win_border_w(w);
-    return x >= w->x + w->w - bw - UI_GROW_SIZE &&
-           y >= w->y + w->h - bw - UI_GROW_SIZE &&
-           x < w->x + w->w && y < w->y + w->h;
-}
-
 #define RSZ_L 1
 #define RSZ_R 2
 #define RSZ_T 4
@@ -880,8 +869,6 @@ static int hit_resize(const ui_win_t *w, int16_t x, int16_t y)
     int edges = 0;
     if (!w || !(w->flags & UI_WF_RESIZABLE) || w->shaded)
         return 0;
-    if (hit_grow(w, x, y))
-        return RSZ_R | RSZ_B;
     if (x < w->x || y < w->y || x >= w->x + w->w || y >= w->y + w->h)
         return 0;
     if (x < w->x + RSZ_EDGE)
@@ -1110,16 +1097,6 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         gfx_set_font(saved_font);
     } else if (w->flags & UI_WF_CLOSE_BTN) {
         draw_chrome_btn(w, win_id, BTN_CLOSE);
-    }
-
-    /* Minimal resize corner grip in bottom-right corner */
-    if ((w->flags & UI_WF_RESIZABLE) && !w->shaded && w->w > 32 && w->h > 32) {
-        int gx = w->x + w->w - bw - UI_GROW_SIZE;
-        int gy = w->y + w->h - bw - UI_GROW_SIZE;
-        gfx_fill_rect(gx, gy, UI_GROW_SIZE, UI_GROW_SIZE, GFX_PAT_WHITE);
-        gfx_hline(gx + 6, gy + 8, 3);
-        gfx_hline(gx + 4, gy + 6, 5);
-        gfx_hline(gx + 2, gy + 4, 7);
     }
 
     /* Classic 1-pixel drop shadow on right and bottom */

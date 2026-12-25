@@ -24,7 +24,7 @@
 
 - **Clipboard** copies with `Cmd-C`, pastes with `Cmd-V`, and drags a fake file row onto the drop well. **Lab > Spawn Client** starts a second process that can paste or receive the drop.
 
-- **Cursors** switches Arrow, I-beam, Hand, Wait, and resize shapes. Text fields use the I-beam; links use the hand; the grow box uses the diagonal resize cursor.
+- **Cursors** switches Arrow, I-beam, Hand, Wait, and resize shapes. Text fields use the I-beam; links use the hand; window edges and corners use the horizontal, vertical, and diagonal resize cursors.
 
 - **Sound** plays a beep and a short PCM burst, including a write to `/dev/dsp`. Modal outside-clicks also beep.
 
