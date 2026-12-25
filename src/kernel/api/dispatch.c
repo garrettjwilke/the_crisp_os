@@ -45,6 +45,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_front();
     case API_UI_WIN_BEGIN:
         return ui_win_begin_draw((int)a1);
+    case API_UI_WIN_BEGIN_SCR:
+        return ui_win_begin_scroll((int)a1);
     case API_UI_WIN_MORE:
         return ui_win_more_draw((int)a1);
     case API_UI_WIN_END:
@@ -170,6 +172,38 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     }
     case API_GFX_SEP:
         gfx_separator((int)a1, (int)a2, (int)a3, a4);
+        return 0;
+    case API_GFX_FONT_COUNT:
+        return gfx_font_count();
+    case API_GFX_FONT_INFO:
+        return gfx_font_info((int)a1, (gfx_font_info_t *)(uintptr_t)a2);
+    case API_GFX_FONT_FIND:
+        return gfx_font_find((const char *)(uintptr_t)a1);
+    case API_GFX_SET_FONT:
+        return gfx_set_font((int)a1);
+    case API_GFX_GET_FONT:
+        return gfx_get_font();
+    case API_GFX_FONT_HEIGHT:
+        return gfx_font_height();
+    case API_GFX_DRAW_TEXT_EX:
+        gfx_draw_text_ex((const gfx_text_req_t *)(uintptr_t)a1);
+        return 0;
+    case API_GFX_MEASURE_EX:
+        return gfx_measure_text_ex((const gfx_text_req_t *)(uintptr_t)a1);
+    case API_RT_LAYOUT:
+        return rt_layout((rt_doc_t *)(uintptr_t)a1, (int)a2);
+    case API_RT_DRAW:
+        rt_draw((const rt_doc_t *)(uintptr_t)a1,
+                (const gfx_rect_t *)(uintptr_t)a2, (int32_t)a3);
+        return 0;
+    case API_RT_SCROLL:
+        rt_scroll((const rt_doc_t *)(uintptr_t)a1,
+                  (const gfx_rect_t *)(uintptr_t)a2, (int32_t)a3, (int32_t)a4);
+        return 0;
+    case API_RT_HIT_TEST:
+        return rt_hit_test((const rt_hit_req_t *)(uintptr_t)a1);
+    case API_RT_SELECT_UPDATE:
+        rt_select_update((const rt_sel_req_t *)(uintptr_t)a1);
         return 0;
 
     case API_IPC_SEND:

@@ -1,5 +1,5 @@
 /*
- * the crisp kernel — read FONT 12 and the standard arrow from the Mac ROM
+ * the crisp kernel — read FONT resources and the standard arrow from Mac ROM
  */
 #include "rom.h"
 #include "crisp.h"
@@ -84,28 +84,29 @@ static const volatile uint8_t *rom_resource(const char *type, int16_t id)
     return NULL;
 }
 
-bool rom_load_chicago(uint16_t bits[ROM_CHICAGO_COUNT][16],
-                      uint8_t width[ROM_CHICAGO_COUNT])
+bool rom_probe_font(int16_t res_id, rom_font_metrics_t *out)
 {
     const volatile uint8_t *r = (const volatile uint8_t *)MAC_ROM_BASE;
-    const volatile uint8_t *f = rom_resource("FONT", 12);
+    const volatile uint8_t *f = rom_resource("FONT", res_id);
     uint32_t size = rom_bytes();
-    int fc, lc, h, rw, kern;
+    int fc, lc, wmax, h, asc, desc, lead, rw;
     const volatile uint8_t *glyph_bits;
     const volatile uint8_t *loc;
     const volatile uint8_t *ow;
-    int c;
 
-    if (!f)
+    if (!f || !out)
         return false;
     fc = (int)rom_rd16(f + 2);
     lc = (int)rom_rd16(f + 4);
-    kern = (int)rom_rdi16(f + 8);
+    wmax = (int)rom_rd16(f + 6);
     h = (int)rom_rd16(f + 14);
+    asc = (int)rom_rd16(f + 18);
+    desc = (int)rom_rd16(f + 20);
+    lead = (int)rom_rd16(f + 22);
     rw = (int)rom_rd16(f + 24);
-    if (fc > ROM_CHICAGO_FIRST || lc < ROM_CHICAGO_FIRST + ROM_CHICAGO_COUNT - 1)
+    if (fc > ROM_FONT_FIRST || lc < ROM_FONT_FIRST + ROM_FONT_COUNT - 1)
         return false;
-    if (h != ROM_CHICAGO_H || rw < 1)
+    if (h < 1 || h > 32 || rw < 1)
         return false;
 
     glyph_bits = f + 26;
@@ -114,9 +115,63 @@ bool rom_load_chicago(uint16_t bits[ROM_CHICAGO_COUNT][16],
     if ((uint32_t)(ow - r) + 2UL * (uint32_t)(lc - fc + 3) > size)
         return false;
 
-    for (c = 0; c < ROM_CHICAGO_COUNT; c++) {
-        int i = ROM_CHICAGO_FIRST + c - fc;
+    if (wmax < 1)
+        wmax = 8;
+    if (wmax > 24)
+        wmax = 24;
+    if (asc < 1 || asc > h)
+        asc = h - 2;
+    if (desc > h)
+        desc = h - asc;
+    if (lead > 8)
+        lead = 1;
+
+    out->height = (uint8_t)h;
+    out->ascent = (uint8_t)asc;
+    out->descent = (uint8_t)desc;
+    out->leading = (uint8_t)(lead ? lead : 1);
+    out->max_width = (uint8_t)wmax;
+    out->row_bytes = (uint8_t)((wmax + 7) >> 3);
+    return true;
+}
+
+bool rom_load_font(int16_t res_id, uint8_t *advance_out, uint8_t *bitmap_out,
+                   uint8_t row_bytes, uint8_t height)
+{
+    const volatile uint8_t *r = (const volatile uint8_t *)MAC_ROM_BASE;
+    const volatile uint8_t *f = rom_resource("FONT", res_id);
+    uint32_t size = rom_bytes();
+    int fc, lc, h, rw, kern, max_px;
+    const volatile uint8_t *glyph_bits;
+    const volatile uint8_t *loc;
+    const volatile uint8_t *ow;
+    int c;
+
+    if (!f || !advance_out || !bitmap_out || row_bytes < 1 || row_bytes > 3)
+        return false;
+    fc = (int)rom_rd16(f + 2);
+    lc = (int)rom_rd16(f + 4);
+    kern = (int)rom_rdi16(f + 8);
+    h = (int)rom_rd16(f + 14);
+    rw = (int)rom_rd16(f + 24);
+    if (fc > ROM_FONT_FIRST || lc < ROM_FONT_FIRST + ROM_FONT_COUNT - 1)
+        return false;
+    if (h != (int)height || rw < 1)
+        return false;
+
+    glyph_bits = f + 26;
+    loc = glyph_bits + (uint32_t)rw * 2U * (uint32_t)h;
+    ow = loc + 2 * (lc - fc + 3);
+    if ((uint32_t)(ow - r) + 2UL * (uint32_t)(lc - fc + 3) > size)
+        return false;
+
+    max_px = (int)row_bytes * 8;
+    kmemset(bitmap_out, 0, (size_t)ROM_FONT_COUNT * (size_t)height * (size_t)row_bytes);
+
+    for (c = 0; c < ROM_FONT_COUNT; c++) {
+        int i = ROM_FONT_FIRST + c - fc;
         int owv, x0, x1, off, wid, y, x;
+        uint8_t *gbase = bitmap_out + (size_t)c * (size_t)height * (size_t)row_bytes;
 
         if (rom_rd16(ow + 2 * i) == 0xFFFFU)
             i = lc - fc + 1;
@@ -125,20 +180,17 @@ bool rom_load_chicago(uint16_t bits[ROM_CHICAGO_COUNT][16],
         x1 = (int)rom_rd16(loc + 2 * i + 2);
         off = (owv >> 8) + kern;
         wid = owv & 0xFF;
-        if (wid > 16)
-            wid = 16;
-        width[c] = (uint8_t)wid;
-        for (y = 0; y < 16; y++)
-            bits[c][y] = 0;
+        if (wid > max_px)
+            wid = max_px;
+        advance_out[c] = (uint8_t)wid;
         for (y = 0; y < h; y++) {
-            uint16_t v = 0;
+            uint8_t *dst_row = gbase + (size_t)y * (size_t)row_bytes;
             for (x = x0; x < x1; x++) {
                 int px = off + x - x0;
                 uint8_t row = glyph_bits[y * rw * 2 + (x >> 3)];
-                if (px >= 0 && px < 16 && (row & (uint8_t)(0x80U >> (x & 7))))
-                    v |= (uint16_t)(0x8000U >> px);
+                if (px >= 0 && px < max_px && (row & (uint8_t)(0x80U >> (x & 7))))
+                    dst_row[px >> 3] |= (uint8_t)(0x80U >> (px & 7));
             }
-            bits[c][y] = v;
         }
     }
     return true;

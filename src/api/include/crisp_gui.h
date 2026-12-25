@@ -19,6 +19,31 @@ int      gfx_hline(int x, int y, int w);
 int      gfx_vline(int x, int y, int h);
 int      gfx_draw_text(int x, int y, const char *s);
 int      gfx_measure_text(const char *s);
+int      gfx_font_count(void);
+int      gfx_font_info(int id, gfx_font_info_t *out);
+int      gfx_font_find(const char *name);
+int      gfx_set_font(int id);
+int      gfx_get_font(void);
+int      gfx_font_height(void);
+int      gfx_draw_text_ex(int x, int y, const char *s, int len, int font_id, uint32_t style);
+int      gfx_measure_text_ex(const char *s, int len, int font_id, uint32_t style);
+
+static inline int gfx_draw_bold(int x, int y, const char *s)
+{
+    return gfx_draw_text_ex(x, y, s, -1, UI_FONT_BODY, GFX_TEXT_BOLD);
+}
+
+static inline int gfx_draw_header(int x, int y, const char *s)
+{
+    return gfx_draw_text_ex(x, y, s, -1, UI_FONT_HEADER, GFX_TEXT_BOLD);
+}
+int      rt_layout(rt_doc_t *doc, int width);
+int      rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);
+int      rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y);
+int      rt_hit_test(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
+                     int x, int y, rt_hit_t *out);
+int      rt_select_update(rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
+                          int32_t new_start, int32_t new_end);
 int      gfx_set_clip(const gfx_rect_t *r);
 int      gfx_reset_clip(void);
 int      gfx_push_clip(const gfx_rect_t *r);
@@ -46,6 +71,7 @@ int      ui_win_content(int win, gfx_rect_t *out);
 int      ui_win_raise(int win);
 int      ui_win_front(void);
 int      ui_win_begin_draw(int win);
+int      ui_win_begin_scroll(int win);
 int      ui_win_more_draw(int win);
 int      ui_win_end_draw(void);
 int      ui_win_order(int *ids, int max);

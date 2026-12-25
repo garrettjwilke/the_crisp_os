@@ -505,7 +505,8 @@ fillr_span_done:
 
 | void fb_blit_glyph16_asm(uint8_t *dst, uint32_t stride, const uint16_t *rows,
 |                          uint32_t height, uint32_t width, uint32_t shift,
-|                          uint32_t invert)
+|                          uint32_t mode)
+| mode: 0 = transparent (OR ink), 1 = inverted opaque, 2 = opaque (black on white).
 | dst points at the byte containing the glyph's left pixel. width <= 16,
 | shift <= 7, so the glyph touches at most 3 bytes. Caller guarantees those
 | bytes are inside the framebuffer.
@@ -518,7 +519,7 @@ fb_blit_glyph16_asm:
 	move.l	40(%sp),%d6		| height
 	move.l	44(%sp),%d5		| width
 	move.l	48(%sp),%d4		| shift
-	move.l	52(%sp),%d3		| invert
+	move.l	52(%sp),%d3		| mode
 	tst.l	%d6
 	beq	blit16_done
 	tst.l	%d5
@@ -538,7 +539,7 @@ blit16_row:
 	lsr.l	%d4,%d0			| d0 = shifted glyph
 
 	tst.l	%d3
-	bne.s	blit16_inv
+	bne.s	blit16_opaque
 
 	| Transparent: OR ink bits. d0 holds the shifted glyph in bits 31..
 	| byte 0 = bits 31-24, byte 1 = bits 23-16, byte 2 = bits 15-8.
@@ -555,10 +556,13 @@ blit16_row:
 	or.b	%d1,2(%a0)
 	bra.s	blit16_next
 
-blit16_inv:
-	| Replace the glyph box: black where the source bit is clear
+blit16_opaque:
+	| Replace the glyph box: mode 1 = inverted, mode 2 = normal opaque
 	move.l	%d0,%d1
+	cmpi.l	#1,%d3
+	bne.s	blit16_no_inv
 	not.l	%d1
+blit16_no_inv:
 	and.l	%d2,%d1			| bits to set black
 	move.l	%d2,%d0
 	not.l	%d0			| bits to keep from the framebuffer
@@ -597,6 +601,226 @@ blit16_next:
 	subq.l	#1,%d6
 	bne	blit16_row
 blit16_done:
+	movem.l	(%sp)+,%d2-%d7
+	rts
+
+| void fb_blit_glyph8_aligned_asm(uint8_t *dst, const uint8_t *rows,
+|                                 uint32_t stride, uint32_t height, uint32_t mode)
+| Byte-aligned 8px-wide glyph blitter for arbitrary height.
+| mode: 0 = transparent (OR), 1 = inverted opaque, 2 = opaque (copy).
+| void fb_blit_glyph6x12_asm(uint8_t *row_base, const uint8_t *glyph12,
+|                            uint32_t stride, uint32_t x, uint32_t invert)
+| Fast 6x12 opaque console glyph blitter. Uses 1-byte path when shift <= 2
+| and 2-byte path when shift > 2 (never reads/writes past right edge).
+	.globl	fb_blit_glyph6x12_asm
+fb_blit_glyph6x12_asm:
+	movem.l	%d2-%d6,-(%sp)
+	movea.l	24(%sp),%a0		| row_base
+	movea.l	28(%sp),%a1		| glyph12 (12 bytes, top 6 bits valid)
+	move.l	32(%sp),%d6		| stride
+	move.l	36(%sp),%d1		| x
+	move.l	40(%sp),%d5		| invert (0 or 1)
+
+	move.l	%d1,%d0
+	lsr.l	#3,%d0
+	adda.l	%d0,%a0			| dst = row_base + (x >> 3)
+	andi.w	#7,%d1
+	move.w	%d1,%d4			| d4 = shift (0..7)
+
+	cmpi.w	#2,%d4
+	bhi.s	g6_two_byte
+
+	| 1-byte fast path (shift in 0..2: all 6 bits fit in byte 0)
+	moveq	#0,%d2
+	move.b	#0xFC,%d2
+	lsr.b	%d4,%d2
+	not.b	%d2			| d2.b = keep mask
+	moveq	#11,%d1
+	tst.l	%d5
+	bne.s	g6_1b_inv
+g6_1b_norm:
+	move.b	(%a1)+,%d0
+	lsr.b	%d4,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_1b_norm
+	bra.s	g6_done
+g6_1b_inv:
+	move.b	(%a1)+,%d0
+	not.b	%d0
+	andi.b	#0xFC,%d0
+	lsr.b	%d4,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_1b_inv
+	bra.s	g6_done
+
+g6_two_byte:
+	| 2-byte path (shift in 3..7: 6 bits span byte 0 and byte 1)
+	move.w	#0xFC00,%d2
+	lsr.w	%d4,%d2
+	not.w	%d2
+	move.b	%d2,%d3			| d3.b = keep_lo
+	lsr.w	#8,%d2			| d2.b = keep_hi
+	moveq	#11,%d1
+	tst.l	%d5
+	bne.s	g6_2b_inv
+g6_2b_norm:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.b	%d3,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_norm
+	bra.s	g6_done
+g6_2b_inv:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	not.b	%d0
+	andi.b	#0xFC,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.b	%d3,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_inv
+
+g6_done:
+	movem.l	(%sp)+,%d2-%d6
+	rts
+
+	.globl	fb_blit_glyph8_aligned_asm
+fb_blit_glyph8_aligned_asm:
+	move.l	%d2,-(%sp)
+	movea.l	8(%sp),%a0		| dst
+	movea.l	12(%sp),%a1		| rows
+	move.l	16(%sp),%d1		| stride
+	move.l	20(%sp),%d0		| height
+	move.l	24(%sp),%d2		| mode
+	tst.l	%d0
+	beq.s	bg8_done
+	subq.w	#1,%d0
+	tst.l	%d2
+	beq.s	bg8_trans
+	cmpi.l	#1,%d2
+	beq.s	bg8_inv
+bg8_opaq:
+	move.b	(%a1)+,(%a0)
+	adda.l	%d1,%a0
+	dbra	%d0,bg8_opaq
+	bra.s	bg8_done
+bg8_inv:
+	move.b	(%a1)+,%d2
+	not.b	%d2
+	move.b	%d2,(%a0)
+	adda.l	%d1,%a0
+	dbra	%d0,bg8_inv
+	bra.s	bg8_done
+bg8_trans:
+	move.b	(%a1)+,%d2
+	or.b	%d2,(%a0)
+	adda.l	%d1,%a0
+	dbra	%d0,bg8_trans
+bg8_done:
+	move.l	(%sp)+,%d2
+	rts
+
+| void fb_blit_glyph32_asm(uint8_t *dst, uint32_t stride, const uint32_t *rows,
+|                          uint32_t height, uint32_t width, uint32_t shift,
+|                          uint32_t mode)
+| Wide glyph blitter (width <= 24, shift <= 7 -> touches at most 4 bytes).
+| rows[r] holds glyph bits left-justified in bits 31..8.
+| mode: 0 = transparent, 1 = inverted opaque, 2 = opaque.
+	.globl	fb_blit_glyph32_asm
+fb_blit_glyph32_asm:
+	movem.l	%d2-%d7,-(%sp)
+	movea.l	28(%sp),%a0		| dst
+	move.l	32(%sp),%d7		| stride
+	movea.l	36(%sp),%a1		| rows
+	move.l	40(%sp),%d6		| height
+	move.l	44(%sp),%d5		| width
+	move.l	48(%sp),%d4		| shift
+	move.l	52(%sp),%d3		| mode
+	tst.l	%d6
+	beq	blit32_done
+	tst.l	%d5
+	beq	blit32_done
+
+	moveq	#32,%d0
+	sub.l	%d5,%d0
+	moveq	#-1,%d2
+	lsl.l	%d0,%d2
+	lsr.l	%d4,%d2			| d2 = pixel mask
+
+blit32_row:
+	move.l	(%a1)+,%d0
+	lsr.l	%d4,%d0			| d0 = shifted glyph
+
+	tst.l	%d3
+	bne.s	blit32_opaque
+
+	and.l	%d2,%d0
+	move.l	%d0,%d1
+	or.b	%d1,3(%a0)
+	lsr.l	#8,%d1
+	or.b	%d1,2(%a0)
+	lsr.l	#8,%d1
+	or.b	%d1,1(%a0)
+	lsr.l	#8,%d1
+	or.b	%d1,(%a0)
+	bra.s	blit32_next
+
+blit32_opaque:
+	move.l	%d0,%d1
+	cmpi.l	#1,%d3
+	bne.s	blit32_no_inv
+	not.l	%d1
+blit32_no_inv:
+	and.l	%d2,%d1			| ink bits
+	move.l	%d2,%d0
+	not.l	%d0			| keep mask
+
+	move.b	3(%a0),%d5
+	and.b	%d0,%d5
+	or.b	%d1,%d5
+	move.b	%d5,3(%a0)
+
+	lsr.l	#8,%d0
+	lsr.l	#8,%d1
+	move.b	2(%a0),%d5
+	and.b	%d0,%d5
+	or.b	%d1,%d5
+	move.b	%d5,2(%a0)
+
+	lsr.l	#8,%d0
+	lsr.l	#8,%d1
+	move.b	1(%a0),%d5
+	and.b	%d0,%d5
+	or.b	%d1,%d5
+	move.b	%d5,1(%a0)
+
+	lsr.l	#8,%d0
+	lsr.l	#8,%d1
+	move.b	(%a0),%d5
+	and.b	%d0,%d5
+	or.b	%d1,%d5
+	move.b	%d5,(%a0)
+
+blit32_next:
+	adda.l	%d7,%a0
+	subq.l	#1,%d6
+	bne	blit32_row
+blit32_done:
 	movem.l	(%sp)+,%d2-%d7
 	rts
 

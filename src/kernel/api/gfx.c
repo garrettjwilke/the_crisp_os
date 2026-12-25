@@ -5,8 +5,7 @@
 #include "ui_theme.h"
 #include "kalloc.h"
 #include "kstring.h"
-#include "rom.h"
-#include "font_terminus_8x14.h"
+#include "font.h"
 
 static const uint8_t g_pats[5][8] = {
     { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
@@ -30,9 +29,7 @@ static gfx_rect_t g_clip_stack[GFX_CLIP_STACK_MAX];
 static int        g_clip_sp;
 static int        g_ox;
 static int        g_oy;
-static int        g_chicago;
-static uint16_t   g_ch_bits[ROM_CHICAGO_COUNT][16];
-static uint8_t    g_ch_w[ROM_CHICAGO_COUNT];
+static int        g_font_id = UI_FONT_BODY;
 
 /* Active draw target: offscreen backbuffer when enabled, else live framebuffer */
 static inline uint8_t *draw_base(void)
@@ -51,7 +48,8 @@ void gfx_init(const fb_info_t *fb)
     g_oy = 0;
     g_clip_sp = 0;
     gfx_reset_clip();
-    g_chicago = rom_load_chicago(g_ch_bits, g_ch_w) ? 1 : 0;
+    font_init();
+    g_font_id = UI_FONT_BODY;
 }
 
 int gfx_backbuffer_enable(uint16_t pid)
@@ -815,128 +813,292 @@ void gfx_outline_show(int x, int y, int w, int h)
     cursor_unlock();
 }
 
+int gfx_font_count(void)
+{
+    return font_count();
+}
+
+int gfx_font_info(int id, gfx_font_info_t *out)
+{
+    return font_get_info(id, out);
+}
+
+int gfx_font_find(const char *name)
+{
+    return font_find(name);
+}
+
+int gfx_set_font(int id)
+{
+    if (id < 0 || id >= font_count())
+        return -1;
+    g_font_id = id;
+    return 0;
+}
+
+int gfx_get_font(void)
+{
+    return g_font_id;
+}
+
 int gfx_font_height(void)
 {
-    return g_chicago ? ROM_CHICAGO_H : (int)CONSOLE_FONT_H;
+    const crisp_font_t *f = font_acquire(g_font_id, g_font_id);
+    return (int)f->height;
 }
 
-static int chicago_index(unsigned char uc)
+static int font_glyph_index(const crisp_font_t *f, unsigned char uc)
 {
-    if (uc < ROM_CHICAGO_FIRST || uc >= ROM_CHICAGO_FIRST + ROM_CHICAGO_COUNT)
-        uc = (unsigned char)'?';
-    return (int)uc - ROM_CHICAGO_FIRST;
-}
-
-int gfx_measure_text(const char *s)
-{
-    int w = 0;
-    if (!s)
+    int fc = (int)f->first_char;
+    int gc = (int)f->glyph_count;
+    if ((int)uc < fc || (int)uc >= fc + gc) {
+        if ('?' >= fc && '?' < fc + gc)
+            return '?' - fc;
         return 0;
-    if (!g_chicago)
-        return (int)kstrlen(s) * (int)CONSOLE_FONT_W;
-    while (*s) {
-        w += (int)g_ch_w[chicago_index((unsigned char)*s)];
-        s++;
+    }
+    return (int)uc - fc;
+}
+
+static int font_glyph_advance(const crisp_font_t *f, int idx, int bold_extra)
+{
+    int adv = f->advance ? (int)f->advance[idx] : (int)f->max_width;
+    return adv + bold_extra;
+}
+
+int gfx_measure_text_ex(const gfx_text_req_t *req)
+{
+    const crisp_font_t *f;
+    int fid;
+    int len;
+    int bold_extra;
+    int w = 0;
+    int i;
+
+    if (!req || !req->text)
+        return 0;
+    fid = (req->font_id < 0) ? g_font_id : (int)req->font_id;
+    f = font_acquire(fid, g_font_id);
+    len = (req->len < 0) ? (int)kstrlen(req->text) : (int)req->len;
+    bold_extra = (req->style & GFX_TEXT_BOLD) ? 1 : 0;
+
+    if (!f->advance)
+        return len * ((int)f->max_width + bold_extra);
+    for (i = 0; i < len; i++) {
+        int idx = font_glyph_index(f, (unsigned char)req->text[i]);
+        w += font_glyph_advance(f, idx, bold_extra);
     }
     return w;
 }
 
-static void draw_chicago_text(int x, int y, const char *s, int invert)
+int gfx_measure_text(const char *s)
 {
-    uint8_t *base = draw_base();
-    while (*s) {
-        int idx = chicago_index((unsigned char)*s++);
-        int wid = (int)g_ch_w[idx];
-        int r, c;
-        int shift = x & 7;
-        int bx = x >> 3;
+    gfx_text_req_t req;
+    if (!s)
+        return 0;
+    req.x = 0;
+    req.y = 0;
+    req.font_id = GFX_FONT_CURRENT;
+    req.len = -1;
+    req.style = GFX_TEXT_NORMAL;
+    req.text = s;
+    return gfx_measure_text_ex(&req);
+}
 
-        if (wid > 0 &&
-            x >= g_clip.x && y >= g_clip.y &&
-            x + wid <= g_clip.x + g_clip.w &&
-            y + ROM_CHICAGO_H <= g_clip.y + g_clip.h &&
-            x >= 0 && y >= 0 &&
-            x + wid <= (int)g_fb.width &&
-            y + ROM_CHICAGO_H <= (int)g_fb.height &&
-            bx + 2 < (int)g_fb.stride) {
-            fb_blit_glyph16_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
-                                g_fb.stride, g_ch_bits[idx], ROM_CHICAGO_H,
-                                (uint32_t)wid, (uint32_t)shift, invert ? 1U : 0U);
-            x += wid;
+static void unpack_glyph_row32(const uint8_t *src, int row_bytes, int height,
+                               uint32_t *out32, uint32_t style, int y_screen)
+{
+    int r;
+    int bold = (style & GFX_TEXT_BOLD) != 0;
+    int italic = (style & GFX_TEXT_ITALIC) != 0;
+    int dim = (style & GFX_TEXT_DIM) != 0;
+    int top_band = height / 3;
+    int bot_band = (height * 2) / 3;
+
+    for (r = 0; r < height; r++) {
+        uint32_t v;
+        if (row_bytes == 1) {
+            v = ((uint32_t)src[r]) << 24;
+        } else if (row_bytes == 2) {
+            const uint8_t *p = src + (r << 1);
+            v = (((uint32_t)p[0]) << 24) | (((uint32_t)p[1]) << 16);
+        } else {
+            const uint8_t *p = src + r * 3;
+            v = (((uint32_t)p[0]) << 24) | (((uint32_t)p[1]) << 16) | (((uint32_t)p[2]) << 8);
+        }
+        if (bold)
+            v |= (v >> 1);
+        if (italic) {
+            if (r < top_band)
+                v >>= 1;
+            else if (r >= bot_band)
+                v <<= 1;
+        }
+        if (dim) {
+            uint32_t dmask = ((y_screen + r) & 1) ? 0x55555555UL : 0xAAAAAAAAUL;
+            v &= dmask;
+        }
+        out32[r] = v;
+    }
+}
+
+void gfx_draw_text_ex(const gfx_text_req_t *req)
+{
+    const crisp_font_t *f;
+    uint8_t *base = draw_base();
+    int fid;
+    int len;
+    int x0, x, y;
+    int tw, th;
+    int sh = 0;
+    uint32_t style;
+    uint32_t mode;
+    int styled;
+    int bold_extra;
+    int i;
+    uint32_t row32[32];
+
+    if (!base || !req || !req->text)
+        return;
+    fid = (req->font_id < 0) ? g_font_id : (int)req->font_id;
+    f = font_acquire(fid, g_font_id);
+    len = (req->len < 0) ? (int)kstrlen(req->text) : (int)req->len;
+    if (len <= 0)
+        return;
+
+    style = req->style;
+    bold_extra = (style & GFX_TEXT_BOLD) ? 1 : 0;
+    x0 = (int)req->x + g_ox;
+    y = (int)req->y + g_oy;
+    tw = gfx_measure_text_ex(req);
+    th = (int)f->height;
+    if (th > 32)
+        th = 32;
+
+    if (x0 + tw <= g_clip.x || x0 >= g_clip.x + g_clip.w ||
+        y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
+        return;
+
+    if (!g_back)
+        sh = cursor_shield_rect(x0, y, tw, th);
+
+    mode = (style & GFX_TEXT_INVERT) ? 1U : ((style & GFX_TEXT_OPAQUE) ? 2U : 0U);
+    styled = (style & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC | GFX_TEXT_DIM)) != 0;
+    x = x0;
+
+    for (i = 0; i < len; i++) {
+        int idx = font_glyph_index(f, (unsigned char)req->text[i]);
+        int adv = font_glyph_advance(f, idx, bold_extra);
+        int draw_w = adv;
+        const uint8_t *gsrc;
+        int bx;
+        int shift;
+
+        if (draw_w <= 0)
+            continue;
+        if (x >= g_clip.x + g_clip.w)
+            break;
+        if (x + draw_w <= g_clip.x) {
+            x += adv;
             continue;
         }
 
-        for (r = 0; r < ROM_CHICAGO_H; r++) {
-            uint16_t bits = g_ch_bits[idx][r];
-            for (c = 0; c < wid; c++) {
-                int ink = (bits & (uint16_t)(0x8000U >> c)) ? 1 : 0;
-                int px = x + c;
-                int py = y + r;
-                if (!ink && !invert)
-                    continue;
-                if (px < g_clip.x || py < g_clip.y ||
-                    px >= g_clip.x + g_clip.w || py >= g_clip.y + g_clip.h)
-                    continue;
-                plot_pixel(px, py, invert ? (ink ? 0 : 1) : 1);
+        gsrc = f->bitmap + (uint32_t)idx * (uint32_t)f->height * (uint32_t)f->row_bytes;
+        bx = x >> 3;
+        shift = x & 7;
+
+        /* Fast unclipped ASM paths */
+        if (x >= g_clip.x && y >= g_clip.y &&
+            x + draw_w <= g_clip.x + g_clip.w &&
+            y + th <= g_clip.y + g_clip.h &&
+            x >= 0 && y >= 0 &&
+            x + draw_w <= (int)g_fb.width &&
+            y + th <= (int)g_fb.height) {
+            if (!styled && f->row_bytes == 1 && draw_w == 8 && shift == 0) {
+                fb_blit_glyph8_aligned_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+                                           gsrc, g_fb.stride, (uint32_t)th, mode);
+                x += adv;
+                continue;
+            }
+            if (!styled && f->row_bytes == 2 && draw_w <= 16 &&
+                (((uintptr_t)gsrc & 1U) == 0) &&
+                bx + 2 < (int)g_fb.stride) {
+                fb_blit_glyph16_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+                                    g_fb.stride, (const uint16_t *)gsrc, (uint32_t)th,
+                                    (uint32_t)draw_w, (uint32_t)shift, mode);
+                x += adv;
+                continue;
+            }
+            if (draw_w <= 24 && bx + 3 < (int)g_fb.stride) {
+                unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
+                fb_blit_glyph32_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+                                    g_fb.stride, row32, (uint32_t)th,
+                                    (uint32_t)draw_w, (uint32_t)shift, mode);
+                x += adv;
+                continue;
             }
         }
-        x += wid;
+
+        /* Clipped pixel fallback */
+        unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
+        {
+            int r, c;
+            for (r = 0; r < th; r++) {
+                int py = y + r;
+                uint32_t bits;
+                if (py < g_clip.y || py >= g_clip.y + g_clip.h)
+                    continue;
+                bits = row32[r];
+                for (c = 0; c < draw_w; c++) {
+                    int px = x + c;
+                    int ink;
+                    if (px < g_clip.x || px >= g_clip.x + g_clip.w)
+                        continue;
+                    ink = (bits & (0x80000000UL >> c)) ? 1 : 0;
+                    if (mode == 0) {
+                        if (ink)
+                            plot_pixel(px, py, 1);
+                    } else if (mode == 1) {
+                        plot_pixel(px, py, ink ? 0 : 1);
+                    } else {
+                        plot_pixel(px, py, ink);
+                    }
+                }
+            }
+        }
+        x += adv;
     }
+
+    /* Underline and strikethrough decorations */
+    if (style & (GFX_TEXT_UNDERLINE | GFX_TEXT_STRIKE)) {
+        uint32_t pat = (style & GFX_TEXT_INVERT) ? GFX_PAT_WHITE :
+                       ((style & GFX_TEXT_DIM) ? GFX_PAT_GRAY : GFX_PAT_BLACK);
+        int lx = x0 - g_ox;
+        int ly = y - g_oy;
+        if (style & GFX_TEXT_UNDERLINE) {
+            int uy = (int)f->ascent + 1;
+            if (uy >= th) uy = th - 1;
+            gfx_fill_rect(lx, ly + uy, tw, 1, pat);
+        }
+        if (style & GFX_TEXT_STRIKE) {
+            int sy = ((int)f->ascent * 2) / 3;
+            gfx_fill_rect(lx, ly + sy, tw, 1, pat);
+        }
+    }
+
+    if (!g_back)
+        cursor_unshield(sh);
 }
 
 void gfx_draw_text(int x, int y, const char *s, int invert)
 {
-    int sh = 0;
-    int tw;
-    int th;
-    uint8_t *base = draw_base();
-    if (!base || !s)
+    gfx_text_req_t req;
+    if (!s)
         return;
-    x += g_ox;
-    y += g_oy;
-    tw = gfx_measure_text(s);
-    th = gfx_font_height();
-    if (x + tw <= g_clip.x || x >= g_clip.x + g_clip.w ||
-        y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
-        return;
-    if (!g_back)
-        sh = cursor_shield_rect(x, y, tw, th);
-    if (g_chicago) {
-        draw_chicago_text(x, y, s, invert);
-        if (!g_back)
-            cursor_unshield(sh);
-        return;
-    }
-    while (*s) {
-        unsigned char uc = (unsigned char)*s++;
-        uint8_t idx = (uc >= 0x20 && uc <= 0x7F) ? (uint8_t)(uc - 0x20) : (uint8_t)('?' - 0x20);
-        int gx = x;
-        int gy = y;
-        int gw = (int)CONSOLE_FONT_W;
-        int gh = (int)CONSOLE_FONT_H;
-        if (clip_span(&gx, &gy, &gw, &gh) &&
-            gx == x && gy == y && gw == (int)CONSOLE_FONT_W && gh == (int)CONSOLE_FONT_H &&
-            (x & 7) == 0) {
-            fb_blit_glyph14_asm(base + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3),
-                                font_terminus_8x14[idx], g_fb.stride, invert ? 1U : 0U);
-        } else {
-            int r, c;
-            for (r = 0; r < (int)CONSOLE_FONT_H; r++) {
-                uint8_t bits = font_terminus_8x14[idx][r];
-                if (invert)
-                    bits = (uint8_t)~bits;
-                for (c = 0; c < 8; c++) {
-                    int px = x + c;
-                    int py = y + r;
-                    if (px < g_clip.x || py < g_clip.y ||
-                        px >= g_clip.x + g_clip.w || py >= g_clip.y + g_clip.h)
-                        continue;
-                    plot_pixel(px, py, (bits & (uint8_t)(0x80U >> c)) ? 1 : 0);
-                }
-            }
-        }
-        x += (int)CONSOLE_FONT_W;
-    }
-    if (!g_back)
-        cursor_unshield(sh);
+    req.x = (int16_t)x;
+    req.y = (int16_t)y;
+    req.font_id = GFX_FONT_CURRENT;
+    req.len = -1;
+    req.style = invert ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
+    req.text = s;
+    gfx_draw_text_ex(&req);
 }

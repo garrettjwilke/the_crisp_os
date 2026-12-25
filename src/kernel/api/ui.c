@@ -153,6 +153,7 @@ static gfx_rect_t g_pieces[UI_PIECES_MAX];
 static int        g_piece_n;
 static int        g_piece_i;
 static int        g_draw_win;
+static int        g_draw_preserve;
 
 static void drag_erase_outline(void);
 static void post_redraw(void);
@@ -675,9 +676,10 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         gfx_frame_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4);
 
     if (th > 0) {
+        int saved_font = gfx_get_font();
         int title_y = w->y + bw;
-        int font_h = gfx_font_height();
-        int text_y = title_y + (th - 1 - font_h) / 2;
+        int font_h;
+        int text_y;
         int left_x = w->x + bw + UI_TITLE_PAD_X;
         int right_x = w->x + w->w - bw - UI_TITLE_PAD_X;
         int avail;
@@ -687,6 +689,10 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int menu_btn = win_has_btn(w, BTN_MENU);
         int menu_sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         char clipped[UI_TITLE_MAX + 1];
+
+        gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+        font_h = gfx_font_height();
+        text_y = title_y + (th - 1 - font_h) / 2;
 
         if (w->flags & UI_WF_SLIM_TITLE)
             gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
@@ -763,6 +769,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
                 }
             }
         }
+        gfx_set_font(saved_font);
     } else if (w->flags & UI_WF_CLOSE_BTN) {
         draw_chrome_btn(w, win_id, BTN_CLOSE);
     }
@@ -1022,7 +1029,7 @@ static int apply_draw_piece(int win)
     }
 
     if (rect_intersect(&content_dmg, &content, &g_pieces[g_piece_i])) {
-        if (!w->chrome_dirty) {
+        if (!w->chrome_dirty && !g_draw_preserve) {
             gfx_set_clip(&content_dmg);
             gfx_fill_rect(content_dmg.x, content_dmg.y,
                           content_dmg.w, content_dmg.h, UI_WIN_FILL);
@@ -1328,6 +1335,7 @@ void ui_get_work_area(gfx_rect_t *out)
 
 void ui_get_metrics(ui_metrics_t *out)
 {
+    gfx_font_info_t fi;
     if (!out)
         return;
     out->border = UI_BORDER;
@@ -1335,7 +1343,12 @@ void ui_get_metrics(ui_metrics_t *out)
     out->slim_title_h = UI_SLIM_TITLE_H;
     out->content_margin = UI_CONTENT_MARGIN;
     out->button_h = UI_BUTTON_H;
-    out->font_h = (uint16_t)gfx_font_height();
+    out->font_h = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (uint16_t)fi.height : UI_FONT_H;
+    out->header_font_h = (gfx_font_info(UI_FONT_HEADER, &fi) == 0) ? (uint16_t)fi.height : 15;
+    out->body_font = UI_FONT_BODY;
+    out->header_font = UI_FONT_HEADER;
+    out->chrome_font = UI_FONT_CHROME;
+    out->mono_font = UI_FONT_MONO;
     out->grow_size = UI_GROW_SIZE;
     out->pad = UI_PAD;
     out->scrollbar_w = UI_SCROLLBAR_W;
@@ -2083,6 +2096,7 @@ int ui_win_begin_draw(int win)
     if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
+    g_draw_preserve = 0;
     if (g_redraw_live) {
         /* Automatically skip windows that have no dirty region! */
         if (!w->dirty_on)
@@ -2104,6 +2118,43 @@ int ui_win_begin_draw(int win)
     g_draw_win = win;
     if (g_piece_n <= 0 || !apply_draw_piece(win))
         return -1;
+    return 0;
+}
+
+/* Begin a fast in-place scroll draw preserving existing pixels.
+ * Succeeds only when the window content is completely unoccluded and clean;
+ * callers fall back to ui_win_invalidate() when this returns -1. */
+int ui_win_begin_scroll(int win)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t sr;
+
+    if (!w || !cur || w->pid != cur->pid || w->minimized || w->shaded)
+        return -1;
+    if (g_redraw_live || w->dirty_on || w->chrome_dirty || win_is_dimmed(win))
+        return -1;
+    win_content_screen(w, &sr);
+    if (sr.w <= 0 || sr.h <= 0)
+        return -1;
+
+    g_piece_n = build_visible_pieces(win, &sr);
+    if (g_piece_n != 1 ||
+        g_pieces[0].x != sr.x || g_pieces[0].y != sr.y ||
+        g_pieces[0].w != sr.w || g_pieces[0].h != sr.h) {
+        g_piece_n = 0;
+        return -1;
+    }
+
+    g_piece_i = 0;
+    g_draw_win = win;
+    g_draw_preserve = 1;
+    if (!apply_draw_piece(win)) {
+        g_draw_preserve = 0;
+        g_draw_win = 0;
+        g_piece_n = 0;
+        return -1;
+    }
     return 0;
 }
 
@@ -2146,8 +2197,11 @@ void ui_win_end_draw(void)
     g_piece_n = 0;
     g_piece_i = 0;
     g_draw_win = 0;
+    g_draw_preserve = 0;
     gfx_set_origin(0, 0);
     gfx_reset_clip();
+    if (!g_redraw_live && g_frame_depth == 0)
+        gfx_flush_present();
 }
 
 int ui_win_order(int *ids, int max)
@@ -2251,11 +2305,19 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
     if ((flags & UI_BUTTON_DEFAULT) && r->w > 6 && h > 6)
         gfx_frame_rect(r->x + 2, r->y + 2, r->w - 4, h - 4);
     if (label) {
-        tw = gfx_measure_text(label);
-        th = gfx_font_height();
+        gfx_text_req_t req;
+        gfx_font_info_t fi;
+        req.font_id = UI_FONT_BODY;
+        req.len = -1;
+        req.style = (flags & UI_BUTTON_DEFAULT) ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL;
+        req.text = label;
+        tw = gfx_measure_text_ex(&req);
+        th = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (int)fi.height : UI_FONT_H;
         tx = r->x + (r->w - tw) / 2;
         ty = r->y + (h - th) / 2;
-        gfx_draw_text(tx, ty, label, 0);
+        req.x = (int16_t)tx;
+        req.y = (int16_t)ty;
+        gfx_draw_text_ex(&req);
     }
     if (flags & UI_BUTTON_PRESSED)
         gfx_invert_rect(r->x, r->y, r->w, h);

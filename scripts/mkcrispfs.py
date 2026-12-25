@@ -157,6 +157,7 @@ def main():
     ap.add_argument('--help-dir', default=None, help='Directory of builtin help-thingy .md pages (docs/help)')
     ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
     ap.add_argument('--ports-dir', default=None, help='Directory of port folders (ports/) containing help.md')
+    ap.add_argument('--fonts-dir', default=None, help='Directory of compiled .cfnt files to install in /etc/fonts')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     a = ap.parse_args()
 
@@ -213,6 +214,15 @@ def main():
             if os.path.isfile(hpath) and fname not in installed_help and built:
                 fs.add_file(help_dir, fname, open(hpath, 'rb').read())
                 installed_help.add(fname)
+
+    # Install compiled .cfnt fonts into /etc/fonts/
+    fonts_dir = fs.mkdir(etc, 'fonts')
+    if a.fonts_dir and os.path.isdir(a.fonts_dir):
+        for name in sorted(os.listdir(a.fonts_dir)):
+            if name.endswith('.cfnt'):
+                full = os.path.join(a.fonts_dir, name)
+                if os.path.isfile(full):
+                    fs.add_file(fonts_dir, name, open(full, 'rb').read())
 
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'

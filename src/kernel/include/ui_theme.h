@@ -27,10 +27,10 @@
 #define UI_WIN_DEFAULT_Y    40
 #define UI_WIN_DEFAULT_W    280
 #define UI_WIN_DEFAULT_H    180
-#define UI_FONT_W           8
-#define UI_FONT_H           15
+#define UI_FONT_W           6
+#define UI_FONT_H           12
 #define UI_CONTENT_MARGIN   10
-#define UI_BUTTON_H         20
+#define UI_BUTTON_H         18
 #define UI_BUTTON_PAD_X     12
 #define UI_BOX_PAD          6
 #define UI_PAD              8
