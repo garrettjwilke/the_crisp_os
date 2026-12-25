@@ -1,5 +1,5 @@
 /*
- * the crisp kernel — unified font registry (Mac ROM + Terminus + /etc/fonts/*.cfnt)
+ * the crisp kernel — unified font registry (Mac ROM + Terminus + /etc/fonts/)
  */
 #include "font.h"
 #include "rom.h"

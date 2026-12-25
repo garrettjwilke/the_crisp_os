@@ -83,7 +83,7 @@
 #define API_RT_SCROLL         68
 #define API_RT_HIT_TEST       69
 
-/* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/*.cfnt) */
+/* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
 #define GFX_FONT_GENEVA_9     1
 #define GFX_FONT_GENEVA_12    2
