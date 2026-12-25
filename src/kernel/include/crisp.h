@@ -185,5 +185,7 @@ void kbd_via_t2_irq(void);
 void kbd_poll_tick(void);
 int  kbd_getc_nonblock(void);
 char kbd_getc(void);
+uint16_t kbd_mods(void);
+int  kbd_gui_poll(uint16_t *key, uint16_t *mods, int *up);
 
 #endif /* THE_CRISP_H */

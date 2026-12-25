@@ -10,16 +10,29 @@
 #include "gui.h"
 
 #define KBD_RING_SIZE 64
+#define KBD_GUI_QDEPTH 32
+
+typedef struct {
+    uint16_t key;
+    uint16_t mods;
+    uint8_t  up;
+} kbd_gui_ev_t;
 
 static volatile char     g_ring[KBD_RING_SIZE];
 static volatile uint8_t  g_head;
 static volatile uint8_t  g_tail;
 static bool              g_use_adb;
 
+static kbd_gui_ev_t      g_guiq[KBD_GUI_QDEPTH];
+static volatile uint8_t  g_gui_head;
+static volatile uint8_t  g_gui_tail;
+
 /* Modifier & key-repeat state */
 static bool     g_shift;
 static bool     g_caps;
 static bool     g_ctrl;
+static bool     g_cmd;
+static bool     g_opt;
 static bool     g_rep_active;
 static uint8_t  g_rep_keycode;
 static uint32_t g_rep_next_tick;
@@ -66,8 +79,114 @@ static void push_str(const char *s)
         ring_push(*s++);
 }
 
+uint16_t kbd_mods(void)
+{
+    uint16_t mods = 0;
+    if (g_shift)
+        mods |= UI_MOD_SHIFT;
+    if (g_ctrl)
+        mods |= UI_MOD_CTRL;
+    if (g_cmd)
+        mods |= UI_MOD_CMD;
+    if (g_opt)
+        mods |= UI_MOD_OPT;
+    return mods;
+}
+
+static void gui_push(uint16_t key, int up)
+{
+    uint8_t next = (uint8_t)((g_gui_head + 1U) % KBD_GUI_QDEPTH);
+    if (next == g_gui_tail)
+        return;
+    g_guiq[g_gui_head].key = key;
+    g_guiq[g_gui_head].mods = kbd_mods();
+    g_guiq[g_gui_head].up = up ? 1 : 0;
+    g_gui_head = next;
+}
+
+static void gui_push_str(const char *s)
+{
+    while (*s)
+        gui_push((uint16_t)(uint8_t)*s++, 0);
+}
+
+static char mac_to_ascii(uint8_t keycode)
+{
+    char c;
+
+    if (keycode >= 64)
+        return 0;
+    c = g_shift ? mac_ascii_hi[keycode] : mac_ascii_lo[keycode];
+    if (!c)
+        return 0;
+    if (g_caps && !g_shift && c >= 'a' && c <= 'z')
+        c = (char)(c - 'a' + 'A');
+    return c;
+}
+
+static void emit_gui_key(uint8_t keycode, int up)
+{
+    char c;
+
+    if (keycode >= 0x3B && keycode <= 0x3E) {
+        static const char arrow_ch[4] = { 'D', 'C', 'B', 'A' }; /* L, R, D, U */
+        if (up) {
+            gui_push((uint16_t)arrow_ch[keycode - 0x3B], 1);
+            return;
+        }
+        gui_push(0x1B, 0);
+        gui_push('[', 0);
+        gui_push((uint16_t)arrow_ch[keycode - 0x3B], 0);
+        return;
+    }
+
+    switch (keycode) {
+    case 0x73: if (!up) gui_push_str("\x1b[H");  else gui_push('H', 1); return;
+    case 0x77: if (!up) gui_push_str("\x1b[F");  else gui_push('F', 1); return;
+    case 0x75: if (!up) gui_push_str("\x1b[3~"); else gui_push('~', 1); return;
+    case 0x74: if (!up) gui_push_str("\x1b[5~"); else gui_push('~', 1); return;
+    case 0x79: if (!up) gui_push_str("\x1b[6~"); else gui_push('~', 1); return;
+    case 0x41: c = '.';  break;
+    case 0x43: c = '*';  break;
+    case 0x45: c = '+';  break;
+    case 0x4B: c = '/';  break;
+    case 0x4C: c = '\n'; break;
+    case 0x4E: c = '-';  break;
+    case 0x51: c = '=';  break;
+    case 0x52: c = '0';  break;
+    case 0x53: c = '1';  break;
+    case 0x54: c = '2';  break;
+    case 0x55: c = '3';  break;
+    case 0x56: c = '4';  break;
+    case 0x57: c = '5';  break;
+    case 0x58: c = '6';  break;
+    case 0x59: c = '7';  break;
+    case 0x5B: c = '8';  break;
+    case 0x5C: c = '9';  break;
+    default:
+        c = mac_to_ascii(keycode);
+        break;
+    }
+
+    if (!c)
+        return;
+    /* GUI keeps Command distinct from Ctrl and does not fold Cmd into control chars. */
+    if (!up && g_ctrl && !g_cmd) {
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 1);
+        else if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 1);
+    }
+    gui_push((uint16_t)(uint8_t)c, up);
+}
+
 static void emit_mac_key(uint8_t keycode)
 {
+    if (ui_gui_active()) {
+        emit_gui_key(keycode, 0);
+        return;
+    }
+
     /* Mac arrow keys -> standard VT100 escape sequences */
     if (keycode >= 0x3B && keycode <= 0x3E) {
         static const char arrow_ch[4] = { 'D', 'C', 'B', 'A' }; /* L, R, D, U */
@@ -115,7 +234,8 @@ static void emit_mac_key(uint8_t keycode)
     if (g_caps && !g_shift && c >= 'a' && c <= 'z')
         c = (char)(c - 'a' + 'A');
 
-    if (g_ctrl) {
+    /* TTY path: Command still acts as Ctrl so the shell keeps familiar shortcuts. */
+    if (g_ctrl || g_cmd) {
         if (c >= 'a' && c <= 'z')
             c = (char)(c - 'a' + 1);
         else if (c >= 'A' && c <= 'Z')
@@ -144,7 +264,8 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
 {
     keycode &= 0x7FU;
 
-    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36 / 0x7D), Cmd (0x37) */
+    /* Modifiers: Shift (0x38 / 0x7B), CapsLock (0x39), Ctrl (0x36 / 0x7D),
+     * Cmd (0x37), Option (0x3A) */
     if (keycode == 0x38 || keycode == 0x7B) {
         g_shift = !key_up;
         return;
@@ -154,14 +275,24 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
             g_caps = !g_caps;
         return;
     }
-    if (keycode == 0x36 || keycode == 0x7D || keycode == 0x37) {
+    if (keycode == 0x36 || keycode == 0x7D) {
         g_ctrl = !key_up;
+        return;
+    }
+    if (keycode == 0x37) {
+        g_cmd = !key_up;
+        return;
+    }
+    if (keycode == 0x3A) {
+        g_opt = !key_up;
         return;
     }
 
     if (key_up) {
         if (g_rep_active && g_rep_keycode == keycode)
             g_rep_active = false;
+        if (ui_gui_active())
+            emit_gui_key(keycode, 1);
         return;
     }
 
@@ -425,6 +556,10 @@ void kbd_init(bool use_adb)
     g_shift = false;
     g_caps = false;
     g_ctrl = false;
+    g_cmd = false;
+    g_opt = false;
+    g_gui_head = 0;
+    g_gui_tail = 0;
 
     if (use_adb) {
         VIA_DDRB = (VIA_DDRB | ADB_ST_MASK) & ~ADB_CTLR_IRQ;
@@ -510,4 +645,18 @@ char kbd_getc(void)
         net_timer();
         cpu_halt();
     }
+}
+
+int kbd_gui_poll(uint16_t *key, uint16_t *mods, int *up)
+{
+    if (g_gui_head == g_gui_tail)
+        return 0;
+    if (key)
+        *key = g_guiq[g_gui_tail].key;
+    if (mods)
+        *mods = g_guiq[g_gui_tail].mods;
+    if (up)
+        *up = g_guiq[g_gui_tail].up;
+    g_gui_tail = (uint8_t)((g_gui_tail + 1U) % KBD_GUI_QDEPTH);
+    return 1;
 }

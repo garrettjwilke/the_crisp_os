@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  2
+#define CRISP_API_VERSION  3
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -70,6 +70,9 @@
 #define API_UI_SET_DBLCLICK   55
 #define API_UI_FRAME_BEGIN    56
 #define API_UI_FRAME_END      57
+#define API_UI_WIN_SET_MENU   58
+#define API_UI_WIN_MENU_SHOW  59
+#define API_UI_WIN_SET_CTX    60
 
 #define GFX_PAT_WHITE      0
 #define GFX_PAT_BLACK      1
@@ -148,10 +151,28 @@
 #define UI_EV_MINIMIZE     9
 #define UI_EV_SHADE        10
 #define UI_EV_TIMER        11
+#define UI_EV_KEY_UP       12
+#define UI_EV_DOUBLE_CLICK 13
+#define UI_EV_MENU         14
+#define UI_EV_CONTEXT      15
 
 #define UI_KEY_ESC     27
 #define UI_KEY_ENTER   13
 #define UI_KEY_BACK    8
+
+#define UI_MOD_SHIFT   0x0001
+#define UI_MOD_CTRL    0x0002
+#define UI_MOD_CMD     0x0004
+#define UI_MOD_OPT     0x0008
+
+#define UI_MENU_FIXED      0x0001
+#define UI_MI_DISABLED     0x0001
+#define UI_MI_CHECKED      0x0002
+#define UI_MI_SEPARATOR    0x0004
+
+#define UI_MENU_MAX        8
+#define UI_MENU_ITEM_MAX   16
+#define UI_MENU_LABEL_MAX  15
 
 typedef struct {
     uint16_t width;
@@ -207,12 +228,27 @@ typedef struct {
 } ui_scrollbar_t;
 
 typedef struct {
+    uint16_t    id;         /* 0 = separator or unused */
+    uint16_t    flags;      /* UI_MI_* */
+    const char *label;
+    uint16_t    accel_key;
+    uint16_t    accel_mods;
+} ui_menu_item_t;
+
+typedef struct {
+    const char           *title;
+    const ui_menu_item_t *items;
+    uint16_t              nitems;
+} ui_menu_t;
+
+typedef struct {
     uint16_t type;
     uint16_t win;
     int16_t  x;
     int16_t  y;
     uint16_t key;
     uint16_t buttons;
+    uint16_t mods;
 } ui_event_t;
 
 typedef struct {

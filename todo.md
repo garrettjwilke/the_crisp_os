@@ -63,10 +63,10 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - **Toast / Notification (`UI_WIN_TOAST`)**: corner-anchored, non-activating, optional close-only button, auto-dismiss timer (Wi-Fi status, disk mount, alerts).
   - **Overlay / Launcher / HUD (`UI_WIN_OVERLAY`)**: borderless centered surface that grabs keyboard while open (e.g., `Cmd-Space` launcher, `Cmd-Tab` switcher, volume/status HUD).
   - **Fullscreen / Splash (`UI_WIN_FULLSCREEN`)**: borderless full-display surface for boot picker, fullscreen terminal, or games.
-  - **Desktop & Panel Layers (`UI_WIN_DESKTOP`, `UI_WIN_PANEL`)**: reserved bottom (desktop wallpaper/icons) and top (global menu bar, dock) layers that define the usable **work area** so maximized/new windows never overlap them.
+  - **Desktop & Panel Layers (`UI_WIN_DESKTOP`, `UI_WIN_PANEL`)**: reserved bottom (desktop wallpaper/icons) and dock layers that define the usable **work area** so maximized/new windows never overlap them.
 - [x] **`crisp-gui-lab` test coverage for every window type**: add a dedicated test window (and launcher button/menu item) in `/bin/crisp-gui-lab` for each window type above (Document/Resizable, Fixed Settings, Modal Alert, Floating Palette, Popup/Popover, Tooltip, Toast, Overlay, Fullscreen) to stress-test chrome, focus, z-order, clipping, resize, and dismissal before building the desktop.
-- [ ] **Unified Event Loop**: `ui_poll_event()` / `ui_wait_event()` delivering key down/up, mouse down/up/move/drag/double-click, mouse capture/grab, menu selection, context menu, window focus/resize/close/redraw, and timer ticks (`ui_timer_*`).
-- [ ] **Global Menu Bar & Context Menus**: declarative per-app menu bar registration (switches automatically when an app gains focus) + right-click / Ctrl-click popup context menus.
+- [x] **Unified Event Loop**: `ui_poll_event()` / `ui_wait_event()` delivering key down/up, modifier state (Shift/Ctrl/Cmd/Option), mouse down/up/move/drag/double-click, mouse capture/grab, menu selection, context menu, window focus/resize/close/redraw, and timer ticks (`ui_timer_*`).
+- [x] **In-App Menus & Context Menus**: declarative per-window menu registration (File, Edit, …) drawn as a collapsible strip under the title bar. The WM automatically adds a title-bar up/down arrow when a window has a collapsible menu; windows with no menu get no strip and no arrow. Keyboard accelerators work while the strip is hidden. Context menus open on Ctrl-click. There is no always-on system menu bar; a dock comes later with the desktop.
 
 #### C. Fast Text Engine, Scrolling & Rich Text Rendering (`text_*` / `rt_*`)
 > Text drawing, scrolling, and resize redraws are the #1 performance bottleneck on a 7.83 MHz 68000 / 16 MHz 68020 1-bit display. Designing text and scrolling for speed from day one ensures Terminal, Editor, Help, Files, and Readers feel instant.
@@ -139,7 +139,7 @@ Designing a GUI API from the ground up risks locking in early assumptions that f
    - Build rect-carving layout helpers (`split_top/bottom/left/right`), focus ring + `Tab`/`Shift-Tab` traversal, scrollbars, buttons/toggles, lists/tables, single/multiline text inputs, then navigation containers (**sidebars, tabs, pages, split panes, toolbars, status bars**).
    - **Milestone**: Build a multi-page Settings-style mock window in `crisp-gui-lab` with sidebar + tabs + scrollable rich text + resizable split pane.
 6. **Phase 6 — Menus, Cursors, Dialogs & Cross-App Services**
-   - Global menu bar + keyboard accelerator dispatch, popup/context menus, cursor shapes (`ARROW`, `IBEAM`, `RESIZE`, `HAND`, `WAIT`), typed system clipboard, standard Alert/Open/Save dialogs, and simple drag-and-drop messages.
+   - Per-window in-app menus + keyboard accelerator dispatch, collapsible menu strip with title-bar hide/show arrow, popup/context menus, cursor shapes (`ARROW`, `IBEAM`, `RESIZE`, `HAND`, `WAIT`), typed system clipboard, standard Alert/Open/Save dialogs, and simple drag-and-drop messages.
 7. **Phase 7 — Multi-Process Desktop & Core Apps**
    - Wire IPC between `/bin/desktop` and GUI apps, enforce **per-PID window/grab/menu auto-cleanup** on app exit or `kill`, then build Desktop shell → Terminal → Files → Text Editor → Settings → System Monitor.
 
@@ -149,7 +149,7 @@ Designing a GUI API from the ground up risks locking in early assumptions that f
 - [x] **Dirty-rect invalidation & event coalescing**: Accumulating dirty rects per window and coalescing consecutive move/resize/scroll/redraw events per 60 Hz VBL frame is what makes a 68000 feel fast instead of laggy.
 - [x] **Modal & popup grab stack**: Clicking outside a popup dismisses it cleanly; clicking outside a modal beeps and flashes its title bar; `Esc` unwinds only the topmost transient layer.
 - [ ] **Keyboard focus vs active window + shortcut priority**: Separate *active window* from *focused widget*, support `Tab`/`Shift-Tab` focus rings, `Enter`/`Esc` dialog defaults, and a clear shortcut order (global desktop hotkeys → menu accelerators → window → focused widget).
-- [x] **Work area & display-size independence**: Always position/maximize windows against `ui_get_work_area()` (display minus menu bar & dock) so apps work seamlessly on both 512×342 and 640×864 Radius displays.
+- [x] **Work area & display-size independence**: Always position/maximize windows against `ui_get_work_area()` (display minus dock and any panel layers) so apps work seamlessly on both 512×342 and 640×864 Radius displays.
 - [ ] **Cursor shapes & draw shielding**: Let widgets/WM set cursor shape on hover (`ARROW`, `IBEAM`, `RESIZE_H/V/DIAG`, `HAND`, `WAIT`), and shield the cursor only when drawing intersects it. *(Draw shielding done; cursor shapes TODO.)*
 - [x] **Centralized UI metrics (`ui_metrics_t`)**: Expose title bar height, border width, standard padding, scrollbar width, and font line-heights from one shared struct instead of hardcoding pixel constants in every app.
 - [x] **Timers (`ui_timer_create`)**: Needed for blinking carets, scroll-arrow hold-repeat, tooltip hover delays, toast auto-dismiss, and periodic app refreshes without busy-waiting.
@@ -267,7 +267,7 @@ Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and n
 - [ ] **Sound driver**: Mac PWM audio (`/dev/dsp` + `the crisp API` sound calls).
 
 ### the crisp Desktop (First Client of `the crisp API`)
-- [ ] Desktop shell (`desktop` / `/bin/desktop`): menu bar with clock & network indicator, dithered/custom wallpaper, Trash, window manager chrome, auto-hiding dock, and quick app launcher (`Cmd-Space`).
+- [ ] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.
 - [ ] **Core Desktop Apps** (all tiny CRX1 binaries calling `the crisp API`):
   - **Terminal**: wraps `/bin/sh` with a pseudo-TTY (`/dev/ptmx`) inside a crisp window using Terminus.
   - **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete.

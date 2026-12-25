@@ -13,6 +13,7 @@
 #define UI_BORDER           1
 #define UI_TITLE_H          19
 #define UI_SLIM_TITLE_H     14
+#define UI_MENU_H           16
 #define UI_TITLE_PAD_X      6
 #define UI_CLOSE_SIZE       11
 #define UI_SLIM_BTN_SIZE    8

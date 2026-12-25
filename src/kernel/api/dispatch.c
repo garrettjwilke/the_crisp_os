@@ -93,6 +93,15 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_poll_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT:
         return ui_wait_event((ui_event_t *)(uintptr_t)a1);
+    case API_UI_WIN_SET_MENU:
+        return ui_win_set_menu((int)a1, (const ui_menu_t *)(uintptr_t)a2,
+                               (int)a3, a4);
+    case API_UI_WIN_MENU_SHOW:
+        return ui_win_menu_show((int)a1, (int)a2);
+    case API_UI_WIN_SET_CTX:
+        return ui_win_set_context_menu((int)a1,
+                                       (const ui_menu_item_t *)(uintptr_t)a2,
+                                       (int)a3);
 
     case API_GFX_GET_INFO:
         gfx_get_info((gfx_info_t *)(uintptr_t)a1);

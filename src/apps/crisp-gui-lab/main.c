@@ -6,6 +6,7 @@
  * - Dirty-rect invalidation, mouse capture, timers, work area
  * - Every window type: Document, Settings, Modal, Palette, Popup,
  *   Tooltip, Toast, Overlay, Fullscreen
+ * - In-app menus, title-bar hide/show arrow, accelerators, context menus
  */
 #include <crisp_user.h>
 #include <crisp_gui.h>
@@ -31,6 +32,19 @@ enum {
 #define TIMER_TOAST_HIDE   1
 #define TIMER_TOOLTIP_HIDE 2
 
+enum {
+    CMD_NEW = 1,
+    CMD_OPEN,
+    CMD_SAVE,
+    CMD_CLOSE,
+    CMD_CUT,
+    CMD_COPY,
+    CMD_PASTE,
+    CMD_ABOUT,
+    CMD_CTX_INFO,
+    CMD_CTX_CLEAR
+};
+
 static const char *g_labels[WT_COUNT] = {
     "Document",
     "Settings",
@@ -55,6 +69,68 @@ static int g_btn_side = UI_TITLE_BTNS_LEFT;
 static int g_side_pressed;
 static int g_sys_btn_pressed;
 static char g_status[48] = "Ready (Q or Esc to quit)";
+static char g_menu_msg[40] = "Menu: (none)";
+static void set_status(const char *msg);
+
+static const ui_menu_item_t g_file_items[] = {
+    { CMD_NEW,   0, "New",   'n', UI_MOD_CMD },
+    { CMD_OPEN,  0, "Open",  'o', UI_MOD_CMD },
+    { CMD_SAVE,  0, "Save",  's', UI_MOD_CMD },
+    { 0, UI_MI_SEPARATOR, "", 0, 0 },
+    { CMD_CLOSE, 0, "Close", 'w', UI_MOD_CMD },
+};
+
+static const ui_menu_item_t g_edit_items[] = {
+    { CMD_CUT,   0, "Cut",   'x', UI_MOD_CMD },
+    { CMD_COPY,  0, "Copy",  'c', UI_MOD_CMD },
+    { CMD_PASTE, 0, "Paste", 'v', UI_MOD_CMD },
+};
+
+static const ui_menu_t g_doc_menus[] = {
+    { "File", g_file_items, 5 },
+    { "Edit", g_edit_items, 3 },
+};
+
+static const ui_menu_item_t g_lab_items[] = {
+    { CMD_ABOUT, 0, "About", 0, 0 },
+    { CMD_CLOSE, 0, "Quit",  'q', UI_MOD_CMD },
+};
+
+static const ui_menu_t g_lab_menus[] = {
+    { "Lab", g_lab_items, 2 },
+};
+
+static const ui_menu_item_t g_ctx_items[] = {
+    { CMD_CTX_INFO,  0, "Inspect", 0, 0 },
+    { CMD_COPY,      0, "Copy",    0, 0 },
+    { 0, UI_MI_SEPARATOR, "", 0, 0 },
+    { CMD_CTX_CLEAR, 0, "Clear",   0, 0 },
+};
+
+static const char *menu_cmd_name(uint16_t id)
+{
+    switch (id) {
+    case CMD_NEW:       return "New";
+    case CMD_OPEN:      return "Open";
+    case CMD_SAVE:      return "Save";
+    case CMD_CLOSE:     return "Close";
+    case CMD_CUT:       return "Cut";
+    case CMD_COPY:      return "Copy";
+    case CMD_PASTE:     return "Paste";
+    case CMD_ABOUT:     return "About";
+    case CMD_CTX_INFO:  return "Inspect";
+    case CMD_CTX_CLEAR: return "Clear";
+    default:            return "?";
+    }
+}
+
+static void note_menu_cmd(uint16_t id)
+{
+    snprintf(g_menu_msg, sizeof(g_menu_msg), "Menu: %s", menu_cmd_name(id));
+    set_status(g_menu_msg);
+    if (g_wins[WT_DOC] > 0)
+        ui_win_invalidate(g_wins[WT_DOC], 0);
+}
 
 static void set_status(const char *msg)
 {
@@ -176,8 +252,8 @@ static void draw_doc_window(void)
         if (g_doc_sb.pos < 0) g_doc_sb.pos = 0;
     }
 
-    snprintf(info, sizeof(info), "Resizable %dx%d  line %ld/%ld",
-             c.w, c.h, (long)(g_doc_sb.pos + 1), (long)g_doc_sb.content);
+    snprintf(info, sizeof(info), "%s  %dx%d",
+             g_menu_msg, c.w, c.h);
 
     do {
         gfx_draw_text(0, 0, info);
@@ -239,7 +315,7 @@ static void draw_settings_window(void)
     }
 
     do {
-        gfx_draw_text(0, 0, "Fixed-size Settings window");
+        gfx_draw_text(0, 0, "Fixed Settings: no menu arrow");
         gfx_separator(0, 18, c.w, GFX_SEP_DOUBLE | GFX_SEP_GRAY);
 
         box.x = 0;
@@ -577,6 +653,10 @@ static void open_test_window(int wt)
             ui_timer_set(g_wins[wt], TIMER_TOAST_HIDE, 4000);
         else if (wt == WT_TOOLTIP)
             ui_timer_set(g_wins[wt], TIMER_TOOLTIP_HIDE, 3000);
+        else if (wt == WT_DOC) {
+            ui_win_set_menu(g_wins[wt], g_doc_menus, 2, 0);
+            ui_win_set_context_menu(g_wins[wt], g_ctx_items, 4);
+        }
         set_status(g_labels[wt]);
     }
 }
@@ -613,13 +693,14 @@ int main(int argc, char **argv)
     desc.x = 12;
     desc.y = 12;
     desc.w = 316;
-    desc.h = 182;
+    desc.h = 200;
     desc.title = "crisp-gui-lab";
     g_main = ui_win_create(&desc);
     if (g_main < 0) {
         ui_shutdown();
         return 1;
     }
+    ui_win_set_menu(g_main, g_lab_menus, 1, UI_MENU_FIXED);
 
     for (;;) {
         if (ui_wait_event(&ev) <= 0)
@@ -650,6 +731,26 @@ int main(int argc, char **argv)
         }
         if (ev.type == UI_EV_RESIZE) {
             set_status("Window resized");
+            continue;
+        }
+
+        if (ev.type == UI_EV_MENU) {
+            note_menu_cmd(ev.key);
+            if (ev.key == CMD_CLOSE) {
+                if (ev.win == (uint16_t)g_main)
+                    break;
+                close_win_id((int)ev.win);
+            }
+            continue;
+        }
+
+        if (ev.type == UI_EV_CONTEXT) {
+            set_status("Context click (no menu)");
+            continue;
+        }
+
+        if (ev.type == UI_EV_DOUBLE_CLICK) {
+            set_status("Double-click");
             continue;
         }
 

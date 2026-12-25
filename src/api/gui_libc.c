@@ -271,6 +271,23 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
                           (uint32_t)(uintptr_t)sb, (uint32_t)(uintptr_t)ev);
 }
 
+int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
+{
+    return (int)api_call4(API_UI_WIN_SET_MENU, (uint32_t)win,
+                          (uint32_t)(uintptr_t)menus, (uint32_t)nmenus, flags);
+}
+
+int ui_win_menu_show(int win, int visible)
+{
+    return (int)api_call2(API_UI_WIN_MENU_SHOW, (uint32_t)win, (uint32_t)visible);
+}
+
+int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
+{
+    return (int)api_call3(API_UI_WIN_SET_CTX, (uint32_t)win,
+                          (uint32_t)(uintptr_t)items, (uint32_t)nitems);
+}
+
 int ui_poll_event(ui_event_t *out)
 {
     return (int)api_call1(API_UI_POLL_EVENT, (uint32_t)(uintptr_t)out);

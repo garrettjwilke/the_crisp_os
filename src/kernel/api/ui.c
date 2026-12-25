@@ -6,6 +6,7 @@
  * - Content-local (0,0) drawing & mouse coordinates
  * - Dirty-rect invalidation, visible-region clipping, and event coalescing
  * - Mouse capture, WM-owned move/resize/title-bar buttons, and timers
+ * - Per-window in-app menus, collapsible strip, and context menus
  */
 #include "gui.h"
 #include "ui_theme.h"
@@ -36,6 +37,7 @@
 #define BTN_MIN    2
 #define BTN_MAX    3
 #define BTN_SHADE  4
+#define BTN_MENU   5
 
 typedef struct {
     bool       used;
@@ -56,6 +58,30 @@ typedef struct {
     gfx_rect_t dirty;
     char       title[UI_TITLE_MAX + 1];
 } ui_win_t;
+
+typedef struct {
+    uint16_t id;
+    uint16_t flags;
+    uint16_t accel_key;
+    uint16_t accel_mods;
+    char     label[UI_MENU_LABEL_MAX + 1];
+} ui_mi_store_t;
+
+typedef struct {
+    char     title[UI_MENU_LABEL_MAX + 1];
+    uint8_t  nitems;
+    uint8_t  pad;
+    ui_mi_store_t items[UI_MENU_ITEM_MAX];
+} ui_menu_store_t;
+
+typedef struct {
+    uint8_t nmenus;
+    uint8_t flags;
+    uint8_t visible;
+    uint8_t ctx_n;
+    ui_menu_store_t menus[UI_MENU_MAX];
+    ui_mi_store_t   ctx[UI_MENU_ITEM_MAX];
+} ui_win_menus_t;
 
 typedef struct {
     bool     used;
@@ -100,6 +126,16 @@ static uint32_t   g_last_title_tick;
 static int16_t    g_last_title_x;
 static int16_t    g_last_title_y;
 static uint16_t   g_last_buttons;
+static ui_win_menus_t *g_menus[UI_WIN_MAX];
+static int        g_menu_open;
+static int        g_menu_win;
+static int        g_menu_idx;
+static int        g_menu_hover;
+static gfx_rect_t g_menu_drop;
+static int        g_last_click_win;
+static uint32_t   g_last_click_tick;
+static int16_t    g_last_click_x;
+static int16_t    g_last_click_y;
 
 static int        g_redraw_queued;
 static int        g_redraw_live;
@@ -115,6 +151,18 @@ static void post_redraw(void);
 static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
 static void expose_screen_rect(const gfx_rect_t *r);
 static void redraw_title_only(int win);
+static void damage_win(ui_win_t *w);
+static ui_win_menus_t *win_menus(const ui_win_t *w);
+static int  win_menu_h(const ui_win_t *w);
+static int  win_menu_collapsible(const ui_win_t *w);
+static void menu_close(void);
+static void menu_draw_overlay(void);
+static int  menu_handle_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed);
+static int  menu_handle_key(uint16_t key, int up);
+static int  menu_try_accel(uint16_t key, uint16_t mods);
+static void menu_free_win(int win);
+static int  menu_show_internal(int win, int visible);
+static void post_content_resize(int win);
 
 static uint8_t layer_for_type(uint16_t type)
 {
@@ -200,13 +248,16 @@ static void ev_push(const ui_event_t *ev)
 {
     uint16_t sr = irq_save();
 
+    ui_event_t stamped = *ev;
+    stamped.mods = kbd_mods();
+
     /* Coalesce consecutive mouse-move or resize events for the same window */
     if (g_ev_count > 0 &&
-        (ev->type == UI_EV_MOUSE_MOVE || ev->type == UI_EV_RESIZE)) {
+        (stamped.type == UI_EV_MOUSE_MOVE || stamped.type == UI_EV_RESIZE)) {
         uint8_t last = (uint8_t)((g_ev_head + UI_EV_QDEPTH - 1U) % UI_EV_QDEPTH);
-        if (g_evq[last].type == ev->type && g_evq[last].win == ev->win &&
-            (ev->type != UI_EV_MOUSE_MOVE || g_evq[last].buttons == ev->buttons)) {
-            g_evq[last] = *ev;
+        if (g_evq[last].type == stamped.type && g_evq[last].win == stamped.win &&
+            (stamped.type != UI_EV_MOUSE_MOVE || g_evq[last].buttons == stamped.buttons)) {
+            g_evq[last] = stamped;
             irq_restore(sr);
             return;
         }
@@ -221,7 +272,7 @@ static void ev_push(const ui_event_t *ev)
             return;
         }
     }
-    g_evq[g_ev_head] = *ev;
+    g_evq[g_ev_head] = stamped;
     g_ev_head = (uint8_t)((g_ev_head + 1U) % UI_EV_QDEPTH);
     g_ev_count++;
     irq_restore(sr);
@@ -377,6 +428,34 @@ static int hit_win(int16_t x, int16_t y)
     return 0;
 }
 
+static ui_win_menus_t *win_menus(const ui_win_t *w)
+{
+    int slot;
+    if (!w)
+        return NULL;
+    slot = (int)(w - g_wins);
+    if (slot < 0 || slot >= UI_WIN_MAX)
+        return NULL;
+    return g_menus[slot];
+}
+
+static int win_menu_collapsible(const ui_win_t *w)
+{
+    ui_win_menus_t *m = win_menus(w);
+    return m && m->nmenus > 0 && !(m->flags & UI_MENU_FIXED);
+}
+
+static int win_menu_visible(const ui_win_t *w)
+{
+    ui_win_menus_t *m = win_menus(w);
+    return m && m->nmenus > 0 && m->visible && !w->shaded && !w->minimized;
+}
+
+static int win_menu_h(const ui_win_t *w)
+{
+    return win_menu_visible(w) ? UI_MENU_H : 0;
+}
+
 static int win_has_btn(const ui_win_t *w, int btn)
 {
     int th = win_title_h(w);
@@ -385,6 +464,7 @@ static int win_has_btn(const ui_win_t *w, int btn)
     case BTN_MIN:   return th > 0 && (w->flags & UI_WF_MIN_BTN) != 0;
     case BTN_MAX:   return th > 0 && (w->flags & UI_WF_MAX_BTN) != 0;
     case BTN_SHADE: return th > 0 && (w->flags & UI_WF_SHADE_BTN) != 0;
+    case BTN_MENU:  return th > 0 && win_menu_collapsible(w);
     default:        return 0;
     }
 }
@@ -413,6 +493,19 @@ static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
     } else {
         sz = UI_SLIM_BTN_SIZE + 1;
         by = w->y + bw + UI_CLOSE_INSET;
+    }
+
+    /* Menu toggle sits on the opposite end from Close/Min/Max. */
+    if (btn == BTN_MENU) {
+        if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
+            pos = w->x + bw + UI_CLOSE_INSET;
+        else
+            pos = w->x + w->w - bw - UI_CLOSE_INSET - sz;
+        out->x = (int16_t)pos;
+        out->y = (int16_t)by;
+        out->w = (int16_t)sz;
+        out->h = (int16_t)sz;
+        return;
     }
 
     if (g_title_btn_side == UI_TITLE_BTNS_RIGHT) {
@@ -465,9 +558,9 @@ static int title_btn_strip_width(const ui_win_t *w)
 
 static int hit_title_btn(const ui_win_t *w, int16_t x, int16_t y)
 {
-    static const int btns[4] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE };
+    static const int btns[5] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE, BTN_MENU };
     int i;
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         gfx_rect_t r;
         title_btn_rect(w, btns[i], &r);
         if (r.w > 0 && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
@@ -531,6 +624,22 @@ static void draw_chrome_btn(const ui_win_t *w, int win_id, int btn)
     } else if (btn == BTN_SHADE && r.w >= 7) {
         gfx_hline(r.x + 2, r.y + 2, r.w - 4);
         gfx_hline(r.x + 2, r.y + 4, r.w - 4);
+    } else if (btn == BTN_MENU && r.w >= 7) {
+        int cx = r.x + r.w / 2;
+        int cy = r.y + r.h / 2;
+        ui_win_menus_t *m = win_menus(w);
+        int shown = m && m->visible;
+        if (shown) {
+            /* Up arrow: strip is visible, click to hide */
+            gfx_hline(cx - 1, cy - 2, 3);
+            gfx_hline(cx - 2, cy - 1, 5);
+            gfx_hline(cx - 3, cy, 7);
+        } else {
+            /* Down arrow: strip is hidden, click to show */
+            gfx_hline(cx - 3, cy - 1, 7);
+            gfx_hline(cx - 2, cy, 5);
+            gfx_hline(cx - 1, cy + 1, 3);
+        }
     } else if (btn == BTN_CLOSE && !(w->flags & UI_WF_TITLEBAR) && r.w >= 7) {
         /* Small cross/box mark for titlebar-less close button */
         gfx_hline(r.x + 2, r.y + r.h / 2, r.w - 4);
@@ -567,6 +676,8 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int title_w;
         int text_x;
         int strip_w = title_btn_strip_width(w);
+        int menu_btn = win_has_btn(w, BTN_MENU);
+        int menu_sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         char clipped[UI_TITLE_MAX + 1];
 
         if (w->flags & UI_WF_SLIM_TITLE)
@@ -586,6 +697,12 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
                 right_x = w->x + w->w - bw - strip_w - UI_TITLE_PAD_X;
             else
                 left_x = w->x + bw + strip_w + UI_TITLE_PAD_X;
+        }
+        if (menu_btn) {
+            if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
+                left_x = w->x + bw + UI_CLOSE_INSET + menu_sz + UI_TITLE_PAD_X;
+            else
+                right_x = w->x + w->w - bw - UI_CLOSE_INSET - menu_sz - UI_TITLE_PAD_X;
         }
 
         avail = right_x - left_x;
@@ -612,6 +729,32 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         draw_chrome_btn(w, win_id, BTN_MAX);
         draw_chrome_btn(w, win_id, BTN_MIN);
         draw_chrome_btn(w, win_id, BTN_SHADE);
+        draw_chrome_btn(w, win_id, BTN_MENU);
+
+        if (!w->shaded && win_menu_visible(w)) {
+            ui_win_menus_t *menus = win_menus(w);
+            int my = title_y + th + 1;
+            int mx = w->x + bw + UI_TITLE_PAD_X;
+            int i;
+            int font_h = gfx_font_height();
+            int text_y = my + (UI_MENU_H - 1 - font_h) / 2;
+
+            gfx_fill_rect(w->x + bw, my, w->w - 2 * bw, UI_MENU_H, GFX_PAT_WHITE);
+            gfx_hline(w->x + bw, my + UI_MENU_H, w->w - 2 * bw);
+            if (menus) {
+                for (i = 0; i < (int)menus->nmenus; i++) {
+                    int tw = gfx_measure_text(menus->menus[i].title);
+                    int hot = (g_menu_open == 1 && g_menu_win == win_id && g_menu_idx == i);
+                    if (hot) {
+                        gfx_fill_rect(mx - 3, my + 1, tw + 6, UI_MENU_H - 2, GFX_PAT_BLACK);
+                        gfx_draw_text(mx, text_y, menus->menus[i].title, 1);
+                    } else {
+                        gfx_draw_text(mx, text_y, menus->menus[i].title, 0);
+                    }
+                    mx += tw + 12;
+                }
+            }
+        }
     } else if (w->flags & UI_WF_CLOSE_BTN) {
         draw_chrome_btn(w, win_id, BTN_CLOSE);
     }
@@ -833,7 +976,8 @@ static void win_content_screen(const ui_win_t *w, gfx_rect_t *out)
 {
     int bw = win_border_w(w);
     int th = win_title_h(w);
-    int top = bw + (th > 0 ? th + 1 : 0);
+    int mh = win_menu_h(w);
+    int top = bw + (th > 0 ? th + 1 : 0) + (mh > 0 ? mh + 1 : 0);
     int margin = (w->flags & UI_WF_NO_MARGIN) ? 0 : UI_CONTENT_MARGIN;
 
     if (w->shaded || w->minimized) {
@@ -1245,6 +1389,11 @@ void ui_kernel_init(void)
 {
     kmemset(g_wins, 0, sizeof(g_wins));
     kmemset(g_timers, 0, sizeof(g_timers));
+    kmemset(g_menus, 0, sizeof(g_menus));
+    g_menu_open = 0;
+    g_menu_win = 0;
+    g_menu_idx = -1;
+    g_menu_hover = -1;
     g_order_n = 0;
     g_ev_head = g_ev_tail = g_ev_count = 0;
     g_active = false;
@@ -1338,9 +1487,12 @@ int ui_shutdown(void)
     g_flash_win = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     cursor_enable(false);
-    for (i = 0; i < UI_WIN_MAX; i++)
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        menu_free_win(i + 1);
         g_wins[i].used = false;
+    }
     g_order_n = 0;
+    g_menu_open = 0;
 
     g_active = false;
     g_owner = 0;
@@ -1443,6 +1595,7 @@ int ui_win_create(const ui_win_desc_t *desc)
             w = &g_wins[i];
             kmemset(w, 0, sizeof(*w));
             w->used = true;
+            menu_free_win(i + 1);
             w->pid = cur->pid;
             w->type = desc->type;
             w->parent = desc->parent;
@@ -1538,6 +1691,7 @@ int ui_win_destroy(int win)
     if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
     if (g_flash_win == win) g_flash_win = 0;
     cancel_win_timers(win);
+    menu_free_win(win);
     was_vis = !w->minimized;
     was_sys = (w->flags & UI_WF_SYS_CRITICAL) != 0;
     parent_id = w->parent;
@@ -2295,6 +2449,9 @@ void ui_post_key(uint16_t key)
     if (!g_active)
         return;
 
+    if (menu_handle_key(key, 0))
+        return;
+
     /* Esc unwinds topmost dismiss-outside layer (popup/overlay) first */
     if (key == UI_KEY_ESC) {
         int pop = top_dismiss_win();
@@ -2309,8 +2466,26 @@ void ui_post_key(uint16_t key)
         }
     }
 
+    if (menu_try_accel(key, kbd_mods()))
+        return;
+
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_KEY;
+    ev.win = (uint16_t)g_active_win;
+    ev.key = key;
+    ev.x = mouse_x();
+    ev.y = mouse_y();
+    ev.buttons = mouse_buttons();
+    ev_push(&ev);
+}
+
+static void ui_post_key_up(uint16_t key)
+{
+    ui_event_t ev;
+    if (!g_active)
+        return;
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_KEY_UP;
     ev.win = (uint16_t)g_active_win;
     ev.key = key;
     ev.x = mouse_x();
@@ -2353,7 +2528,404 @@ static void handle_title_btn_action(int win, int btn, int16_t x, int16_t y)
         win_maximize_internal(win, !w->maximized);
     } else if (btn == BTN_SHADE) {
         win_shade_internal(win, !w->shaded);
+    } else if (btn == BTN_MENU) {
+        ui_win_menus_t *m = win_menus(w);
+        if (m)
+            menu_show_internal(win, m->visible ? 0 : 1);
     }
+}
+
+static void menu_copy_label(char *dst, const char *src)
+{
+    int i = 0;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    while (src[i] && i < UI_MENU_LABEL_MAX) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void menu_copy_item(ui_mi_store_t *dst, const ui_menu_item_t *src)
+{
+    kmemset(dst, 0, sizeof(*dst));
+    if (!src)
+        return;
+    dst->id = src->id;
+    dst->flags = src->flags;
+    dst->accel_key = src->accel_key;
+    dst->accel_mods = src->accel_mods;
+    menu_copy_label(dst->label, src->label);
+    if (dst->flags & UI_MI_SEPARATOR)
+        dst->id = 0;
+}
+
+static void menu_free_win(int win)
+{
+    int slot = win - 1;
+    if (slot < 0 || slot >= UI_WIN_MAX)
+        return;
+    if (g_menu_open && g_menu_win == win)
+        menu_close();
+    if (g_menus[slot]) {
+        kfree(g_menus[slot]);
+        g_menus[slot] = NULL;
+    }
+}
+
+static void post_content_resize(int win)
+{
+    ui_win_t *w = win_get(win);
+    ui_event_t ev;
+    gfx_rect_t c;
+    if (!w)
+        return;
+    win_content_screen(w, &c);
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_RESIZE;
+    ev.win = (uint16_t)win;
+    ev.x = c.w;
+    ev.y = c.h;
+    ev_push(&ev);
+}
+
+static int menu_item_h(void)
+{
+    int h = gfx_font_height() + 4;
+    return h < 14 ? 14 : h;
+}
+
+static const ui_mi_store_t *menu_open_items(int *nitems)
+{
+    ui_win_t *w = win_get(g_menu_win);
+    ui_win_menus_t *m = win_menus(w);
+    if (!m)
+        return NULL;
+    if (g_menu_open == 2) {
+        if (nitems)
+            *nitems = m->ctx_n;
+        return m->ctx;
+    }
+    if (g_menu_idx < 0 || g_menu_idx >= (int)m->nmenus)
+        return NULL;
+    if (nitems)
+        *nitems = m->menus[g_menu_idx].nitems;
+    return m->menus[g_menu_idx].items;
+}
+
+static void menu_layout_drop(int x, int y, int nitems, const ui_mi_store_t *items)
+{
+    fb_info_t *fb = gfx_fb();
+    int ih = menu_item_h();
+    int w = 48;
+    int h;
+    int i;
+
+    for (i = 0; i < nitems; i++) {
+        int tw;
+        if (items[i].flags & UI_MI_SEPARATOR)
+            continue;
+        tw = gfx_measure_text(items[i].label) + 20;
+        if (tw > w)
+            w = tw;
+    }
+    h = 4;
+    for (i = 0; i < nitems; i++)
+        h += (items[i].flags & UI_MI_SEPARATOR) ? 5 : ih;
+    if (w > (int)fb->width - 4)
+        w = (int)fb->width - 4;
+    if (x + w > (int)fb->width)
+        x = (int)fb->width - w;
+    if (y + h > (int)fb->height)
+        y = (int)fb->height - h;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    g_menu_drop.x = (int16_t)x;
+    g_menu_drop.y = (int16_t)y;
+    g_menu_drop.w = (int16_t)w;
+    g_menu_drop.h = (int16_t)h;
+}
+
+static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
+{
+    ui_win_menus_t *m = win_menus(w);
+    int bw = win_border_w(w);
+    int th = win_title_h(w);
+    int my;
+    int mx;
+    int i;
+
+    (void)win;
+    if (!m || !win_menu_visible(w) || th <= 0)
+        return -1;
+    my = w->y + bw + th + 1;
+    if (y < my || y >= my + UI_MENU_H)
+        return -1;
+    if (x < w->x || x >= w->x + w->w)
+        return -1;
+    mx = w->x + bw + UI_TITLE_PAD_X;
+    for (i = 0; i < (int)m->nmenus; i++) {
+        int tw = gfx_measure_text(m->menus[i].title);
+        if (x >= mx - 3 && x < mx + tw + 6)
+            return i;
+        mx += tw + 12;
+    }
+    return -1;
+}
+
+static int menu_item_at(int16_t x, int16_t y)
+{
+    const ui_mi_store_t *items;
+    int nitems = 0;
+    int ih = menu_item_h();
+    int iy;
+    int i;
+
+    if (!g_menu_open)
+        return -1;
+    if (x < g_menu_drop.x || y < g_menu_drop.y ||
+        x >= g_menu_drop.x + g_menu_drop.w ||
+        y >= g_menu_drop.y + g_menu_drop.h)
+        return -1;
+    items = menu_open_items(&nitems);
+    if (!items)
+        return -1;
+    iy = g_menu_drop.y + 2;
+    for (i = 0; i < nitems; i++) {
+        int h = (items[i].flags & UI_MI_SEPARATOR) ? 5 : ih;
+        if (y >= iy && y < iy + h) {
+            if (items[i].flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+                return -1;
+            return i;
+        }
+        iy += h;
+    }
+    return -1;
+}
+
+static void menu_present_drop(void)
+{
+    gfx_rect_t r = g_menu_drop;
+    r.w = (int16_t)(r.w + 1);
+    r.h = (int16_t)(r.h + 1);
+    gfx_queue_present(r.x, r.y, r.w, r.h);
+}
+
+static void menu_close(void)
+{
+    gfx_rect_t r;
+    int win;
+    ui_win_t *w;
+    if (!g_menu_open)
+        return;
+    r = g_menu_drop;
+    r.w = (int16_t)(r.w + 1);
+    r.h = (int16_t)(r.h + 1);
+    win = g_menu_win;
+    g_menu_open = 0;
+    g_menu_win = 0;
+    g_menu_idx = -1;
+    g_menu_hover = -1;
+    expose_screen_rect(&r);
+    w = win_get(win);
+    if (w)
+        damage_win(w);
+    post_redraw();
+}
+
+static void menu_draw_overlay(void)
+{
+    const ui_mi_store_t *items;
+    int nitems = 0;
+    int ih = menu_item_h();
+    int iy;
+    int i;
+    int font_h = gfx_font_height();
+
+    if (!g_menu_open)
+        return;
+    items = menu_open_items(&nitems);
+    if (!items || nitems <= 0)
+        return;
+
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    gfx_fill_rect(g_menu_drop.x, g_menu_drop.y, g_menu_drop.w, g_menu_drop.h, GFX_PAT_WHITE);
+    gfx_frame_rect(g_menu_drop.x, g_menu_drop.y, g_menu_drop.w, g_menu_drop.h);
+    gfx_vline(g_menu_drop.x + g_menu_drop.w, g_menu_drop.y + 2, g_menu_drop.h - 1);
+    gfx_hline(g_menu_drop.x + 2, g_menu_drop.y + g_menu_drop.h, g_menu_drop.w - 1);
+
+    iy = g_menu_drop.y + 2;
+    for (i = 0; i < nitems; i++) {
+        if (items[i].flags & UI_MI_SEPARATOR) {
+            gfx_hline(g_menu_drop.x + 4, iy + 2, g_menu_drop.w - 8);
+            iy += 5;
+            continue;
+        }
+        if (i == g_menu_hover && !(items[i].flags & UI_MI_DISABLED)) {
+            gfx_fill_rect(g_menu_drop.x + 1, iy, g_menu_drop.w - 2, ih, GFX_PAT_BLACK);
+            if (items[i].flags & UI_MI_CHECKED)
+                gfx_draw_text(g_menu_drop.x + 4, iy + (ih - font_h) / 2, "*", 1);
+            gfx_draw_text(g_menu_drop.x + 12, iy + (ih - font_h) / 2, items[i].label, 1);
+        } else {
+            int invert = 0;
+            if (items[i].flags & UI_MI_CHECKED)
+                gfx_draw_text(g_menu_drop.x + 4, iy + (ih - font_h) / 2, "*", invert);
+            gfx_draw_text(g_menu_drop.x + 12, iy + (ih - font_h) / 2, items[i].label, invert);
+        }
+        iy += ih;
+    }
+    menu_present_drop();
+}
+
+static void menu_open_dropdown(int win, int idx)
+{
+    ui_win_t *w = win_get(win);
+    ui_win_menus_t *m = win_menus(w);
+    int bw, th, mx, i, x, y;
+
+    if (!w || !m || idx < 0 || idx >= (int)m->nmenus)
+        return;
+    if (g_menu_open)
+        menu_close();
+    bw = win_border_w(w);
+    th = win_title_h(w);
+    mx = w->x + bw + UI_TITLE_PAD_X;
+    for (i = 0; i < idx; i++)
+        mx += gfx_measure_text(m->menus[i].title) + 12;
+    x = mx - 3;
+    y = w->y + bw + th + 1 + UI_MENU_H + 1;
+    g_menu_open = 1;
+    g_menu_win = win;
+    g_menu_idx = idx;
+    g_menu_hover = -1;
+    menu_layout_drop(x, y, m->menus[idx].nitems, m->menus[idx].items);
+    damage_win(w);
+    post_redraw();
+    menu_draw_overlay();
+}
+
+static void menu_open_context(int win, int16_t x, int16_t y)
+{
+    ui_win_t *w = win_get(win);
+    ui_win_menus_t *m = win_menus(w);
+    if (!w || !m || m->ctx_n == 0)
+        return;
+    if (g_menu_open)
+        menu_close();
+    g_menu_open = 2;
+    g_menu_win = win;
+    g_menu_idx = -1;
+    g_menu_hover = -1;
+    menu_layout_drop(x, y, m->ctx_n, m->ctx);
+    menu_draw_overlay();
+}
+
+static void menu_activate_item(int item)
+{
+    const ui_mi_store_t *items;
+    int nitems = 0;
+    ui_event_t ev;
+    int win = g_menu_win;
+
+    items = menu_open_items(&nitems);
+    if (!items || item < 0 || item >= nitems)
+        return;
+    if (items[item].flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+        return;
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_MENU;
+    ev.win = (uint16_t)win;
+    ev.key = items[item].id;
+    menu_close();
+    ev_push(&ev);
+}
+
+static int menu_try_accel(uint16_t key, uint16_t mods)
+{
+    ui_win_t *w = win_get(g_active_win);
+    ui_win_menus_t *m = win_menus(w);
+    int i, j;
+    uint16_t k = key;
+
+    if (!w || !m)
+        return 0;
+    if (k >= 'A' && k <= 'Z')
+        k = (uint16_t)(k - 'A' + 'a');
+    for (i = 0; i < (int)m->nmenus; i++) {
+        for (j = 0; j < (int)m->menus[i].nitems; j++) {
+            ui_mi_store_t *it = &m->menus[i].items[j];
+            uint16_t ak = it->accel_key;
+            if (!ak || (it->flags & (UI_MI_SEPARATOR | UI_MI_DISABLED)))
+                continue;
+            if (ak >= 'A' && ak <= 'Z')
+                ak = (uint16_t)(ak - 'A' + 'a');
+            if (ak == k && it->accel_mods == (mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT))) {
+                ui_event_t ev;
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_MENU;
+                ev.win = (uint16_t)g_active_win;
+                ev.key = it->id;
+                ev_push(&ev);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int menu_handle_key(uint16_t key, int up)
+{
+    if (up)
+        return 0;
+    if (g_menu_open && key == UI_KEY_ESC) {
+        menu_close();
+        return 1;
+    }
+    return 0;
+}
+
+static int menu_handle_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed)
+{
+    ui_win_t *w;
+    int idx;
+    int item;
+
+    if (!g_menu_open)
+        return 0;
+
+    if (moved) {
+        item = menu_item_at(x, y);
+        if (item != g_menu_hover) {
+            g_menu_hover = item;
+            menu_draw_overlay();
+        }
+    }
+
+    if (btn_changed && (buttons & 1) && !(g_last_buttons & 1)) {
+        item = menu_item_at(x, y);
+        if (item >= 0) {
+            menu_activate_item(item);
+            return 1;
+        }
+        w = win_get(g_menu_win);
+        idx = w ? menu_strip_index_at(w, g_menu_win, x, y) : -1;
+        if (idx >= 0) {
+            if (idx == g_menu_idx && g_menu_open == 1)
+                menu_close();
+            else
+                menu_open_dropdown(g_menu_win, idx);
+            return 1;
+        }
+        menu_close();
+        return 1;
+    }
+    return 1;
 }
 
 void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed)
@@ -2365,6 +2937,12 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (!g_active)
         return;
+
+    if (g_menu_open && menu_handle_mouse(x, y, buttons, moved, btn_changed)) {
+        if (btn_changed)
+            g_last_buttons = buttons;
+        return;
+    }
 
     win = hit_win(x, y);
 
@@ -2483,6 +3061,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         g_drag_w = w->w;
                         g_drag_h = w->h;
                         drag_draw_outline();
+                    } else if (menu_strip_index_at(w, win, x, y) >= 0) {
+                        int midx = menu_strip_index_at(w, win, x, y);
+                        menu_open_dropdown(win, midx);
                     } else if ((w->flags & UI_WF_MOVABLE) && hit_title(w, x, y)) {
                         uint32_t now = via_get_ticks();
                         int dx = x - g_last_title_x;
@@ -2514,15 +3095,56 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                             g_drag_h = w->h;
                         }
                     } else {
+                        uint32_t now = via_get_ticks();
+                        int dx, dy;
                         g_implicit_cap = win;
                         to_content_coords(win, x, y, &lx, &ly);
-                        kmemset(&ev, 0, sizeof(ev));
-                        ev.type = UI_EV_MOUSE_DOWN;
-                        ev.win = (uint16_t)win;
-                        ev.x = lx;
-                        ev.y = ly;
-                        ev.buttons = buttons;
-                        ev_push(&ev);
+
+                        if (kbd_mods() & UI_MOD_CTRL) {
+                            ui_win_menus_t *m = win_menus(w);
+                            if (m && m->ctx_n > 0) {
+                                menu_open_context(win, x, y);
+                            } else {
+                                kmemset(&ev, 0, sizeof(ev));
+                                ev.type = UI_EV_CONTEXT;
+                                ev.win = (uint16_t)win;
+                                ev.x = lx;
+                                ev.y = ly;
+                                ev.buttons = buttons;
+                                ev_push(&ev);
+                            }
+                            g_last_click_win = 0;
+                        } else {
+                            kmemset(&ev, 0, sizeof(ev));
+                            ev.type = UI_EV_MOUSE_DOWN;
+                            ev.win = (uint16_t)win;
+                            ev.x = lx;
+                            ev.y = ly;
+                            ev.buttons = buttons;
+                            ev_push(&ev);
+
+                            dx = x - g_last_click_x;
+                            dy = y - g_last_click_y;
+                            if (dx < 0) dx = -dx;
+                            if (dy < 0) dy = -dy;
+                            if (g_last_click_win == win &&
+                                (now - g_last_click_tick) <= 24U &&
+                                dx <= 6 && dy <= 6) {
+                                kmemset(&ev, 0, sizeof(ev));
+                                ev.type = UI_EV_DOUBLE_CLICK;
+                                ev.win = (uint16_t)win;
+                                ev.x = lx;
+                                ev.y = ly;
+                                ev.buttons = buttons;
+                                ev_push(&ev);
+                                g_last_click_win = 0;
+                            } else {
+                                g_last_click_win = win;
+                                g_last_click_tick = now;
+                                g_last_click_x = x;
+                                g_last_click_y = y;
+                            }
+                        }
                     }
                 }
             } else {
@@ -2628,11 +3250,30 @@ static void ui_pump_timers(void)
 
 static void ui_pump_input(void)
 {
+    uint16_t key;
+    uint16_t mods;
+    int up;
     int c;
+
     mouse_poll_tick();
     ui_pump_timers();
+    while (kbd_gui_poll(&key, &mods, &up)) {
+        (void)mods;
+        if (up)
+            ui_post_key_up(key);
+        else
+            ui_post_key(key);
+    }
+    /* Serial console keys still arrive through the TTY ring. */
     while ((c = kbd_getc_nonblock()) >= 0)
         ui_post_key((uint16_t)c);
+}
+
+static void ui_flush_frame(void)
+{
+    if (g_menu_open)
+        menu_draw_overlay();
+    gfx_flush_present();
 }
 
 int ui_poll_event(ui_event_t *out)
@@ -2640,10 +3281,10 @@ int ui_poll_event(ui_event_t *out)
     if (!out)
         return -1;
     if (g_frame_depth == 0 && !g_redraw_queued)
-        gfx_flush_present();
+        ui_flush_frame();
     ui_pump_input();
     if (g_frame_depth == 0 && !g_redraw_queued)
-        gfx_flush_present();
+        ui_flush_frame();
     if (!ev_pop(out)) {
         kmemset(out, 0, sizeof(*out));
         return 0;
@@ -2657,10 +3298,10 @@ int ui_wait_event(ui_event_t *out)
         return -1;
     for (;;) {
         if (g_frame_depth == 0 && !g_redraw_queued)
-            gfx_flush_present();
+            ui_flush_frame();
         ui_pump_input();
         if (g_frame_depth == 0 && !g_redraw_queued)
-            gfx_flush_present();
+            ui_flush_frame();
         if (ev_pop(out))
             return 1;
         proc_sleep_ticks(1);
@@ -2673,10 +3314,13 @@ void ui_proc_exit(uint16_t pid)
     if (!g_active || g_owner != pid)
         return;
     for (i = 0; i < UI_WIN_MAX; i++) {
-        if (g_wins[i].used && g_wins[i].pid == pid)
+        if (g_wins[i].used && g_wins[i].pid == pid) {
+            menu_free_win(i + 1);
             g_wins[i].used = false;
+        }
     }
     g_order_n = 0;
+    g_menu_open = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     drag_erase_outline();
     g_drag_win = 0;
@@ -2699,4 +3343,139 @@ void ui_proc_exit(uint16_t pid)
         g_console_save = NULL;
     }
     fb_console_set_cursor(true);
+}
+
+static int menu_show_internal(int win, int visible)
+{
+    ui_win_t *w = win_get(win);
+    ui_win_menus_t *m = win_menus(w);
+    gfx_rect_t old_r;
+
+    if (!w || !m || m->nmenus == 0)
+        return -1;
+    if (m->flags & UI_MENU_FIXED)
+        visible = 1;
+    visible = visible ? 1 : 0;
+    if (m->visible == (uint8_t)visible)
+        return 0;
+    if (g_menu_open && g_menu_win == win)
+        menu_close();
+    win_damage_rect(w, &old_r);
+    m->visible = (uint8_t)visible;
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    post_content_resize(win);
+    post_redraw();
+    redraw_title_only(win);
+    return 0;
+}
+
+int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    ui_win_menus_t *store;
+    int slot = win - 1;
+    int i, j;
+    gfx_rect_t old_r;
+    int had_strip;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (nmenus < 0 || nmenus > UI_MENU_MAX)
+        return -1;
+    if (nmenus > 0 && !menus)
+        return -1;
+    for (i = 0; i < nmenus; i++) {
+        if (menus[i].nitems > UI_MENU_ITEM_MAX)
+            return -1;
+        if (menus[i].nitems > 0 && !menus[i].items)
+            return -1;
+    }
+
+    had_strip = win_menu_visible(w);
+    if (g_menu_open && g_menu_win == win)
+        menu_close();
+
+    if (nmenus == 0) {
+        win_damage_rect(w, &old_r);
+        menu_free_win(win);
+        expose_screen_rect(&old_r);
+        damage_win(w);
+        if (had_strip)
+            post_content_resize(win);
+        post_redraw();
+        redraw_title_only(win);
+        return 0;
+    }
+
+    store = g_menus[slot];
+    if (!store) {
+        store = (ui_win_menus_t *)kmalloc_pid(sizeof(ui_win_menus_t), cur->pid);
+        if (!store)
+            return -1;
+        g_menus[slot] = store;
+    }
+    kmemset(store, 0, sizeof(*store));
+    store->nmenus = (uint8_t)nmenus;
+    store->flags = (uint8_t)flags;
+    store->visible = (flags & UI_MENU_FIXED) ? 1 : 0;
+
+    for (i = 0; i < nmenus; i++) {
+        int nitems = menus[i].nitems;
+        menu_copy_label(store->menus[i].title, menus[i].title);
+        store->menus[i].nitems = (uint8_t)nitems;
+        for (j = 0; j < nitems; j++)
+            menu_copy_item(&store->menus[i].items[j], &menus[i].items[j]);
+    }
+
+    win_damage_rect(w, &old_r);
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    if (had_strip != win_menu_visible(w))
+        post_content_resize(win);
+    post_redraw();
+    redraw_title_only(win);
+    return 0;
+}
+
+int ui_win_menu_show(int win, int visible)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    return menu_show_internal(win, visible);
+}
+
+int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    ui_win_menus_t *store;
+    int slot = win - 1;
+    int i;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (nitems < 0 || nitems > UI_MENU_ITEM_MAX)
+        return -1;
+    if (nitems > 0 && !items)
+        return -1;
+
+    store = g_menus[slot];
+    if (!store) {
+        if (nitems == 0)
+            return 0;
+        store = (ui_win_menus_t *)kmalloc_pid(sizeof(ui_win_menus_t), cur->pid);
+        if (!store)
+            return -1;
+        kmemset(store, 0, sizeof(*store));
+        g_menus[slot] = store;
+    }
+    store->ctx_n = (uint8_t)nitems;
+    kmemset(store->ctx, 0, sizeof(store->ctx));
+    for (i = 0; i < nitems; i++)
+        menu_copy_item(&store->ctx[i], &items[i]);
+    return 0;
 }

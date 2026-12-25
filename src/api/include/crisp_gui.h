@@ -64,6 +64,9 @@ int      ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb);
 int      ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev);
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
+int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags);
+int      ui_win_menu_show(int win, int visible);
+int      ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems);
 
 /* Inline geometry helpers (zero syscall overhead) */
 static inline int gfx_rect_empty(const gfx_rect_t *r)
