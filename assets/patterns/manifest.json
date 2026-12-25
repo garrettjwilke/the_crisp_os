@@ -1,0 +1,38 @@
+[
+  {
+    "name": "gray",
+    "file": "gray.png"
+  },
+  {
+    "name": "ltgray",
+    "file": "ltgray.png"
+  },
+  {
+    "name": "dkgray",
+    "file": "dkgray.png"
+  },
+  {
+    "name": "hstripe",
+    "file": "hstripe.png"
+  },
+  {
+    "name": "diag",
+    "file": "diag.png"
+  },
+  {
+    "name": "dots",
+    "file": "dots.png"
+  },
+  {
+    "name": "wave",
+    "file": "wave.png"
+  },
+  {
+    "name": "brick",
+    "file": "brick.png"
+  },
+  {
+    "name": "tile32",
+    "file": "tile32.png"
+  }
+]

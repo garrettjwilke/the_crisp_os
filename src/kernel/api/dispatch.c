@@ -365,6 +365,47 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_dnd_begin((const ui_dnd_req_t *)(uintptr_t)a1);
     case API_UI_DND_GET:
         return ui_dnd_get((ui_clip_req_t *)(uintptr_t)a1);
+    case API_UI_DND_BEGIN_EX:
+        return ui_dnd_begin_ex((const ui_dnd_ex_req_t *)(uintptr_t)a1);
+    case API_UI_DND_GET_EX:
+        return ui_dnd_get_ex((ui_dnd_data_t *)(uintptr_t)a1);
+    case API_GFX_FILL_PAT: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_fill_pattern(r->x, r->y, r->w, r->h, (const gfx_pattern_t *)(uintptr_t)a2);
+        return 0;
+    }
+    case API_GFX_BOX_PAT: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_box_pattern(r->x, r->y, r->w, r->h, a2, (const gfx_pattern_t *)(uintptr_t)a3);
+        return 0;
+    }
+    case API_GFX_DRAW_ICON_SZ:
+        return gfx_draw_icon_size((int)a1, (int)a2,
+                                  (const gfx_icon_set_t *)(uintptr_t)a3, (int)a4);
+    case API_UI_SET_THEME_PATS:
+        return ui_set_theme_pats((const ui_theme_pats_t *)(uintptr_t)a1);
+    case API_UI_GET_THEME_PATS:
+        ui_get_theme_pats((ui_theme_pats_t *)(uintptr_t)a1);
+        return 0;
+    case API_UI_WIN_SET_BG_PAT:
+        return ui_win_set_bg_pat((int)a1, a2, (const gfx_pattern_t *)(uintptr_t)a3);
+    case API_UI_WIN_SET_TI_PAT:
+        return ui_win_set_title_pat((int)a1, (const ui_title_pats_t *)(uintptr_t)a2);
+    case API_UI_WIN_SET_ICON:
+        return ui_win_set_icon((int)a1, (const gfx_icon_set_t *)(uintptr_t)a2);
+    case API_UI_WIN_DROP_EN:
+        return ui_win_set_drop_enabled((int)a1, (int)a2);
+    case API_UI_WIN_DROP_MIME:
+        return ui_win_accept_drop_mime((int)a1, (const char *)(uintptr_t)a2);
+    case API_UI_OUTLINE_SHOW:
+        return ui_outline_show((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
+    case API_UI_OUTLINE_HIDE:
+        ui_outline_hide();
+        return 0;
     case API_RT_COPY_SEL:
         return rt_copy_selection((rt_doc_t *)(uintptr_t)a1);
     case API_RT_HANDLE_KEY:

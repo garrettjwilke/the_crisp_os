@@ -69,6 +69,16 @@ typedef struct {
     int16_t    set_ch;
     ui_scrollbar_t sb_v;
     ui_scrollbar_t sb_h;
+    uint16_t   bg_pat_id;
+    int16_t    title_active_pat;
+    int16_t    title_inactive_pat;
+    uint8_t    drop_enabled;
+    uint8_t    drop_mime_count;
+    const gfx_pattern_t *bg_pat_custom;
+    const gfx_pattern_t *title_active_custom;
+    const gfx_pattern_t *title_inactive_custom;
+    const gfx_icon_set_t *icon;
+    char       drop_mimes[UI_DROP_MIME_MAX][UI_MIME_MAX_LEN];
 } ui_win_t;
 
 typedef struct ui_mi_store {
@@ -153,6 +163,54 @@ static int        g_flash_win;
 static uint32_t   g_flash_until;
 static int        g_title_btn_side = UI_TITLE_BTN_SIDE;
 static int        g_title_dblclick = UI_TITLE_DBLCLICK;
+static ui_theme_pats_t g_theme_pats = {
+    GFX_PAT_WHITE,
+    GFX_PAT_LTGRAY,
+    GFX_PAT_LTGRAY,
+    GFX_PAT_WHITE,
+    NULL, NULL, NULL, NULL
+};
+
+static void fill_pat_or_id(int x, int y, int w, int h, uint32_t pat_id, const gfx_pattern_t *custom)
+{
+    if (custom)
+        gfx_fill_pattern(x, y, w, h, custom);
+    else
+        gfx_fill_rect(x, y, w, h, pat_id);
+}
+
+static int mime_matches(const char *pattern, const char *mime)
+{
+    int i = 0;
+    if (!pattern || !mime || !pattern[0] || !mime[0])
+        return 0;
+    if (kstrcmp(pattern, "*/*") == 0)
+        return 1;
+    while (pattern[i] && mime[i]) {
+        if (pattern[i] == '*')
+            return 1;
+        if (pattern[i] != mime[i])
+            return 0;
+        i++;
+    }
+    return pattern[i] == '\0' && mime[i] == '\0';
+}
+
+static int win_accepts_dnd(int win_id, const char *mime)
+{
+    ui_win_t *w;
+    int i;
+    if (win_id < 1 || win_id > UI_WIN_MAX || !mime || !mime[0])
+        return 0;
+    w = &g_wins[win_id - 1];
+    if (!w->used || !w->drop_enabled || w->drop_mime_count == 0)
+        return 0;
+    for (i = 0; i < (int)w->drop_mime_count; i++) {
+        if (mime_matches(w->drop_mimes[i], mime))
+            return 1;
+    }
+    return 0;
+}
 
 typedef struct {
     uint16_t pid;
@@ -879,7 +937,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         return;
 
     if (fill_bg)
-        gfx_fill_rect(w->x, w->y, w->w, w->h, UI_WIN_FILL);
+        fill_pat_or_id(w->x, w->y, w->w, w->h, w->bg_pat_id, w->bg_pat_custom);
 
     if (w->flags & UI_WF_BORDER)
         gfx_frame_rect(w->x, w->y, w->w, w->h);
@@ -905,14 +963,39 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         font_h = gfx_font_height();
         text_y = title_y + (th - 1 - font_h) / 2;
 
-        if (w->flags & UI_WF_SLIM_TITLE)
-            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
-        else if (UI_TITLE_INVERT)
-            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_BLACK);
-        else if (!is_active)
-            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
-        else
-            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_WHITE);
+        uint32_t tpat_id;
+        const gfx_pattern_t *tpat_custom = NULL;
+        int title_inv = UI_TITLE_INVERT;
+
+        if (w->flags & UI_WF_SLIM_TITLE) {
+            tpat_id = g_theme_pats.slim_title_pat;
+            tpat_custom = g_theme_pats.slim_title_custom;
+        } else if (UI_TITLE_INVERT) {
+            tpat_id = GFX_PAT_BLACK;
+        } else if (!is_active) {
+            if (w->title_inactive_custom) {
+                tpat_id = GFX_PAT_WHITE;
+                tpat_custom = w->title_inactive_custom;
+            } else if (w->title_inactive_pat >= 0) {
+                tpat_id = (uint32_t)w->title_inactive_pat;
+            } else {
+                tpat_id = g_theme_pats.inactive_title_pat;
+                tpat_custom = g_theme_pats.inactive_title_custom;
+            }
+        } else {
+            if (w->title_active_custom) {
+                tpat_id = GFX_PAT_WHITE;
+                tpat_custom = w->title_active_custom;
+            } else if (w->title_active_pat >= 0) {
+                tpat_id = (uint32_t)w->title_active_pat;
+            } else {
+                tpat_id = g_theme_pats.active_title_pat;
+                tpat_custom = g_theme_pats.active_title_custom;
+            }
+        }
+        if (!tpat_custom && tpat_id == GFX_PAT_BLACK)
+            title_inv = 1;
+        fill_pat_or_id(w->x + bw, title_y, w->w - 2 * bw, th, tpat_id, tpat_custom);
 
         if (!w->shaded)
             gfx_hline(w->x + bw, title_y + th, w->w - 2 * bw);
@@ -942,12 +1025,13 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
             text_x = left_x;
 
         if (clipped[0]) {
-            if (!is_active && !(w->flags & UI_WF_SLIM_TITLE) && !UI_TITLE_INVERT)
+            if ((tpat_custom || (tpat_id != GFX_PAT_WHITE && tpat_id != GFX_PAT_BLACK)) &&
+                !(w->flags & UI_WF_SLIM_TITLE) && !title_inv)
                 gfx_fill_rect(text_x - 3, title_y + 1, title_w + 6, th - 2, GFX_PAT_WHITE);
             if (!(w->flags & UI_WF_SLIM_TITLE))
-                gfx_draw_text(text_x, text_y, clipped, UI_TITLE_INVERT);
+                gfx_draw_text(text_x, text_y, clipped, title_inv);
             else if (th >= font_h)
-                gfx_draw_text(text_x, text_y, clipped, 0);
+                gfx_draw_text(text_x, text_y, clipped, title_inv);
         }
 
         draw_chrome_btn(w, win_id, BTN_CLOSE);
@@ -1310,8 +1394,9 @@ static int apply_draw_piece(int win)
     if (rect_intersect(&content_dmg, &content, &g_pieces[g_piece_i])) {
         if (!w->chrome_dirty && !g_draw_preserve) {
             gfx_set_clip(&content_dmg);
-            gfx_fill_rect(content_dmg.x, content_dmg.y,
-                          content_dmg.w, content_dmg.h, UI_WIN_FILL);
+            fill_pat_or_id(content_dmg.x, content_dmg.y,
+                           content_dmg.w, content_dmg.h,
+                           w->bg_pat_id, w->bg_pat_custom);
         }
         gfx_set_origin(content.x - w->scroll_x, content.y - w->scroll_y);
         gfx_set_clip(&content_dmg);
@@ -1442,7 +1527,8 @@ static void expose_screen_rect(const gfx_rect_t *r)
     gfx_set_origin(0, 0);
     for (p = 0; p < n; p++) {
         gfx_set_clip(&desk[p]);
-        gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_WHITE);
+        fill_pat_or_id(desk[p].x, desk[p].y, desk[p].w, desk[p].h,
+                       g_theme_pats.desktop_pat, g_theme_pats.desktop_custom);
         if (top_sys_critical_win())
             gfx_dim_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
         gfx_queue_present(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
@@ -2043,6 +2129,11 @@ int ui_win_create(const ui_win_desc_t *desc)
             w = &g_wins[i];
             kmemset(w, 0, sizeof(*w));
             w->used = true;
+            w->bg_pat_id = GFX_PAT_WHITE;
+            w->title_active_pat = GFX_PAT_INHERIT;
+            w->title_inactive_pat = GFX_PAT_INHERIT;
+            w->drop_enabled = 0;
+            w->drop_mime_count = 0;
             menu_free_win(i + 1);
             w->pid = cur->pid;
             w->type = desc->type;
@@ -4012,10 +4103,12 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (ui_dnd_active()) {
         int16_t dlx, dly;
+        const char *mime = ui_dnd_mime_str();
+        int accept = win_accepts_dnd(win, mime);
         if (!g_dnd_src_win)
             g_dnd_src_win = g_active_win;
         if (moved) {
-            if (g_dnd_over_win && g_dnd_over_win != win) {
+            if (g_dnd_over_win && (!accept || g_dnd_over_win != win)) {
                 to_content_coords(g_dnd_over_win, x, y, &dlx, &dly);
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_DRAG_LEAVE;
@@ -4023,8 +4116,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 ev.x = dlx;
                 ev.y = dly;
                 ev_push(&ev);
+                g_dnd_over_win = 0;
             }
-            if (win && win != g_dnd_over_win) {
+            if (accept && win && win != g_dnd_over_win) {
                 to_content_coords(win, x, y, &dlx, &dly);
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_DRAG_ENTER;
@@ -4032,9 +4126,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 ev.x = dlx;
                 ev.y = dly;
                 ev_push(&ev);
+                g_dnd_over_win = win;
             }
-            g_dnd_over_win = win;
-            if (win) {
+            if (accept && win) {
                 to_content_coords(win, x, y, &dlx, &dly);
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_DRAG_OVER;
@@ -4044,9 +4138,13 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 ev.buttons = buttons;
                 ev_push(&ev);
             }
+            cursor_wm_default(accept ? UI_CURSOR_HAND : UI_CURSOR_NODROP, 1);
+            cursor_commit();
+            gfx_outline_show(x - 16, y - 16, 32, 32);
         }
         if (btn_changed && !(buttons & 1) && (g_last_buttons & 1)) {
-            if (win) {
+            gfx_outline_hide();
+            if (accept && win) {
                 to_content_coords(win, x, y, &dlx, &dly);
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_DROP;
@@ -4058,6 +4156,8 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
             ui_dnd_end();
             g_dnd_over_win = 0;
             g_dnd_src_win = 0;
+            cursor_wm_default(UI_CURSOR_ARROW, 0);
+            cursor_commit();
             g_last_buttons = buttons;
             return;
         }
@@ -4800,4 +4900,130 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
     }
     store->ctx_n = (uint8_t)nitems;
     return 0;
+}
+
+int ui_set_theme_pats(const ui_theme_pats_t *pats)
+{
+    int i;
+    if (!pats)
+        return -1;
+    ui_gui_lock();
+    g_theme_pats = *pats;
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        if (g_wins[i].used && !g_wins[i].minimized) {
+            g_wins[i].chrome_dirty = 1;
+            damage_win(&g_wins[i]);
+        }
+    }
+    redraw_all();
+    gfx_flush_present();
+    ui_gui_unlock();
+    return 0;
+}
+
+void ui_get_theme_pats(ui_theme_pats_t *out)
+{
+    if (!out)
+        return;
+    *out = g_theme_pats;
+}
+
+int ui_win_set_bg_pat(int win, uint32_t pat_id, const gfx_pattern_t *custom)
+{
+    ui_win_t *w = win_get(win);
+    if (!w)
+        return -1;
+    ui_gui_lock();
+    w->bg_pat_id = (uint16_t)pat_id;
+    w->bg_pat_custom = custom;
+    w->chrome_dirty = 1;
+    damage_win(w);
+    post_redraw();
+    ui_gui_unlock();
+    return 0;
+}
+
+int ui_win_set_title_pat(int win, const ui_title_pats_t *pats)
+{
+    ui_win_t *w = win_get(win);
+    if (!w || !pats)
+        return -1;
+    ui_gui_lock();
+    w->title_active_pat = pats->active_pat;
+    w->title_inactive_pat = pats->inactive_pat;
+    w->title_active_custom = pats->active_custom;
+    w->title_inactive_custom = pats->inactive_custom;
+    if (!w->minimized) {
+        redraw_title_only(win);
+        gfx_flush_present();
+    }
+    ui_gui_unlock();
+    return 0;
+}
+
+int ui_win_set_icon(int win, const gfx_icon_set_t *icon)
+{
+    ui_win_t *w = win_get(win);
+    if (!w)
+        return -1;
+    w->icon = icon;
+    return 0;
+}
+
+int ui_win_set_drop_enabled(int win, int enabled)
+{
+    ui_win_t *w = win_get(win);
+    if (!w)
+        return -1;
+    w->drop_enabled = enabled ? 1 : 0;
+    return 0;
+}
+
+int ui_win_accept_drop_mime(int win, const char *mime)
+{
+    ui_win_t *w = win_get(win);
+    int i;
+    if (!w)
+        return -1;
+    if (!mime || !mime[0]) {
+        w->drop_mime_count = 0;
+        return 0;
+    }
+    for (i = 0; i < (int)w->drop_mime_count; i++) {
+        if (kstrcmp(w->drop_mimes[i], mime) == 0)
+            return 0;
+    }
+    if (w->drop_mime_count >= UI_DROP_MIME_MAX)
+        return -1;
+    kstrncpy(w->drop_mimes[w->drop_mime_count], mime, UI_MIME_MAX_LEN - 1);
+    w->drop_mimes[w->drop_mime_count][UI_MIME_MAX_LEN - 1] = '\0';
+    w->drop_mime_count++;
+    return 0;
+}
+
+int ui_outline_show(int win, const gfx_rect_t *r)
+{
+    int x, y;
+    if (!r || r->w <= 0 || r->h <= 0) {
+        gfx_outline_hide();
+        return 0;
+    }
+    x = r->x;
+    y = r->y;
+    if (win > 0) {
+        ui_win_t *w = win_get(win);
+        gfx_rect_t content;
+        if (!w)
+            return -1;
+        win_view_screen(w, &content);
+        x += content.x - w->scroll_x;
+        y += content.y - w->scroll_y;
+    }
+    gfx_outline_show(x, y, r->w, r->h);
+    return 0;
+}
+
+void ui_outline_hide(void)
+{
+    gfx_outline_hide();
 }

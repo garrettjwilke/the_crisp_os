@@ -745,3 +745,94 @@ int mouse_get(mouse_state_t *out)
 {
     return (int)api_call1(API_MOUSE_GET, (uint32_t)(uintptr_t)out);
 }
+
+int gfx_fill_pattern(const gfx_rect_t *r, const gfx_pattern_t *pat)
+{
+    return (int)api_call2(API_GFX_FILL_PAT, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)pat);
+}
+
+int gfx_box_pattern(const gfx_rect_t *r, uint32_t style, const gfx_pattern_t *pat)
+{
+    return (int)api_call3(API_GFX_BOX_PAT, (uint32_t)(uintptr_t)r, style, (uint32_t)(uintptr_t)pat);
+}
+
+int gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size)
+{
+    return (int)api_call4(API_GFX_DRAW_ICON_SZ, (uint32_t)x, (uint32_t)y,
+                          (uint32_t)(uintptr_t)set, (uint32_t)size);
+}
+
+int ui_set_theme_pats(const ui_theme_pats_t *pats)
+{
+    return (int)api_call1(API_UI_SET_THEME_PATS, (uint32_t)(uintptr_t)pats);
+}
+
+int ui_get_theme_pats(ui_theme_pats_t *out)
+{
+    return (int)api_call1(API_UI_GET_THEME_PATS, (uint32_t)(uintptr_t)out);
+}
+
+int ui_win_set_bg_pat(int win, uint32_t pat_id, const gfx_pattern_t *custom)
+{
+    return (int)api_call3(API_UI_WIN_SET_BG_PAT, (uint32_t)win, pat_id, (uint32_t)(uintptr_t)custom);
+}
+
+int ui_win_set_title_pat(int win, const ui_title_pats_t *pats)
+{
+    return (int)api_call2(API_UI_WIN_SET_TI_PAT, (uint32_t)win, (uint32_t)(uintptr_t)pats);
+}
+
+int ui_win_set_icon(int win, const gfx_icon_set_t *icon)
+{
+    return (int)api_call2(API_UI_WIN_SET_ICON, (uint32_t)win, (uint32_t)(uintptr_t)icon);
+}
+
+int ui_win_set_drop_enabled(int win, int enabled)
+{
+    return (int)api_call2(API_UI_WIN_DROP_EN, (uint32_t)win, (uint32_t)enabled);
+}
+
+int ui_win_accept_drop_mime(int win, const char *mime)
+{
+    return (int)api_call2(API_UI_WIN_DROP_MIME, (uint32_t)win, (uint32_t)(uintptr_t)mime);
+}
+
+int ui_outline_show(int win, const gfx_rect_t *r)
+{
+    return (int)api_call2(API_UI_OUTLINE_SHOW, (uint32_t)win, (uint32_t)(uintptr_t)r);
+}
+
+int ui_outline_hide(void)
+{
+    return (int)api_call0(API_UI_OUTLINE_HIDE);
+}
+
+int ui_dnd_begin_ex(const char *mime, const void *data, uint16_t len)
+{
+    ui_dnd_ex_req_t req;
+    req.mime = mime;
+    req.data = data;
+    req.len = len;
+    req.pad = 0;
+    return (int)api_call1(API_UI_DND_BEGIN_EX, (uint32_t)(uintptr_t)&req);
+}
+
+int ui_dnd_get_ex(void *out, uint16_t cap, char *mime_out, uint16_t mime_cap)
+{
+    ui_dnd_data_t d;
+    int r;
+    d.out = out;
+    d.cap = cap;
+    d.len = 0;
+    d.mime[0] = '\0';
+    r = (int)api_call1(API_UI_DND_GET_EX, (uint32_t)(uintptr_t)&d);
+    if (r >= 0 && mime_out && mime_cap > 0) {
+        uint16_t i = 0;
+        while (i + 1 < mime_cap && d.mime[i]) {
+            mime_out[i] = d.mime[i];
+            i++;
+        }
+        mime_out[i] = '\0';
+    }
+    return r;
+}

@@ -4,82 +4,18 @@
 #include "gui.h"
 #include "crisp.h"
 #include "kstring.h"
-#include "rom.h"
+#include "gen_cursors.h"
 
 #define CURSOR_W 16
 #define CURSOR_H 16
-
-/* Mac ROM standard arrow, used if the ROM image cannot be read. */
-static const uint16_t g_arrow_rom[CURSOR_H] = {
-    0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7C00, 0x7E00, 0x7F00,
-    0x7F80, 0x7C00, 0x6C00, 0x4600, 0x0600, 0x0300, 0x0300, 0x0000
-};
-static const uint16_t g_mask_rom[CURSOR_H] = {
-    0xC000, 0xE000, 0xF000, 0xF800, 0xFC00, 0xFE00, 0xFF00, 0xFF80,
-    0xFFC0, 0xFFE0, 0xFE00, 0xEF00, 0xCF00, 0x8780, 0x0780, 0x0380
-};
-
-#define CURSOR_N 7
+#define CURSOR_N CRISP_PNG_CURSOR_COUNT
 
 static uint16_t g_arrow[CURSOR_H];
 static uint16_t g_mask[CURSOR_H];
 static int16_t  g_hotx = 1;
 static int16_t  g_hoty = 1;
 static int      g_shape = UI_CURSOR_ARROW;
-static uint16_t g_cink[CURSOR_N][CURSOR_H];
-static uint16_t g_cmask[CURSOR_N][CURSOR_H];
-static int16_t  g_chotx[CURSOR_N];
-static int16_t  g_choty[CURSOR_N];
 static int      g_cached;
-
-static const uint16_t g_ibeam[CURSOR_H] = {
-    0x0000, 0x0F00, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600,
-    0x0600, 0x0600, 0x0600, 0x0600, 0x0600, 0x0F00, 0x0000, 0x0000
-};
-static const uint16_t g_ibeam_m[CURSOR_H] = {
-    0x1F80, 0x1F80, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00,
-    0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x1F80, 0x1F80, 0x0000
-};
-static const uint16_t g_hand[CURSOR_H] = {
-    0x0600, 0x0900, 0x0900, 0x0900, 0x09C0, 0x0938, 0x0926, 0x6925,
-    0x9801, 0x8801, 0x4001, 0x2001, 0x2002, 0x1002, 0x0804, 0x0FFC
-};
-static const uint16_t g_hand_m[CURSOR_H] = {
-    0x0600, 0x0F00, 0x0F00, 0x0F00, 0x0FC0, 0x0FF8, 0x0FFE, 0x6FFF,
-    0xFFFF, 0xFFFF, 0x7FFF, 0x3FFF, 0x3FFE, 0x1FFE, 0x0FFC, 0x0FFC
-};
-static const uint16_t g_wait[CURSOR_H] = {
-    0x0000, 0x3FC0, 0x2040, 0x1F80, 0x0F00, 0x0600, 0x0600, 0x0900,
-    0x1080, 0x2040, 0x3FC0, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
-};
-static const uint16_t g_wait_m[CURSOR_H] = {
-    0x7FE0, 0x7FE0, 0x7FE0, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x1F80,
-    0x3FC0, 0x7FE0, 0x7FE0, 0x7FE0, 0x0000, 0x0000, 0x0000, 0x0000
-};
-static const uint16_t g_rh[CURSOR_H] = {
-    0x0000, 0x0000, 0x0000, 0x1008, 0x300C, 0x700E, 0x7FFE, 0x7FFE,
-    0x700E, 0x300C, 0x1008, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
-};
-static const uint16_t g_rh_m[CURSOR_H] = {
-    0x0000, 0x0000, 0x381C, 0x781E, 0xF81F, 0xFFFF, 0xFFFF, 0xFFFF,
-    0xFFFF, 0xF81F, 0x781E, 0x381C, 0x0000, 0x0000, 0x0000, 0x0000
-};
-static const uint16_t g_rv[CURSOR_H] = {
-    0x0600, 0x0F00, 0x1F80, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600,
-    0x0600, 0x0600, 0x0600, 0x1F80, 0x0F00, 0x0600, 0x0000, 0x0000
-};
-static const uint16_t g_rv_m[CURSOR_H] = {
-    0x0F00, 0x1F80, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x0F00, 0x0F00,
-    0x0F00, 0x0F00, 0x1F80, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x0000
-};
-static const uint16_t g_rd[CURSOR_H] = {
-    0x0000, 0x7E00, 0x7C00, 0x7800, 0x6C00, 0x4600, 0x0300, 0x0180,
-    0x00C0, 0x0060, 0x0031, 0x001B, 0x000F, 0x001F, 0x003F, 0x0000
-};
-static const uint16_t g_rd_m[CURSOR_H] = {
-    0xFF00, 0xFF00, 0xFF00, 0xFE00, 0xFF00, 0xFF80, 0xEFC0, 0x07E0,
-    0x03F0, 0x01FB, 0x00FF, 0x007F, 0x003F, 0x007F, 0x007F, 0x007F
-};
 
 static uint8_t  g_save[CURSOR_H][3];
 static int      g_saved;
@@ -93,8 +29,6 @@ static int      g_app_shape = UI_CURSOR_ARROW;
 static int      g_app_set;
 static int      g_wm_owned;
 
-static void cursor_ensure_mask(void);
-static void cursor_fill_solid(void);
 static void cursor_origin(int16_t *x, int16_t *y);
 
 static void cursor_fill_op(fb_cursor_op_t *op, int16_t x, int16_t y)
@@ -195,61 +129,22 @@ static void cursor_origin(int16_t *x, int16_t *y)
     *y = (int16_t)(mouse_y() - g_hoty);
 }
 
-static void cursor_apply_fallback(int shape);
-static void cursor_ensure_mask(void);
-static void cursor_fill_solid(void);
-
-static void cursor_store_cache(int shape)
-{
-    int i;
-    for (i = 0; i < CURSOR_H; i++) {
-        g_cink[shape][i] = g_arrow[i];
-        g_cmask[shape][i] = g_mask[i];
-    }
-    g_chotx[shape] = g_hotx;
-    g_choty[shape] = g_hoty;
-}
-
 static void cursor_load_cache(int shape)
 {
     int i;
+    if (shape < 0 || shape >= CURSOR_N)
+        shape = UI_CURSOR_ARROW;
     for (i = 0; i < CURSOR_H; i++) {
-        g_arrow[i] = g_cink[shape][i];
-        g_mask[i] = g_cmask[shape][i];
+        g_arrow[i] = g_png_cursors[shape].ink[i];
+        g_mask[i] = g_png_cursors[shape].mask[i];
     }
-    g_hotx = g_chotx[shape];
-    g_hoty = g_choty[shape];
+    g_hotx = g_png_cursors[shape].hotx;
+    g_hoty = g_png_cursors[shape].hoty;
     g_shape = shape;
-}
-
-static void cursor_build_shape(int shape)
-{
-    int16_t hx = 1, hy = 1;
-    int16_t id = 0;
-
-    if (shape == UI_CURSOR_ARROW) {
-        if (!rom_load_arrow(g_arrow, g_mask, &g_hotx, &g_hoty))
-            cursor_apply_fallback(shape);
-    } else {
-        if (shape == UI_CURSOR_IBEAM) id = 1;
-        else if (shape == UI_CURSOR_WAIT) id = 4;
-        if (!id || !rom_load_curs(id, g_arrow, g_mask, &hx, &hy)) {
-            cursor_apply_fallback(shape);
-        } else {
-            g_hotx = hx;
-            g_hoty = hy;
-        }
-    }
-    cursor_ensure_mask();
-    cursor_fill_solid();
-    cursor_store_cache(shape);
 }
 
 static void cursor_cache_all(void)
 {
-    int s;
-    for (s = 0; s < CURSOR_N; s++)
-        cursor_build_shape(s);
     cursor_load_cache(UI_CURSOR_ARROW);
     g_cached = 1;
 }
@@ -432,111 +327,11 @@ void cursor_enable(bool on)
     irq_restore(sr);
 }
 
-static void cursor_ensure_mask(void)
-{
-    int i;
-    int empty = 1;
-
-    for (i = 0; i < CURSOR_H; i++) {
-        if (g_mask[i])
-            empty = 0;
-        g_mask[i] |= g_arrow[i];
-    }
-    /* Mac ROM I-beam/cross ship with an empty mask, so ink-only pixels vanish
-     * on black window chrome. Build a 1-pixel halo so the shape stays visible. */
-    if (!empty)
-        return;
-    for (i = 0; i < CURSOR_H; i++) {
-        uint16_t ink = g_arrow[i];
-        uint16_t m = (uint16_t)(ink | (uint16_t)(ink << 1) | (uint16_t)(ink >> 1));
-        if (i > 0)
-            m |= g_arrow[i - 1];
-        if (i + 1 < CURSOR_H)
-            m |= g_arrow[i + 1];
-        g_mask[i] = m;
-    }
-}
-
-/* Mask 0 lets the framebuffer show through. Flood the exterior and paint
- * every remaining hole white so each cursor has a solid center. */
-static void cursor_fill_solid(void)
-{
-    uint16_t outside[CURSOR_H];
-    int changed;
-    int x, y;
-
-    for (y = 0; y < CURSOR_H; y++) {
-        g_mask[y] |= g_arrow[y];
-        outside[y] = 0;
-    }
-
-    for (x = 0; x < CURSOR_W; x++) {
-        uint16_t bit = (uint16_t)(0x8000u >> x);
-        if (!(g_mask[0] & bit))
-            outside[0] |= bit;
-        if (!(g_mask[CURSOR_H - 1] & bit))
-            outside[CURSOR_H - 1] |= bit;
-    }
-    for (y = 0; y < CURSOR_H; y++) {
-        if (!(g_mask[y] & 0x8000u))
-            outside[y] |= 0x8000u;
-        if (!(g_mask[y] & 1u))
-            outside[y] |= 1u;
-    }
-
-    do {
-        changed = 0;
-        for (y = 0; y < CURSOR_H; y++) {
-            for (x = 0; x < CURSOR_W; x++) {
-                uint16_t bit = (uint16_t)(0x8000u >> x);
-                if ((g_mask[y] & bit) || (outside[y] & bit))
-                    continue;
-                if ((x > 0 && (outside[y] & (uint16_t)(bit << 1))) ||
-                    (x + 1 < CURSOR_W && (outside[y] & (uint16_t)(bit >> 1))) ||
-                    (y > 0 && (outside[y - 1] & bit)) ||
-                    (y + 1 < CURSOR_H && (outside[y + 1] & bit))) {
-                    outside[y] |= bit;
-                    changed = 1;
-                }
-            }
-        }
-    } while (changed);
-
-    for (y = 0; y < CURSOR_H; y++)
-        g_mask[y] |= (uint16_t)~outside[y];
-}
-
-static void cursor_apply_fallback(int shape)
-{
-    int i;
-    const uint16_t *ink = g_arrow_rom;
-    const uint16_t *mask = g_mask_rom;
-    g_hotx = 1;
-    g_hoty = 1;
-    if (shape == UI_CURSOR_IBEAM) {
-        ink = g_ibeam; mask = g_ibeam_m; g_hotx = 4; g_hoty = 8;
-    } else if (shape == UI_CURSOR_HAND) {
-        ink = g_hand; mask = g_hand_m; g_hotx = 5; g_hoty = 1;
-    } else if (shape == UI_CURSOR_WAIT) {
-        ink = g_wait; mask = g_wait_m; g_hotx = 8; g_hoty = 8;
-    } else if (shape == UI_CURSOR_RESIZE_H) {
-        ink = g_rh; mask = g_rh_m; g_hotx = 8; g_hoty = 7;
-    } else if (shape == UI_CURSOR_RESIZE_V) {
-        ink = g_rv; mask = g_rv_m; g_hotx = 7; g_hoty = 8;
-    } else if (shape == UI_CURSOR_RESIZE_D) {
-        ink = g_rd; mask = g_rd_m; g_hotx = 8; g_hoty = 8;
-    }
-    for (i = 0; i < CURSOR_H; i++) {
-        g_arrow[i] = ink[i];
-        g_mask[i] = mask[i];
-    }
-}
-
 int cursor_set_shape(int shape)
 {
     uint16_t sr;
 
-    if (shape < UI_CURSOR_ARROW || shape > UI_CURSOR_RESIZE_D)
+    if (shape < UI_CURSOR_ARROW || shape >= CURSOR_N)
         return -1;
     if (shape == g_shape)
         return 0;
@@ -565,7 +360,7 @@ int cursor_get_shape(void)
 
 void cursor_wm_default(int shape, int owned)
 {
-    if (shape < UI_CURSOR_ARROW || shape > UI_CURSOR_RESIZE_D)
+    if (shape < UI_CURSOR_ARROW || shape >= CURSOR_N)
         shape = UI_CURSOR_ARROW;
     g_wm_shape = shape;
     g_wm_owned = owned ? 1 : 0;
@@ -594,7 +389,7 @@ void cursor_commit(void)
 
 int ui_set_cursor(int shape)
 {
-    if (shape < UI_CURSOR_ARROW || shape > UI_CURSOR_RESIZE_D)
+    if (shape < UI_CURSOR_ARROW || shape >= CURSOR_N)
         return -1;
     if (!g_wm_owned) {
         g_app_shape = shape;

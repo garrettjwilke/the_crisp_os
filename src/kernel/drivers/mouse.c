@@ -14,6 +14,8 @@
 
 #define ADDR_MTEMP_Y    0x0828UL
 #define ADDR_MTEMP_X    0x082AUL
+#define ADDR_RAWMOUSE_Y 0x082CUL
+#define ADDR_RAWMOUSE_X 0x082EUL
 #define ADDR_CRSRNEW    0x08CEUL
 
 static bool     g_use_adb;
@@ -164,6 +166,13 @@ void mouse_init(bool use_adb)
     g_posted_y = g_y;
     g_buttons = 0;
     g_prev_buttons = 0;
+    /* Snow Absolute mode waits for RawMouse == (15, 15) before enabling
+     * coordinate injection. Seed it if low memory was cleared. */
+    if (*(volatile uint16_t *)ADDR_RAWMOUSE_Y == 0 &&
+        *(volatile uint16_t *)ADDR_RAWMOUSE_X == 0) {
+        *(volatile uint16_t *)ADDR_RAWMOUSE_Y = 15;
+        *(volatile uint16_t *)ADDR_RAWMOUSE_X = 15;
+    }
     if (!use_adb) {
         uint8_t via = VIA_ORB;
         uint8_t scc_a = scc_rr0(SCC_A_CTL);

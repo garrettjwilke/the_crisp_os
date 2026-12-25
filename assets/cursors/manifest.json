@@ -1,0 +1,50 @@
+[
+  {
+    "name": "arrow",
+    "file": "arrow.png",
+    "hotx": 1,
+    "hoty": 1
+  },
+  {
+    "name": "ibeam",
+    "file": "ibeam.png",
+    "hotx": 4,
+    "hoty": 8
+  },
+  {
+    "name": "hand",
+    "file": "hand.png",
+    "hotx": 5,
+    "hoty": 1
+  },
+  {
+    "name": "wait",
+    "file": "wait.png",
+    "hotx": 8,
+    "hoty": 8
+  },
+  {
+    "name": "resize_h",
+    "file": "resize_h.png",
+    "hotx": 8,
+    "hoty": 7
+  },
+  {
+    "name": "resize_v",
+    "file": "resize_v.png",
+    "hotx": 7,
+    "hoty": 8
+  },
+  {
+    "name": "resize_d",
+    "file": "resize_d.png",
+    "hotx": 8,
+    "hoty": 8
+  },
+  {
+    "name": "nodrop",
+    "file": "nodrop.png",
+    "hotx": 7,
+    "hoty": 7
+  }
+]

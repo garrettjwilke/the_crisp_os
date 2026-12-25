@@ -6,13 +6,10 @@
 #include "kalloc.h"
 #include "kstring.h"
 #include "font.h"
+#include "gen_patterns.h"
 
-static const uint8_t g_pats[5][8] = {
-    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
-    { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, /* black */
-    { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, /* 50% gray */
-    { 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 }, /* light gray */
-    { 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }  /* dark gray */
+static const uint8_t g_dim_ltgray[8] = {
+    0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22
 };
 
 #define GFX_CLIP_STACK_MAX 8
@@ -466,13 +463,15 @@ void gfx_clear(uint32_t pattern)
         cursor_unlock();
 }
 
-void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
+void gfx_fill_pattern(int x, int y, int w, int h, const gfx_pattern_t *pat)
 {
-    uint8_t byte;
     int sh = 0;
+    uint32_t y_mask;
     uint8_t *base = draw_base();
 
-    if (!base || w <= 0 || h <= 0)
+    if (!base || !pat || !pat->rows || w <= 0 || h <= 0)
+        return;
+    if (pat->h != 8 && pat->h != 16 && pat->h != 32)
         return;
     x += g_ox;
     y += g_oy;
@@ -482,16 +481,38 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
     dirty_touch(x, y, w, h);
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
-    if (pattern <= GFX_PAT_BLACK) {
-        byte = pattern ? 0xFFU : 0x00U;
-        fb_fill_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
-                         (uint32_t)w, (uint32_t)h, byte);
-    } else {
-        if (pattern > GFX_PAT_DKGRAY)
+    y_mask = (uint32_t)(pat->h - 1U);
+    fb_fill_pat32_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                           (uint32_t)w, (uint32_t)h, pat->rows, y_mask);
+    if (!g_back)
+        cursor_unshield(sh);
+}
+
+void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
+{
+    uint8_t byte;
+    int sh = 0;
+    uint8_t *base = draw_base();
+
+    if (!base || w <= 0 || h <= 0)
+        return;
+    if (pattern > GFX_PAT_BLACK) {
+        if (pattern >= CRISP_PNG_PAT_COUNT)
             pattern = GFX_PAT_GRAY;
-        fb_fill_pat_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
-                             (uint32_t)w, (uint32_t)h, g_pats[pattern]);
+        gfx_fill_pattern(x, y, w, h, &g_builtin_pats[pattern]);
+        return;
     }
+    x += g_ox;
+    y += g_oy;
+    extent_touch(x - g_ox, y - g_oy, w, h);
+    if (!clip_span(&x, &y, &w, &h))
+        return;
+    dirty_touch(x, y, w, h);
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
+    byte = pattern ? 0xFFU : 0x00U;
+    fb_fill_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                     (uint32_t)w, (uint32_t)h, byte);
     if (!g_back)
         cursor_unshield(sh);
 }
@@ -551,6 +572,25 @@ void gfx_box(int x, int y, int w, int h, uint32_t style, uint32_t fill)
         gfx_frame_rect(x + 2, y + 2, w - 4, h - 4);
 }
 
+void gfx_box_pattern(int x, int y, int w, int h, uint32_t style, const gfx_pattern_t *pat)
+{
+    if (w <= 0 || h <= 0)
+        return;
+    if (pat)
+        gfx_fill_pattern(x, y, w, h, pat);
+    else if (style == GFX_BOX_INSET)
+        gfx_fill_rect(x, y, w, h, GFX_PAT_LTGRAY);
+    else if (style == GFX_BOX_FILL)
+        gfx_fill_rect(x, y, w, h, GFX_PAT_WHITE);
+    gfx_frame_rect(x, y, w, h);
+    if (style == GFX_BOX_INSET && w > 2 && h > 2) {
+        gfx_hline(x + 1, y + 1, w - 2);
+        gfx_vline(x + 1, y + 1, h - 2);
+    } else if (style == GFX_BOX_DOUBLE && w > 4 && h > 4) {
+        gfx_frame_rect(x + 2, y + 2, w - 4, h - 4);
+    }
+}
+
 void gfx_separator(int x, int y, int len, uint32_t flags)
 {
     int gray = (flags & GFX_SEP_GRAY) != 0;
@@ -607,7 +647,7 @@ void gfx_dim_rect(int x, int y, int w, int h)
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
     fb_dim_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
-                    (uint32_t)w, (uint32_t)h, g_pats[GFX_PAT_LTGRAY]);
+                    (uint32_t)w, (uint32_t)h, g_dim_ltgray);
     if (!g_back)
         cursor_unshield(sh);
 }
@@ -796,6 +836,18 @@ int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)
     }
     req.mode = GFX_BLIT_COPY;
     return gfx_bitblt(&req);
+}
+
+int gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size)
+{
+    const gfx_icon_t *ic;
+    if (!set)
+        return -1;
+    if (size <= GFX_ICON_SMALL)
+        ic = set->small ? set->small : set->large;
+    else
+        ic = set->large ? set->large : set->small;
+    return gfx_draw_icon(x, y, ic);
 }
 
 static int     g_ol_x;

@@ -1063,6 +1063,161 @@ fpat_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a4
 	rts
 
+| void fb_fill_pat32_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+|                             uint32_t w, uint32_t h, const uint32_t *rows, uint32_t y_mask)
+| Caller has clipped rect to framebuffer. Supports 8x8, 16x16, and 32x32 patterns
+| pre-tiled to 32-bit rows at full 32-bit move.l speed, screen-aligned to (0,0).
+	.globl	fb_fill_pat32_rect_asm
+fb_fill_pat32_rect_asm:
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)
+	movea.l	44(%sp),%a2		| base
+	move.l	48(%sp),%d7		| stride
+	move.l	52(%sp),%d5		| x
+	move.l	56(%sp),%d6		| y
+	move.l	60(%sp),%d3		| w
+	move.l	64(%sp),%d4		| h
+	movea.l	68(%sp),%a4		| rows (const uint32_t *)
+	movea.l	72(%sp),%a5		| y_mask (7, 15, or 31)
+	tst.l	%d4
+	beq	fpat32_done
+	tst.l	%d3
+	beq	fpat32_done
+	move.w	%d6,%d0
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a2			| row base
+
+	move.l	%d5,%d0			| x
+	move.l	%d0,%d1
+	add.l	%d3,%d1			| x1 = x + w
+	move.l	%d0,%d2
+	lsr.l	#3,%d2			| bx0 = x >> 3
+	adda.l	%d2,%a2			| a2 = &row[bx0]
+	move.l	%d2,%d3
+	andi.l	#3,%d3
+	lsl.l	#3,%d3
+	movea.l	%d3,%a1			| a1 = (bx0 & 3) * 8 (initial rol count)
+
+	move.l	%d1,%d3
+	subq.l	#1,%d3
+	lsr.l	#3,%d3			| bx1 = (x1 - 1) >> 3
+	sub.l	%d2,%d3			| d3 = bx1 - bx0
+	move.l	%d3,%d2			| d2 = bx1 - bx0
+
+	| Head mask in d5 (0xFF if x aligned)
+	moveq	#-1,%d5
+	andi.w	#7,%d0
+	lsr.b	%d0,%d5
+	| Tail mask in d3 (0xFF if x1 aligned)
+	moveq	#-1,%d3
+	andi.w	#7,%d1
+	beq.s	fpat32_tail_full
+	moveq	#8,%d0
+	sub.w	%d1,%d0
+	lsl.b	%d0,%d3
+fpat32_tail_full:
+	tst.l	%d2
+	bne.s	fpat32_multi_setup
+	and.b	%d3,%d5			| combined single-byte mask in d5
+	move.b	%d5,%d3
+	not.b	%d3			| keep mask in d3
+fpat32_single_row:
+	move.l	%d6,%d0
+	move.l	%a5,%d2
+	and.l	%d2,%d0
+	lsl.w	#2,%d0
+	move.l	(%a4,%d0.w),%d1
+	move.l	%a1,%d0
+	rol.l	%d0,%d1
+	rol.l	#8,%d1
+	and.b	%d5,%d1
+	move.b	(%a2),%d0
+	and.b	%d3,%d0
+	or.b	%d1,%d0
+	move.b	%d0,(%a2)
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne.s	fpat32_single_row
+	bra	fpat32_done
+
+fpat32_multi_setup:
+	movea.l	%d2,%a3			| save span offset (bx1 - bx0) in a3
+fpat32_row:
+	movea.l	%a2,%a0
+	move.l	%d6,%d0
+	move.l	%a5,%d2
+	and.l	%d2,%d0
+	lsl.w	#2,%d0
+	move.l	(%a4,%d0.w),%d1		| 32-bit screen-aligned row
+	move.l	%a1,%d0
+	rol.l	%d0,%d1			| MSB byte aligned to bx0
+	move.l	%a3,%d2			| d2 = bx1 - bx0
+
+	| Leading partial byte
+	cmpi.b	#0xFF,%d5
+	beq.s	fpat32_no_head
+	rol.l	#8,%d1			| byte for bx0 -> d1.b; next byte -> MSB
+	move.b	%d5,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	move.b	%d1,%d2
+	and.b	%d5,%d2
+	or.b	%d2,%d0
+	move.b	%d0,(%a0)+
+	move.l	%a3,%d2
+	subq.l	#1,%d2
+fpat32_no_head:
+	cmpi.b	#0xFF,%d3
+	bne.s	fpat32_mid_go
+	addq.l	#1,%d2
+fpat32_mid_go:
+	tst.l	%d2
+	ble.s	fpat32_do_tail
+	move.l	%a0,%d0
+	btst	#0,%d0
+	beq.s	fpat32_mid_even
+	rol.l	#8,%d1
+	move.b	%d1,(%a0)+
+	subq.l	#1,%d2
+	beq.s	fpat32_do_tail
+fpat32_mid_even:
+	move.l	%d2,%d0
+	lsr.l	#2,%d0
+	beq.s	fpat32_mid_rem
+	subq.w	#1,%d0
+fpat32_mid_long:
+	move.l	%d1,(%a0)+
+	dbra	%d0,fpat32_mid_long
+fpat32_mid_rem:
+	andi.w	#3,%d2
+	beq.s	fpat32_do_tail
+	subq.w	#1,%d2
+fpat32_mid_byte:
+	rol.l	#8,%d1
+	move.b	%d1,(%a0)+
+	dbra	%d2,fpat32_mid_byte
+
+fpat32_do_tail:
+	cmpi.b	#0xFF,%d3
+	beq.s	fpat32_next
+	rol.l	#8,%d1
+	move.b	%d3,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	and.b	%d3,%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)
+
+fpat32_next:
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne	fpat32_row
+
+fpat32_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	rts
+
 | void fb_dim_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
 |                      uint32_t w, uint32_t h, const uint8_t *pat8)
 | ORs the 8-row repeating pattern into [x, x+w) using 32-bit aligned or.l.

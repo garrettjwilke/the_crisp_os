@@ -47,10 +47,11 @@ else
 endif
 
 OBJROOT := $(VARIANT_DIR)/obj_$(CPU)
+GEN_DIR := $(VARIANT_DIR)/gen
 
 CFLAGS  := -m$(CPU) $(OPT_FLAGS) -ffreestanding -fno-builtin -fno-stack-protector \
            -fno-store-merging $(FRAME_FLAGS) --param=min-pagesize=0 \
-           -Wall -Wextra -Werror -Isrc/kernel/include \
+           -Wall -Wextra -Werror -Isrc/kernel/include -I$(GEN_DIR) \
            -Isrc/kernel/net -Isrc/kernel/net/lwip/include
 ASFLAGS := -m$(CPU) -Isrc/boot -Isrc/kernel/include
 BOOT_ASFLAGS := -m68000 -Isrc/boot -Isrc/kernel/include
@@ -139,7 +140,9 @@ LWIP_C_SRCS := \
 KERNEL_OBJS := \
 	$(patsubst %.S,$(OBJROOT)/%.o,$(KERNEL_ASM_SRCS)) \
 	$(patsubst %.c,$(OBJROOT)/%.o,$(KERNEL_C_SRCS)) \
-	$(patsubst %.c,$(OBJROOT)/%.o,$(LWIP_C_SRCS))
+	$(patsubst %.c,$(OBJROOT)/%.o,$(LWIP_C_SRCS)) \
+	$(OBJROOT)/gen/gen_cursors.o \
+	$(OBJROOT)/gen/gen_patterns.o
 
 LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
                -Wno-unused-function -Wno-address-of-packed-member
@@ -158,6 +161,10 @@ APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BIN_NAMES))
 HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md) $(wildcard ports/*/help.md)
 FONT_SRCS   := $(wildcard assets/fonts/*.bdf) $(wildcard assets/fonts/*.hex)
 FONTS_DIR   := $(VARIANT_DIR)/fonts
+CURSOR_SRCS := $(wildcard assets/cursors/*.png assets/cursors/manifest.json)
+PAT_SRCS    := $(wildcard assets/patterns/*.png assets/patterns/manifest.json)
+ICON_SRCS   := $(wildcard assets/icons/*.png)
+GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
@@ -209,10 +216,29 @@ $(OBJROOT)/stage2.o: src/boot/stage2.S src/boot/layout.h | $(OBJROOT)
 $(STAGE2_BIN): $(OBJROOT)/stage2.o
 	$(LD) -Ttext=0x3C0000 --oformat=binary $< -o $@
 
+# ---- Generated PNG assets (assets/cursors, assets/patterns, assets/icons) ----
+
+$(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_cursors.c: scripts/png2crisp.py $(CURSOR_SRCS) | $(VARIANT_DIR)
+	python3 scripts/png2crisp.py cursors --src-dir assets/cursors --out-dir $(GEN_DIR) --format c
+
+$(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_patterns.c: scripts/png2crisp.py $(PAT_SRCS) | $(VARIANT_DIR)
+	python3 scripts/png2crisp.py patterns --src-dir assets/patterns --out-dir $(GEN_DIR) --format c
+
+$(GEN_DIR)/gen_icons.h $(GEN_DIR)/gen_icons.c: scripts/png2crisp.py $(ICON_SRCS) | $(VARIANT_DIR)
+	python3 scripts/png2crisp.py icons --src-dir assets/icons --out-dir $(GEN_DIR) --format c
+
+$(OBJROOT)/gen/gen_cursors.o: $(GEN_DIR)/gen_cursors.c $(GEN_DIR)/gen_cursors.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJROOT)/gen/gen_patterns.o: $(GEN_DIR)/gen_patterns.c $(GEN_DIR)/gen_patterns.h $(KERNEL_HEADERS) | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # ---- the crisp kernel (src/kernel/) ----
 
 KERNEL_HEADERS := $(wildcard src/kernel/include/*.h) $(wildcard src/kernel/net/*.h) \
-                  $(wildcard src/boot/*.h)
+                  $(wildcard src/boot/*.h) $(GEN_HEADERS)
 
 $(OBJROOT)/%.o: %.S $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -241,7 +267,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 APP_CFLAGS := -m$(CPU) $(OPT_FLAGS) -ffreestanding -fno-builtin -fno-stack-protector \
               -fno-store-merging $(FRAME_FLAGS) -ffunction-sections -fdata-sections \
               -Wall -Wextra -Werror \
-              -Isrc/api/include -Isrc/api -Isrc/kernel/include
+              -Isrc/api/include -Isrc/api -Isrc/kernel/include -I$(GEN_DIR)
 
 $(OBJROOT)/src/api/crt0.o: src/api/crt0.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -283,12 +309,16 @@ $(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gu
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
+$(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/kernel/include/crisp_api.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
-$(OBJROOT)/bin/%: src/apps/%/main.c $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/bin/%: src/apps/%/main.c $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
 	$(CC) $(APP_CFLAGS) -c $< -o $(OBJROOT)/src/apps/$*/main.o
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \

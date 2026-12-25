@@ -12,6 +12,7 @@
 #include <crisp_gui.h>
 #include <crisp_xdg.h>
 #include <crisp_config.h>
+#include <gen_icons.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,6 +39,9 @@ enum {
     WT_CLIP,
     WT_CURSORS,
     WT_SOUND,
+    WT_ICONS,
+    WT_DRAG_ICONS,
+    WT_PATTERNS,
     WT_COUNT
 };
 
@@ -84,7 +88,10 @@ static const char *g_labels[WT_COUNT] = {
     "Dialogs",
     "Clipboard",
     "Cursors",
-    "Sound"
+    "Sound",
+    "Icons",
+    "Drag Icons",
+    "Patterns"
 };
 
 static int g_main;
@@ -165,13 +172,50 @@ static ui_button_t g_dlg_confirm = { "Confirm", 0, 0, 0 };
 static ui_button_t g_dlg_open = { "Open", 0, 0, 0 };
 static ui_button_t g_dlg_save = { "Save", 0, 0, 0 };
 static ui_button_t g_dlg_prog = { "Progress", 0, 0, 0 };
-static char g_clip_msg[48] = "Copy text, then paste";
+static char g_clip_msg[64] = "Copy text, then paste";
 static char g_dnd_row[24] = "notes.txt";
 static int g_dnd_armed;
-static char g_drop_msg[48] = "Drop a file here";
+static char g_drop_msg[80] = "Drop text/plain or URI here";
 static int g_cursor_sel;
 static ui_button_t g_snd_beep = { "Beep", 0, 0, 0 };
 static ui_button_t g_snd_pcm = { "PCM", 0, 0, 0 };
+
+typedef struct {
+    int16_t               x;
+    int16_t               y;
+    const char           *label;
+    const char           *mime;
+    const char           *payload;
+    const gfx_icon_set_t *icon;
+} drag_icon_item_t;
+
+static drag_icon_item_t g_drag_items[3] = {
+    { 16,  12, "notes.txt", "text/plain",
+      "Hello from notes.txt! Dropped via Crisp MIME DnD.", &g_icon_file_txt },
+    { 92,  12, "docs",      "inode/directory",
+      "/home/docs", &g_icon_folder },
+    { 164, 12, "app",       "application/x-crisp-app",
+      "/bin/crisp-gui-lab", &g_icon_app }
+};
+static int g_drag_idx = -1;
+static int16_t g_drag_off_x;
+static int16_t g_drag_off_y;
+static int16_t g_drag_cur_x;
+static int16_t g_drag_cur_y;
+
+static const uint16_t g_pat_choices[] = {
+    GFX_PAT_WHITE, GFX_PAT_LTGRAY, GFX_PAT_GRAY, GFX_PAT_HSTRIPE,
+    GFX_PAT_DIAG, GFX_PAT_DOTS, GFX_PAT_WAVE, GFX_PAT_BRICK, GFX_PAT_TILE32
+};
+static const char *const g_pat_labels[] = {
+    "White", "LtGray 8x8", "Gray 8x8", "HStripe 8x8",
+    "Diag 8x8", "Dots 8x8", "Wave 16x16", "Brick 16x16", "Tile 32x32"
+};
+#define PAT_CHOICE_N 9
+static int g_pat_bg_idx = 0;
+static int g_pat_box_idx = 1;
+static int g_pat_act_ti_idx = 0;
+static int g_pat_inact_ti_idx = 1;
 static int g_modal_pressed = -1;    /* 0 = OK, 1 = Cancel */
 static int g_sysmodal_pressed = -1; /* 0 = OK, 1 = Cancel */
 static int g_btn_side = UI_TITLE_BTNS_LEFT;
@@ -1270,7 +1314,7 @@ static void draw_clip_window(void)
 static void draw_cursors_window(void)
 {
     static const char *names[] = {
-        "Arrow", "I-beam", "Hand", "Wait", "Resize H", "Resize V", "Resize D"
+        "Arrow", "I-beam", "Hand", "Wait", "Resize H", "Resize V", "Resize D", "No Drop"
     };
     gfx_rect_t c;
     int i;
@@ -1283,13 +1327,13 @@ static void draw_cursors_window(void)
         return;
     }
     do {
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < UI_CURSOR_COUNT; i++) {
             gfx_rect_t r;
             r.x = 8; r.y = (int16_t)(6 + i * 18); r.w = 100; r.h = 16;
             ui_draw_button(&r, names[i], (g_cursor_sel == i) ? UI_BUTTON_PRESSED : 0);
         }
-        if (c.w >= 200)
-            gfx_draw_text(120, 10, "Hover a shape");
+        if (c.w >= 180)
+            gfx_draw_text(118, 10, "Hover a shape");
     } while (ui_win_more_draw(g_wins[WT_CURSORS]));
     ui_win_end_draw();
 }
@@ -1315,10 +1359,116 @@ static void draw_sound_window(void)
     ui_win_end_draw();
 }
 
+static void draw_icons_window(void)
+{
+    gfx_rect_t c;
+    int i;
+    if (g_wins[WT_ICONS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_ICONS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_ICONS], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_draw_header(4, 2, "PNG Icons (32x32 & 16x16)");
+        for (i = 0; i < CRISP_ICON_COUNT; i++) {
+            int col = i % 3;
+            int row = i / 3;
+            int x = 10 + col * 86;
+            int y = 24 + row * 64;
+            gfx_draw_icon_size(x, y, g_all_icons[i], GFX_ICON_LARGE);
+            gfx_draw_icon_size(x + 38, y + 8, g_all_icons[i], GFX_ICON_SMALL);
+            gfx_draw_text(x, y + 36, g_all_icon_names[i]);
+        }
+    } while (ui_win_more_draw(g_wins[WT_ICONS]));
+    ui_win_end_draw();
+}
+
+static void draw_drag_icons_window(void)
+{
+    gfx_rect_t c;
+    int i;
+    if (g_wins[WT_DRAG_ICONS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_DRAG_ICONS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_DRAG_ICONS], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        for (i = 0; i < 3; i++) {
+            int ix = g_drag_items[i].x;
+            int iy = g_drag_items[i].y;
+            gfx_draw_icon_size(ix, iy, g_drag_items[i].icon, GFX_ICON_LARGE);
+            if (g_drag_idx == i) {
+                gfx_rect_t hi;
+                hi.x = (int16_t)(ix - 2);
+                hi.y = (int16_t)(iy + 34);
+                hi.w = (int16_t)(gfx_measure_text(g_drag_items[i].label) + 4);
+                hi.h = (int16_t)(g_m.font_h + 2);
+                gfx_fill_rect(&hi, GFX_PAT_BLACK);
+                gfx_draw_text_ex(ix, iy + 35, g_drag_items[i].label, -1,
+                                 UI_FONT_BODY, GFX_TEXT_INVERT);
+            } else {
+                gfx_draw_text(ix, iy + 35, g_drag_items[i].label);
+            }
+        }
+        gfx_draw_text(6, (int)(c.h - g_m.font_h - 4),
+                      "Drag inside or drop notes.txt on Clipboard");
+    } while (ui_win_more_draw(g_wins[WT_DRAG_ICONS]));
+    ui_win_end_draw();
+}
+
+static void draw_patterns_window(void)
+{
+    gfx_rect_t c, box, b;
+    char line[48];
+    if (g_wins[WT_PATTERNS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_PATTERNS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_PATTERNS], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        b.x = 6; b.y = 6; b.w = 112; b.h = 18;
+        ui_draw_button(&b, "Cycle Win BG", 0);
+        b.x = 126; b.w = 112;
+        ui_draw_button(&b, "Cycle Box Pat", 0);
+        b.x = 6; b.y = 28; b.w = 112;
+        ui_draw_button(&b, "Active Title", 0);
+        b.x = 126; b.w = 112;
+        ui_draw_button(&b, "Inactive Title", 0);
+
+        box.x = 6; box.y = 54; box.w = (int16_t)(c.w - 12); box.h = (int16_t)(c.h - 60);
+        if (box.w > 20 && box.h > 24) {
+            gfx_rect_t pill;
+            gfx_box(&box, GFX_BOX_FILL, g_pat_choices[g_pat_box_idx]);
+            pill.x = (int16_t)(box.x + 8);
+            pill.y = (int16_t)(box.y + 8);
+            pill.w = (int16_t)(box.w - 16);
+            pill.h = 46;
+            if (pill.h > box.h - 12) pill.h = (int16_t)(box.h - 12);
+            gfx_box(&pill, GFX_BOX_FILL, GFX_PAT_WHITE);
+            snprintf(line, sizeof(line), "BG: %s | Box: %s",
+                     g_pat_labels[g_pat_bg_idx], g_pat_labels[g_pat_box_idx]);
+            gfx_draw_text(pill.x + 6, pill.y + 6, line);
+            snprintf(line, sizeof(line), "Title: %s / %s",
+                     g_pat_labels[g_pat_act_ti_idx], g_pat_labels[g_pat_inact_ti_idx]);
+            gfx_draw_text(pill.x + 6, pill.y + 22, line);
+        }
+    } while (ui_win_more_draw(g_wins[WT_PATTERNS]));
+    ui_win_end_draw();
+}
+
 static void draw_all(void)
 {
-    int ids[16];
-    int n = ui_win_order(ids, 16);
+    int ids[24];
+    int n = ui_win_order(ids, 24);
     int i;
 
     for (i = 0; i < n; i++) {
@@ -1343,6 +1493,9 @@ static void draw_all(void)
         else if (ids[i] == g_wins[WT_CLIP])       draw_clip_window();
         else if (ids[i] == g_wins[WT_CURSORS])    draw_cursors_window();
         else if (ids[i] == g_wins[WT_SOUND])      draw_sound_window();
+        else if (ids[i] == g_wins[WT_ICONS])      draw_icons_window();
+        else if (ids[i] == g_wins[WT_DRAG_ICONS]) draw_drag_icons_window();
+        else if (ids[i] == g_wins[WT_PATTERNS])   draw_patterns_window();
     }
 }
 
@@ -1472,13 +1625,28 @@ static void open_test_window(int wt)
         break;
     case WT_CURSORS:
         d.type = UI_WIN_DOCUMENT;
-        d.x = 120; d.y = 30; d.w = 220; d.h = 160;
+        d.x = 120; d.y = 20; d.w = 220; d.h = 184;
         d.title = "Cursor Shapes";
         break;
     case WT_SOUND:
         d.type = UI_WIN_DOCUMENT;
         d.x = 140; d.y = 70; d.w = 200; d.h = 80;
         d.title = "Sound";
+        break;
+    case WT_ICONS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 40; d.y = 30; d.w = 290; d.h = 185;
+        d.title = "PNG Icons (32 & 16)";
+        break;
+    case WT_DRAG_ICONS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 20; d.y = 40; d.w = 250; d.h = 140;
+        d.title = "Drag Icons";
+        break;
+    case WT_PATTERNS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 130; d.y = 35; d.w = 264; d.h = 165;
+        d.title = "Patterns & Chrome";
         break;
     default:
         return;
@@ -1495,6 +1663,19 @@ static void open_test_window(int wt)
         else if (wt == WT_DOC) {
             ui_win_set_menu(g_wins[wt], g_doc_menus, 2, 0);
             ui_win_set_context_menu(g_wins[wt], g_ctx_items, 3);
+        } else if (wt == WT_CLIP) {
+            /* Opt in to drag-and-drop for text/plain and text/uri-list only */
+            ui_win_set_drop_enabled(g_wins[wt], 1);
+            ui_win_accept_drop_mime(g_wins[wt], "text/plain");
+            ui_win_accept_drop_mime(g_wins[wt], "text/uri-list");
+        } else if (wt == WT_PATTERNS) {
+            ui_title_pats_t tp;
+            ui_win_set_bg_pat(g_wins[wt], g_pat_choices[g_pat_bg_idx], 0);
+            tp.active_pat = (int16_t)g_pat_choices[g_pat_act_ti_idx];
+            tp.inactive_pat = (int16_t)g_pat_choices[g_pat_inact_ti_idx];
+            tp.active_custom = 0;
+            tp.inactive_custom = 0;
+            ui_win_set_title_pat(g_wins[wt], &tp);
         }
         set_status(g_labels[wt]);
     }
@@ -1545,6 +1726,9 @@ int main(int argc, char **argv)
                 ui_shutdown();
                 return 1;
             }
+            ui_win_set_drop_enabled(client, 1);
+            ui_win_accept_drop_mime(client, "text/plain");
+            ui_win_accept_drop_mime(client, "text/uri-list");
             for (;;) {
                 if (ui_wait_event(&ev) <= 0)
                     continue;
@@ -1816,13 +2000,15 @@ int main(int argc, char **argv)
                 set_status("Dragging file row");
             }
             if (ev.type == UI_EV_DROP) {
-                char buf[40];
-                uint16_t mime = 0;
-                int n = ui_dnd_get(buf, sizeof(buf) - 1, &mime);
+                char buf[64];
+                char mime[UI_MIME_MAX_LEN];
+                int n = ui_dnd_get_ex(buf, sizeof(buf) - 1, mime, sizeof(mime));
                 if (n > 0) {
                     buf[n] = '\0';
-                    snprintf(g_drop_msg, sizeof(g_drop_msg), "Dropped: %s", buf);
-                    ui_clip_set(mime, buf, (uint16_t)n);
+                    snprintf(g_drop_msg, sizeof(g_drop_msg), "%s", buf);
+                    ui_clip_set(UI_CLIP_TEXT, buf, (uint16_t)n);
+                    snprintf(g_clip_msg, sizeof(g_clip_msg), "Pasted [%s]", mime);
+                    set_status("Dropped & pasted text");
                 }
                 ui_win_invalidate(g_wins[WT_CLIP], 0);
             }
@@ -1848,7 +2034,7 @@ int main(int argc, char **argv)
             (ev.type == UI_EV_MOUSE_MOVE || ev.type == UI_EV_MOUSE_DOWN)) {
             int i;
             int hit = -1;
-            for (i = 0; i < 7; i++) {
+            for (i = 0; i < UI_CURSOR_COUNT; i++) {
                 if (ev.x >= 8 && ev.x < 108 && ev.y >= 6 + i * 18 && ev.y < 22 + i * 18) {
                     hit = i;
                     break;
@@ -1889,6 +2075,96 @@ int main(int argc, char **argv)
                 }
             }
             ui_win_invalidate(g_wins[WT_SOUND], 0);
+            continue;
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_DRAG_ICONS] &&
+            ui_win_content(g_wins[WT_DRAG_ICONS], &c) == 0) {
+            if (ev.type == UI_EV_MOUSE_DOWN) {
+                int j;
+                g_drag_idx = -1;
+                for (j = 2; j >= 0; j--) {
+                    if (ev.x >= g_drag_items[j].x && ev.x < g_drag_items[j].x + 36 &&
+                        ev.y >= g_drag_items[j].y && ev.y < g_drag_items[j].y + 46) {
+                        gfx_rect_t ol;
+                        g_drag_idx = j;
+                        g_drag_off_x = (int16_t)(ev.x - g_drag_items[j].x);
+                        g_drag_off_y = (int16_t)(ev.y - g_drag_items[j].y);
+                        g_drag_cur_x = g_drag_items[j].x;
+                        g_drag_cur_y = g_drag_items[j].y;
+                        ui_capture_set(g_wins[WT_DRAG_ICONS]);
+                        ol.x = g_drag_cur_x; ol.y = g_drag_cur_y;
+                        ol.w = 32; ol.h = 32;
+                        ui_outline_show(g_wins[WT_DRAG_ICONS], &ol);
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_MOVE && g_drag_idx >= 0 && (ev.buttons & 1)) {
+                if (ev.x < 0 || ev.y < 0 || ev.x >= c.w || ev.y >= c.h) {
+                    /* Left the window: hand off to kernel MIME drag-and-drop */
+                    drag_icon_item_t *it = &g_drag_items[g_drag_idx];
+                    ui_outline_hide();
+                    ui_capture_release();
+                    ui_dnd_begin_ex(it->mime, it->payload, (uint16_t)strlen(it->payload));
+                    set_status("Dragging icon (MIME)");
+                    g_drag_idx = -1;
+                } else {
+                    gfx_rect_t ol;
+                    int nx = ev.x - g_drag_off_x;
+                    int ny = ev.y - g_drag_off_y;
+                    if (nx < 2) nx = 2;
+                    if (ny < 2) ny = 2;
+                    if (nx > c.w - 36) nx = c.w - 36;
+                    if (ny > c.h - 48) ny = c.h - 48;
+                    if (nx != g_drag_cur_x || ny != g_drag_cur_y) {
+                        g_drag_cur_x = (int16_t)nx;
+                        g_drag_cur_y = (int16_t)ny;
+                        ol.x = g_drag_cur_x; ol.y = g_drag_cur_y;
+                        ol.w = 32; ol.h = 32;
+                        ui_outline_show(g_wins[WT_DRAG_ICONS], &ol);
+                    }
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_UP && g_drag_idx >= 0) {
+                ui_outline_hide();
+                ui_capture_release();
+                g_drag_items[g_drag_idx].x = g_drag_cur_x;
+                g_drag_items[g_drag_idx].y = g_drag_cur_y;
+                g_drag_idx = -1;
+                ui_win_invalidate(g_wins[WT_DRAG_ICONS], 0);
+                continue;
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_PATTERNS] && ev.type == UI_EV_MOUSE_DOWN) {
+            ui_title_pats_t tp;
+            if (ev.x >= 6 && ev.x < 118 && ev.y >= 6 && ev.y < 24) {
+                g_pat_bg_idx = (g_pat_bg_idx + 1) % PAT_CHOICE_N;
+                ui_win_set_bg_pat(g_wins[WT_PATTERNS], g_pat_choices[g_pat_bg_idx], 0);
+                ui_win_invalidate(g_wins[WT_PATTERNS], 0);
+            } else if (ev.x >= 126 && ev.x < 238 && ev.y >= 6 && ev.y < 24) {
+                g_pat_box_idx = (g_pat_box_idx + 1) % PAT_CHOICE_N;
+                ui_win_invalidate(g_wins[WT_PATTERNS], 0);
+            } else if (ev.x >= 6 && ev.x < 118 && ev.y >= 28 && ev.y < 46) {
+                g_pat_act_ti_idx = (g_pat_act_ti_idx + 1) % PAT_CHOICE_N;
+                tp.active_pat = (int16_t)g_pat_choices[g_pat_act_ti_idx];
+                tp.inactive_pat = (int16_t)g_pat_choices[g_pat_inact_ti_idx];
+                tp.active_custom = 0;
+                tp.inactive_custom = 0;
+                ui_win_set_title_pat(g_wins[WT_PATTERNS], &tp);
+                ui_win_invalidate(g_wins[WT_PATTERNS], 0);
+            } else if (ev.x >= 126 && ev.x < 238 && ev.y >= 28 && ev.y < 46) {
+                g_pat_inact_ti_idx = (g_pat_inact_ti_idx + 1) % PAT_CHOICE_N;
+                tp.active_pat = (int16_t)g_pat_choices[g_pat_act_ti_idx];
+                tp.inactive_pat = (int16_t)g_pat_choices[g_pat_inact_ti_idx];
+                tp.active_custom = 0;
+                tp.inactive_custom = 0;
+                ui_win_set_title_pat(g_wins[WT_PATTERNS], &tp);
+                ui_win_invalidate(g_wins[WT_PATTERNS], 0);
+            }
             continue;
         }
 

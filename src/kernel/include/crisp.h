@@ -138,6 +138,8 @@ void fb_fill_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
                       uint32_t w, uint32_t h, uint32_t pattern);
 void fb_fill_pat_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
                           uint32_t w, uint32_t h, const uint8_t *pat8);
+void fb_fill_pat32_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+                            uint32_t w, uint32_t h, const uint32_t *rows, uint32_t y_mask);
 void fb_dim_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
                      uint32_t w, uint32_t h, const uint8_t *pat8);
 void fb_copy_rect_asm(uint8_t *dst_base, const uint8_t *src_base, uint32_t stride,

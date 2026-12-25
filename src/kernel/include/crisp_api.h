@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  7
+#define CRISP_API_VERSION  8
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -139,6 +139,20 @@
 #define API_SND_PLAY          124
 #define API_UI_WIN_OVERFLOW   125
 #define API_UI_WIN_CONTENT_SZ 126
+#define API_GFX_FILL_PAT      127
+#define API_GFX_BOX_PAT       128
+#define API_GFX_DRAW_ICON_SZ  129
+#define API_UI_SET_THEME_PATS 130
+#define API_UI_GET_THEME_PATS 131
+#define API_UI_WIN_SET_BG_PAT 132
+#define API_UI_WIN_SET_TI_PAT 133
+#define API_UI_WIN_SET_ICON   134
+#define API_UI_WIN_DROP_EN    135
+#define API_UI_WIN_DROP_MIME  136
+#define API_UI_DND_BEGIN_EX   137
+#define API_UI_DND_GET_EX     138
+#define API_UI_OUTLINE_SHOW   139
+#define API_UI_OUTLINE_HIDE   140
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -198,6 +212,17 @@
 #define GFX_PAT_GRAY       2
 #define GFX_PAT_LTGRAY     3
 #define GFX_PAT_DKGRAY     4
+#define GFX_PAT_HSTRIPE    5
+#define GFX_PAT_DIAG       6
+#define GFX_PAT_DOTS       7
+#define GFX_PAT_WAVE       8
+#define GFX_PAT_BRICK      9
+#define GFX_PAT_TILE32     10
+#define GFX_PAT_COUNT      11
+#define GFX_PAT_INHERIT    (-1)
+
+#define GFX_ICON_SMALL     16
+#define GFX_ICON_LARGE     32
 
 #define GFX_BOX_FRAME      0
 #define GFX_BOX_FILL       1
@@ -316,6 +341,8 @@
 #define UI_CURSOR_RESIZE_H  4
 #define UI_CURSOR_RESIZE_V  5
 #define UI_CURSOR_RESIZE_D  6
+#define UI_CURSOR_NODROP    7
+#define UI_CURSOR_COUNT     8
 
 #define UI_OVERFLOW_SCROLL  0  /* default: WM scrollbars when content overflows */
 #define UI_OVERFLOW_RESIZE  1  /* grow the window to fit content */
@@ -325,6 +352,8 @@
 #define UI_CLIP_URI         1   /* text/uri-list */
 #define UI_CLIP_TEXT_MAX    4096
 #define UI_CLIP_URI_MAX     1024
+#define UI_MIME_MAX_LEN     24
+#define UI_DROP_MIME_MAX    6
 
 #define UI_TAB_MAX          8
 #define UI_SIDEBAR_MAX      16
@@ -568,6 +597,36 @@ struct gfx_icon {
     const uint8_t *mask;     /* optional; 1 = opaque */
 };
 
+typedef struct {
+    const gfx_icon_t *small; /* 16x16 variant (optional) */
+    const gfx_icon_t *large; /* 32x32 main variant */
+} gfx_icon_set_t;
+
+typedef struct {
+    uint8_t         w;       /* original tile width: 8, 16, or 32 */
+    uint8_t         h;       /* tile height: 8, 16, or 32 (power of 2) */
+    uint16_t        reserved;
+    const uint32_t *rows;    /* h entries, each pre-tiled to 32 pixels wide */
+} gfx_pattern_t;
+
+typedef struct {
+    uint16_t             active_title_pat;
+    uint16_t             inactive_title_pat;
+    uint16_t             slim_title_pat;
+    uint16_t             desktop_pat;
+    const gfx_pattern_t *active_title_custom;
+    const gfx_pattern_t *inactive_title_custom;
+    const gfx_pattern_t *slim_title_custom;
+    const gfx_pattern_t *desktop_custom;
+} ui_theme_pats_t;
+
+typedef struct {
+    int16_t              active_pat;   /* GFX_PAT_* or GFX_PAT_INHERIT (-1) */
+    int16_t              inactive_pat; /* GFX_PAT_* or GFX_PAT_INHERIT (-1) */
+    const gfx_pattern_t *active_custom;
+    const gfx_pattern_t *inactive_custom;
+} ui_title_pats_t;
+
 /* Phase 5A retained-lite widget structs (app-owned, zero kernel heap) */
 typedef struct {
     int16_t focused;   /* -1 = none, 0..count-1 */
@@ -736,6 +795,20 @@ typedef struct {
     uint16_t    len;
     const void *data;
 } ui_dnd_req_t;
+
+typedef struct {
+    const char *mime;
+    const void *data;
+    uint16_t    len;
+    uint16_t    pad;
+} ui_dnd_ex_req_t;
+
+typedef struct {
+    void       *out;
+    uint16_t    cap;
+    uint16_t    len;
+    char        mime[UI_MIME_MAX_LEN];
+} ui_dnd_data_t;
 
 typedef struct {
     const uint8_t *pcm;
