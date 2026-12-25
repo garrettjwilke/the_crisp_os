@@ -21,6 +21,20 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_destroy((int)a1);
     case API_UI_WIN_MOVE:
         return ui_win_move((int)a1, (int)a2, (int)a3);
+    case API_UI_WIN_RESIZE:
+        return ui_win_resize((int)a1, (int)a2, (int)a3);
+    case API_UI_WIN_INVALIDATE:
+        return ui_win_invalidate((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
+    case API_UI_WIN_SET_FLAGS:
+        return ui_win_set_flags((int)a1, a2);
+    case API_UI_WIN_SET_TITLE:
+        return ui_win_set_title((int)a1, (const char *)(uintptr_t)a2);
+    case API_UI_WIN_MINIMIZE:
+        return ui_win_minimize((int)a1, (int)a2);
+    case API_UI_WIN_MAXIMIZE:
+        return ui_win_maximize((int)a1, (int)a2);
+    case API_UI_WIN_SHADE:
+        return ui_win_shade((int)a1, (int)a2);
     case API_UI_WIN_GET:
         return ui_win_get((int)a1, (ui_win_desc_t *)(uintptr_t)a2);
     case API_UI_WIN_CONTENT:
@@ -38,10 +52,33 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return 0;
     case API_UI_WIN_ORDER:
         return ui_win_order((int *)(uintptr_t)a1, (int)a2);
+    case API_UI_GET_WORK_AREA:
+        ui_get_work_area((gfx_rect_t *)(uintptr_t)a1);
+        return 0;
+    case API_UI_GET_METRICS:
+        ui_get_metrics((ui_metrics_t *)(uintptr_t)a1);
+        return 0;
+    case API_UI_CAPTURE_SET:
+        return ui_capture_set((int)a1);
+    case API_UI_CAPTURE_REL:
+        ui_capture_release();
+        return 0;
+    case API_UI_TIMER_SET:
+        return ui_timer_set((int)a1, (uint16_t)a2, a3);
+    case API_UI_TIMER_CANCEL:
+        return ui_timer_cancel((int)a1, (uint16_t)a2);
     case API_UI_DRAW_BUTTON:
         ui_draw_button((const gfx_rect_t *)(uintptr_t)a1,
                        (const char *)(uintptr_t)a2, a3);
         return 0;
+    case API_UI_DRAW_SCROLLBAR:
+        ui_draw_scrollbar((const gfx_rect_t *)(uintptr_t)a1,
+                          (const ui_scrollbar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_SCROLLBAR_EV:
+        return ui_scrollbar_event((const gfx_rect_t *)(uintptr_t)a1,
+                                  (ui_scrollbar_t *)(uintptr_t)a2,
+                                  (const ui_event_t *)(uintptr_t)a3);
     case API_UI_POLL_EVENT:
         return ui_poll_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT:
@@ -87,6 +124,16 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     }
     case API_GFX_RESET_CLIP:
         gfx_reset_clip();
+        return 0;
+    case API_GFX_PUSH_CLIP:
+        return gfx_push_clip((const gfx_rect_t *)(uintptr_t)a1);
+    case API_GFX_POP_CLIP:
+        return gfx_pop_clip();
+    case API_GFX_SCROLL_RECT:
+        gfx_scroll_rect((const gfx_rect_t *)(uintptr_t)a1, (int)(int32_t)a2, (int)(int32_t)a3);
+        return 0;
+    case API_GFX_SET_ORIGIN:
+        gfx_set_origin((int)(int32_t)a1, (int)(int32_t)a2);
         return 0;
     case API_GFX_INVERT: {
         const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;

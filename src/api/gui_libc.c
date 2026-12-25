@@ -66,6 +66,27 @@ int gfx_reset_clip(void)
     return (int)api_call0(API_GFX_RESET_CLIP);
 }
 
+int gfx_push_clip(const gfx_rect_t *r)
+{
+    return (int)api_call1(API_GFX_PUSH_CLIP, (uint32_t)(uintptr_t)r);
+}
+
+int gfx_pop_clip(void)
+{
+    return (int)api_call0(API_GFX_POP_CLIP);
+}
+
+int gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
+{
+    return (int)api_call3(API_GFX_SCROLL_RECT, (uint32_t)(uintptr_t)r,
+                          (uint32_t)dx, (uint32_t)dy);
+}
+
+int gfx_set_origin(int x, int y)
+{
+    return (int)api_call2(API_GFX_SET_ORIGIN, (uint32_t)x, (uint32_t)y);
+}
+
 int gfx_invert_rect(const gfx_rect_t *r)
 {
     return (int)api_call1(API_GFX_INVERT, (uint32_t)(uintptr_t)r);
@@ -105,6 +126,41 @@ int ui_win_destroy(int win)
 int ui_win_move(int win, int x, int y)
 {
     return (int)api_call3(API_UI_WIN_MOVE, (uint32_t)win, (uint32_t)x, (uint32_t)y);
+}
+
+int ui_win_resize(int win, int w, int h)
+{
+    return (int)api_call3(API_UI_WIN_RESIZE, (uint32_t)win, (uint32_t)w, (uint32_t)h);
+}
+
+int ui_win_invalidate(int win, const gfx_rect_t *r)
+{
+    return (int)api_call2(API_UI_WIN_INVALIDATE, (uint32_t)win, (uint32_t)(uintptr_t)r);
+}
+
+int ui_win_set_flags(int win, uint32_t flags)
+{
+    return (int)api_call2(API_UI_WIN_SET_FLAGS, (uint32_t)win, flags);
+}
+
+int ui_win_set_title(int win, const char *title)
+{
+    return (int)api_call2(API_UI_WIN_SET_TITLE, (uint32_t)win, (uint32_t)(uintptr_t)title);
+}
+
+int ui_win_minimize(int win, int minimized)
+{
+    return (int)api_call2(API_UI_WIN_MINIMIZE, (uint32_t)win, (uint32_t)minimized);
+}
+
+int ui_win_maximize(int win, int maximized)
+{
+    return (int)api_call2(API_UI_WIN_MAXIMIZE, (uint32_t)win, (uint32_t)maximized);
+}
+
+int ui_win_shade(int win, int shaded)
+{
+    return (int)api_call2(API_UI_WIN_SHADE, (uint32_t)win, (uint32_t)shaded);
 }
 
 int ui_win_get(int win, ui_win_desc_t *out)
@@ -147,10 +203,52 @@ int ui_win_order(int *ids, int max)
     return (int)api_call2(API_UI_WIN_ORDER, (uint32_t)(uintptr_t)ids, (uint32_t)max);
 }
 
+int ui_get_work_area(gfx_rect_t *out)
+{
+    return (int)api_call1(API_UI_GET_WORK_AREA, (uint32_t)(uintptr_t)out);
+}
+
+int ui_get_metrics(ui_metrics_t *out)
+{
+    return (int)api_call1(API_UI_GET_METRICS, (uint32_t)(uintptr_t)out);
+}
+
+int ui_capture_set(int win)
+{
+    return (int)api_call1(API_UI_CAPTURE_SET, (uint32_t)win);
+}
+
+int ui_capture_release(void)
+{
+    return (int)api_call0(API_UI_CAPTURE_REL);
+}
+
+int ui_timer_set(int win, uint16_t id, uint32_t ms)
+{
+    return (int)api_call3(API_UI_TIMER_SET, (uint32_t)win, (uint32_t)id, ms);
+}
+
+int ui_timer_cancel(int win, uint16_t id)
+{
+    return (int)api_call2(API_UI_TIMER_CANCEL, (uint32_t)win, (uint32_t)id);
+}
+
 int ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
 {
     return (int)api_call3(API_UI_DRAW_BUTTON, (uint32_t)(uintptr_t)r,
                           (uint32_t)(uintptr_t)label, flags);
+}
+
+int ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb)
+{
+    return (int)api_call2(API_UI_DRAW_SCROLLBAR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)sb);
+}
+
+int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_SCROLLBAR_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)sb, (uint32_t)(uintptr_t)ev);
 }
 
 int ui_poll_event(ui_event_t *out)

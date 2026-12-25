@@ -50,17 +50,56 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - Unified `gfx_draw_text()` and `gfx_measure_text()` with clipping.
 - [x] **Hardware-synced Mouse Cursor**: VBL-synced cursor save/restore under mouse driver control so apps never fight over cursor drawing.
 
-#### B. Window Manager & Event System (`ui_*`)
-- [ ] **Window lifecycle**: `ui_win_create()`, `ui_win_destroy()`, `ui_win_move()`, `ui_win_resize()`, `ui_win_focus()`, `ui_win_invalidate(rect)`, z-order compositing, title bar close/minimize/shade boxes.
-- [ ] **Unified Event Loop**: `ui_poll_event()` / `ui_wait_event()` delivering key down/up, mouse down/up/move/drag/double-click, menu selection, context menu, window focus/resize/close/redraw, and timer ticks.
+#### B. Window Manager, Window Types & Event System (`ui_*`)
+- [x] **Window lifecycle**: `ui_win_create()`, `ui_win_destroy()`, `ui_win_move()`, `ui_win_resize()`, `ui_win_focus()`, `ui_win_invalidate(win, rect)`, min/max size constraints, z-order layers & compositing.
+- [x] **Window chrome & title bar actions**: composable chrome flags (`UI_WF_TITLEBAR`, `UI_WF_RESIZABLE`, `UI_WF_CLOSE_BTN`, `UI_WF_MIN_BTN`, `UI_WF_MAX_BTN`, `UI_WF_SHADE_BTN`, `UI_WF_PIN_BTN`, `UI_WF_NO_ACTIVATE`, `UI_WF_MODAL`, `UI_WF_DISMISS_OUTSIDE`, `UI_WF_SHADOW`) so some windows have a full title bar with action buttons, some have only a close button, and others are borderless/compact.
+- [x] **Window types (presets built on chrome/behavior flags + z-layers)**:
+  - **Document / Standard (`UI_WIN_DOCUMENT`)**: full title bar, close/minimize/maximize/shade buttons, resizable with grow box (e.g., Terminal, Editor, Files).
+  - **Settings / Inspector (`UI_WIN_SETTINGS`)**: title bar with close (and optional minimize), fixed-size or constrained resize, geared for sidebars/tabs/pages.
+  - **Modal Dialog / Alert (`UI_WIN_MODAL`)**: blocks input to parent window/app, classic double-border or title-bar frame, no resize/minimize, `Enter`/`Esc` default/cancel handling, beep + flash on outside click.
+  - **Floating Palette / Utility (`UI_WIN_PALETTE`)**: slim title bar with close-only button, floats above app windows, **non-activating** (doesn't steal keyboard focus from the active document).
+  - **Popup / Popover / Dropdown (`UI_WIN_POPUP`)**: no title bar, 1px/shadowed frame, auto-dismisses on outside click or `Esc`, never appears in dock/taskbar (context menus, dropdowns, autocomplete).
+  - **Tooltip (`UI_WIN_TOOLTIP`)**: lightweight borderless click-through hover label that auto-hides on mouse move or timeout.
+  - **Toast / Notification (`UI_WIN_TOAST`)**: corner-anchored, non-activating, optional close-only button, auto-dismiss timer (Wi-Fi status, disk mount, alerts).
+  - **Overlay / Launcher / HUD (`UI_WIN_OVERLAY`)**: borderless centered surface that grabs keyboard while open (e.g., `Cmd-Space` launcher, `Cmd-Tab` switcher, volume/status HUD).
+  - **Fullscreen / Splash (`UI_WIN_FULLSCREEN`)**: borderless full-display surface for boot picker, fullscreen terminal, or games.
+  - **Desktop & Panel Layers (`UI_WIN_DESKTOP`, `UI_WIN_PANEL`)**: reserved bottom (desktop wallpaper/icons) and top (global menu bar, dock) layers that define the usable **work area** so maximized/new windows never overlap them.
+- [x] **`crisp-gui-lab` test coverage for every window type**: add a dedicated test window (and launcher button/menu item) in `/bin/crisp-gui-lab` for each window type above (Document/Resizable, Fixed Settings, Modal Alert, Floating Palette, Popup/Popover, Tooltip, Toast, Overlay, Fullscreen) to stress-test chrome, focus, z-order, clipping, resize, and dismissal before building the desktop.
+- [ ] **Unified Event Loop**: `ui_poll_event()` / `ui_wait_event()` delivering key down/up, mouse down/up/move/drag/double-click, mouse capture/grab, menu selection, context menu, window focus/resize/close/redraw, and timer ticks (`ui_timer_*`).
 - [ ] **Global Menu Bar & Context Menus**: declarative per-app menu bar registration (switches automatically when an app gains focus) + right-click / Ctrl-click popup context menus.
 
-#### C. Shared Widget Toolkit (`ui_w_*`)
-- [ ] Standard controls shared by every app: buttons, checkboxes, radio buttons, text fields, multiline text views, scrollbars, scrollable lists/tables, tabs, progress bars, separators.
-- [ ] Standard system dialogs: Alert/Confirm box, Open File dialog, Save File dialog.
-- [ ] System clipboard service (text + file list copy/cut/paste across apps).
+#### C. Fast Text Engine, Scrolling & Rich Text Rendering (`text_*` / `rt_*`)
+> Text drawing, scrolling, and resize redraws are the #1 performance bottleneck on a 7.83 MHz 68000 / 16 MHz 68020 1-bit display. Designing text and scrolling for speed from day one ensures Terminal, Editor, Help, Files, and Readers feel instant.
+- [ ] **68k ASM fast text blitting**:
+  - Byte/longword-aligned fast path for monospace (**Terminus** 8×14 = 1 byte wide → zero bit-shift when aligned to 8px columns).
+  - Proportional fast path (**Chicago 12**, **Geneva 9/12** from Mac ROM) with early horizontal/vertical clip rejection before glyph loops.
+  - **Opaque text drawing mode** (writes foreground + background bits in one pass) to avoid separate `gfx_fill_rect` clears — halves framebuffer writes and eliminates flicker.
+  - Optional tiny reusable **1-line scratch strip** (~1–4 KB) for flicker-free text/caret updates without per-window backing stores.
+- [ ] **Hardware-speed scrolling (`gfx_scroll_rect`)**:
+  - Shift already-rendered pixels inside a viewport using word/longword-aligned 68k ASM `BitBlt`, then **only redraw the newly exposed strip** (`|dy|` or `|dx|` pixels) instead of repainting the whole window.
+  - Event coalescing: merge consecutive scroll/resize/redraw events per 60 Hz VBL frame so the 68000 never falls behind queuing stale repaints.
+- [ ] **Fast window resize & text reflow**:
+  - **Line-wrap / offset cache**: cache wrapped line breaks per paragraph/width and re-wrap lazily (visible viewport first, or dirty paragraphs only) so resizing a window with a large document stays snappy.
+  - **Dirty-rect partial redraws** (`ui_win_invalidate(win, &rect)`): typing a character, moving the caret, or updating selection only redraws the affected line/cell.
+  - Support classic **outline/rubber-band resize** (zero reflow cost during drag) with optional VBL-throttled live resize for fast 68020 builds.
+- [ ] **Rich Text Model & Renderer (`rt_*`)**:
+  - Lightweight flat span/run representation (no heavy DOM tree, safe in 4 MB RAM): font choice (proportional UI vs monospace), **bold** (1px smear or bold face), *italic* (1px shear), underline, strikethrough, inverted/highlight badges, and dithered muted text.
+  - Block-level layout: headings, word-wrapped paragraphs, bullet/numbered lists, callouts/blockquotes, horizontal rules, code blocks, clickable inline links (hover + focus), and inline icons/bitmaps.
+  - Shared selection, copy-to-clipboard, caret navigation, and incremental search highlighting — powering GUI `crisp-help`, Markdown/wiki/book reader, rich notes, chat/IRC logs, and simple web/gopher views.
 
-#### D. Shared App Services (Home, XDG & MIME Types)
+#### D. Shared Widget Toolkit, Navigation & Layout (`ui_w_*`)
+- [ ] **Layout & resize helpers**: lightweight rect-carving helpers (`ui_rect_split_top/bottom/left/right`, inset/margin/gap, anchor rules) so resizable windows reflow toolbars, sidebars, status bars, and content panes cleanly with zero heap overhead.
+- [ ] **Navigation & multi-view containers**:
+  - **Sidebars (`ui_sidebar`)**: collapsible/resizable left or right navigation pane with section headers, icons, and active item highlight (Settings categories, Files places/mounts, Help topics).
+  - **Tabs (`ui_tabs`)**: horizontal/vertical tab strips, closable tabs, `Ctrl-Tab` cycling, and overflow handling (Terminal, Editor, Files).
+  - **Pages / View Stack (`ui_pages`)**: switchable multi-page container driven by a sidebar, tab bar, or back/forward history.
+  - **Split panes (`ui_split`)**: draggable horizontal/vertical dividers with minimum pane sizes.
+  - **Toolbars, status bars & breadcrumbs** (`ui_toolbar`, `ui_statusbar`, `ui_breadcrumb`) + collapsible disclosure/accordion sections.
+- [ ] **Standard controls shared by every app**: buttons (default/cancel/toggle), checkboxes, radio buttons, text fields, multiline text views, scrollbars (with arrow hold-repeat and live thumb drag), scrollable lists/tables, progress bars, separators, dropdowns/combo boxes.
+- [ ] **Standard system dialogs**: Alert/Confirm box, Open File dialog, Save File dialog, Progress dialog.
+- [ ] **System clipboard service**: typed clipboard (`text/plain`, `text/uri-list`) for copy/cut/paste across apps.
+
+#### E. Shared App Services (Home, XDG & MIME Types)
 - [x] **ABI Versioning**: versioned jump table / `TRAP #1` dispatch so older binaries remain compatible as new API functions are added.
 - [ ] **Home Directory & XDG Path Helpers**: single-user home (`/home`, faked cleanly with no multi-user login friction) with shared API helpers so every app automatically follows XDG conventions:
   - `XDG_CONFIG_HOME` (`/home/.config`) for app & desktop configs
@@ -77,7 +116,50 @@ Before building a desktop environment or any GUI apps, we must design and build 
 
 ---
 
-## 3. Shell, TTY & POSIX Polish
+## 3. GUI & Desktop Implementation Order (API Roadmap & What Not to Miss)
+
+Designing a GUI API from the ground up risks locking in early assumptions that fight you once you build the full desktop. Build in **strict dependency order** (testing every layer in `/bin/crisp-gui-lab` before moving on) and account for the subtle things mature GUI APIs (Mac Toolbox, X11/Win32, BeOS/Haiku, Plan 9) rely on from day one.
+
+### Recommended Build Order (Bottom-Up Phases)
+1. **Phase 1 — Geometry, Clipping, Blitting & Cursor Shielding (`gfx_*`)**
+   - Rect math (`intersect`, `union`, `inset`, `empty`), clip rectangle stack, 68k ASM `BitBlt` + `gfx_scroll_rect`, and **cursor shielding** (hide/restore cursor only when a draw rect intersects the cursor bbox, never flickering the whole screen).
+   - *Why first*: Every window, scroll, and widget depends on fast clipped blitting and flicker-free cursor handling.
+2. **Phase 2 — Coordinate Spaces, Dirty Rects & Event Routing (`ui_*` core)**
+   - Lock in **content-local `(0,0)` drawing coordinates** (API offsets by window content origin + scroll offset so apps don't compute raw screen coords).
+   - Add **dirty-rect invalidation** (`ui_win_invalidate(win, &rect)`), **VBL event coalescing** (merge repeated mouse-move, resize, and redraw events), **mouse capture/grab**, and **timers** (`ui_timer_*`).
+   - *Why second*: Retrofitting local coordinates, dirty rects, or mouse capture after writing 10 widgets means rewriting all 10 widgets.
+3. **Phase 3 — Window Manager Chrome, Z-Layers & Window Types**
+   - Implement z-order layers (Desktop → Normal → Palette → Modal → Popup → Panel → Overlay/Toast), **work area** (`ui_get_work_area()`, never hardcode `512×342`), window type presets + chrome flags, min/max size constraints, WM-owned hit-testing (drag title bar, resize grip, title bar buttons), and modal/popup dismissal rules.
+   - **Milestone**: Add a test window for every window type in `crisp-gui-lab` and verify focus, dragging, resizing, z-order, and dismissal.
+4. **Phase 4 — Fast Text Engine, Scrolling & Rich Text (`text_*` / `rt_*`)**
+   - ROM fonts + Terminus 68k ASM fast paths, opaque text blitting, `gfx_scroll_rect` + strip redraw, line-wrap cache, caret/selection math, and the flat-span rich text renderer.
+   - **Milestone**: Stress-test a large scrollable rich-text document + live resize in `crisp-gui-lab` on both 68000 (512×342) and 68020/Radius (640×864).
+5. **Phase 5 — Layout Helpers, Focus Model & Core Widgets (`ui_w_*`)**
+   - Decide & standardize the widget model (**retained-lite structs** owned by the app so unchanged widgets skip redraws and `Tab` focus traversal works cleanly).
+   - Build rect-carving layout helpers (`split_top/bottom/left/right`), focus ring + `Tab`/`Shift-Tab` traversal, scrollbars, buttons/toggles, lists/tables, single/multiline text inputs, then navigation containers (**sidebars, tabs, pages, split panes, toolbars, status bars**).
+   - **Milestone**: Build a multi-page Settings-style mock window in `crisp-gui-lab` with sidebar + tabs + scrollable rich text + resizable split pane.
+6. **Phase 6 — Menus, Cursors, Dialogs & Cross-App Services**
+   - Global menu bar + keyboard accelerator dispatch, popup/context menus, cursor shapes (`ARROW`, `IBEAM`, `RESIZE`, `HAND`, `WAIT`), typed system clipboard, standard Alert/Open/Save dialogs, and simple drag-and-drop messages.
+7. **Phase 7 — Multi-Process Desktop & Core Apps**
+   - Wire IPC between `/bin/desktop` and GUI apps, enforce **per-PID window/grab/menu auto-cleanup** on app exit or `kill`, then build Desktop shell → Terminal → Files → Text Editor → Settings → System Monitor.
+
+### What Other GUI APIs Have That's Easy to Miss Early
+- [x] **Mouse capture / pointer grab**: Pressing down on a button, scrollbar thumb, split divider, or resize handle must keep routing `MOUSE_MOVE` and `MOUSE_UP` to that target even if the cursor leaves the widget or window.
+- [x] **Content-local coordinates**: Apps should draw relative to `(0,0)` of their window content area (with the API handling screen offset & clipping), never raw screen coordinates.
+- [x] **Dirty-rect invalidation & event coalescing**: Accumulating dirty rects per window and coalescing consecutive move/resize/scroll/redraw events per 60 Hz VBL frame is what makes a 68000 feel fast instead of laggy.
+- [x] **Modal & popup grab stack**: Clicking outside a popup dismisses it cleanly; clicking outside a modal beeps and flashes its title bar; `Esc` unwinds only the topmost transient layer.
+- [ ] **Keyboard focus vs active window + shortcut priority**: Separate *active window* from *focused widget*, support `Tab`/`Shift-Tab` focus rings, `Enter`/`Esc` dialog defaults, and a clear shortcut order (global desktop hotkeys → menu accelerators → window → focused widget).
+- [x] **Work area & display-size independence**: Always position/maximize windows against `ui_get_work_area()` (display minus menu bar & dock) so apps work seamlessly on both 512×342 and 640×864 Radius displays.
+- [ ] **Cursor shapes & draw shielding**: Let widgets/WM set cursor shape on hover (`ARROW`, `IBEAM`, `RESIZE_H/V/DIAG`, `HAND`, `WAIT`), and shield the cursor only when drawing intersects it. *(Draw shielding done; cursor shapes TODO.)*
+- [x] **Centralized UI metrics (`ui_metrics_t`)**: Expose title bar height, border width, standard padding, scrollbar width, and font line-heights from one shared struct instead of hardcoding pixel constants in every app.
+- [x] **Timers (`ui_timer_create`)**: Needed for blinking carets, scroll-arrow hold-repeat, tooltip hover delays, toast auto-dismiss, and periodic app refreshes without busy-waiting.
+- [x] **Per-PID GUI resource cleanup**: When any GUI app exits or is killed, the kernel/WM must automatically destroy its windows, release any mouse/keyboard grabs, unregister its menus, and mark the uncovered desktop area dirty.
+- [x] **WM-owned chrome hit-testing**: Dragging title bars, clicking close/min/max/shade buttons, and dragging resize handles should be handled entirely inside `the crisp API` / WM so apps only receive high-level events (`CLOSE`, `RESIZE`, `MINIMIZE`).
+- [ ] **Typed clipboard & drag-and-drop hooks**: Tagging clipboard data with a MIME type (`text/plain`, `text/uri-list`) early makes copy/paste and drag-and-drop between Files, Editor, and Terminal trivial later.
+
+---
+
+## 4. Shell, TTY & POSIX Polish
 
 Before jumping into networking or graphics, the console, shell, and POSIX foundation need to feel rock-solid and pleasant to use every day.
 
@@ -137,7 +219,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 
 ---
 
-## 4. Networking (Modular TCP/IP Stack)
+## 5. Networking (Modular TCP/IP Stack)
 
 Keep networking cleanly modular so **the crisp kernel** stays small and fast when networking isn't needed, while supporting real Ethernet and serial networking when enabled.
 
@@ -166,7 +248,7 @@ Keep networking cleanly modular so **the crisp kernel** stays small and fast whe
 
 ---
 
-## 5. 68020 & Radius Full Page Display Builds (Snow Emulator Targets)
+## 6. 68020 & Radius Full Page Display Builds (Snow Emulator Targets)
 
 We already have Snow emulator setups for 68020 and Radius (`68020.snoww`, `68020_radius.snoww` in `mac68k-linux` / workspace root) and `68020` multilibs in our shared `m68k-elf-gcc` toolchain. Mirror how those boot so we can build and test dedicated 68020 and Radius targets in Snow:
 
@@ -176,7 +258,7 @@ We already have Snow emulator setups for 68020 and Radius (`68020.snoww`, `68020
 
 ---
 
-## 6. Hardware Drivers, Desktop Environment & Graphical Multi-OS Bootloader
+## 7. Hardware Drivers, Desktop Environment & Graphical Multi-OS Bootloader
 
 Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and networking are solid, build the graphical desktop, apps, and graphical bootloader cleanly on top of the shared API.
 

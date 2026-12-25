@@ -21,6 +21,10 @@ int      gfx_draw_text(int x, int y, const char *s);
 int      gfx_measure_text(const char *s);
 int      gfx_set_clip(const gfx_rect_t *r);
 int      gfx_reset_clip(void);
+int      gfx_push_clip(const gfx_rect_t *r);
+int      gfx_pop_clip(void);
+int      gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy);
+int      gfx_set_origin(int x, int y);
 int      gfx_invert_rect(const gfx_rect_t *r);
 int      gfx_box(const gfx_rect_t *r, uint32_t style, uint32_t fill);
 int      gfx_separator(int x, int y, int len, uint32_t flags);
@@ -30,6 +34,13 @@ int      ui_shutdown(void);
 int      ui_win_create(const ui_win_desc_t *desc);
 int      ui_win_destroy(int win);
 int      ui_win_move(int win, int x, int y);
+int      ui_win_resize(int win, int w, int h);
+int      ui_win_invalidate(int win, const gfx_rect_t *r);
+int      ui_win_set_flags(int win, uint32_t flags);
+int      ui_win_set_title(int win, const char *title);
+int      ui_win_minimize(int win, int minimized);
+int      ui_win_maximize(int win, int maximized);
+int      ui_win_shade(int win, int shaded);
 int      ui_win_get(int win, ui_win_desc_t *out);
 int      ui_win_content(int win, gfx_rect_t *out);
 int      ui_win_raise(int win);
@@ -38,9 +49,118 @@ int      ui_win_begin_draw(int win);
 int      ui_win_more_draw(int win);
 int      ui_win_end_draw(void);
 int      ui_win_order(int *ids, int max);
+int      ui_get_work_area(gfx_rect_t *out);
+int      ui_get_metrics(ui_metrics_t *out);
+int      ui_capture_set(int win);
+int      ui_capture_release(void);
+int      ui_timer_set(int win, uint16_t id, uint32_t ms);
+int      ui_timer_cancel(int win, uint16_t id);
 int      ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags);
+int      ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb);
+int      ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev);
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
+
+/* Inline geometry helpers (zero syscall overhead) */
+static inline int gfx_rect_empty(const gfx_rect_t *r)
+{
+    return !r || r->w <= 0 || r->h <= 0;
+}
+
+static inline int gfx_rect_contains(const gfx_rect_t *r, int x, int y)
+{
+    return r && x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+}
+
+static inline gfx_rect_t gfx_rect_inset(const gfx_rect_t *r, int dx, int dy)
+{
+    gfx_rect_t out;
+    out.x = (int16_t)(r->x + dx);
+    out.y = (int16_t)(r->y + dy);
+    out.w = (int16_t)(r->w - 2 * dx);
+    out.h = (int16_t)(r->h - 2 * dy);
+    if (out.w < 0) out.w = 0;
+    if (out.h < 0) out.h = 0;
+    return out;
+}
+
+static inline int gfx_rect_intersect(gfx_rect_t *out, const gfx_rect_t *a, const gfx_rect_t *b)
+{
+    int x0 = a->x > b->x ? a->x : b->x;
+    int y0 = a->y > b->y ? a->y : b->y;
+    int x1 = (a->x + a->w) < (b->x + b->w) ? (a->x + a->w) : (b->x + b->w);
+    int y1 = (a->y + a->h) < (b->y + b->h) ? (a->y + a->h) : (b->y + b->h);
+    if (x0 >= x1 || y0 >= y1) {
+        if (out) out->x = out->y = out->w = out->h = 0;
+        return 0;
+    }
+    if (out) {
+        out->x = (int16_t)x0;
+        out->y = (int16_t)y0;
+        out->w = (int16_t)(x1 - x0);
+        out->h = (int16_t)(y1 - y0);
+    }
+    return 1;
+}
+
+/* Rect-carving layout helpers (carve a slice + gap from a remaining rect) */
+static inline gfx_rect_t gfx_rect_split_top(gfx_rect_t *rem, int h, int gap)
+{
+    gfx_rect_t out;
+    int take = h < rem->h ? h : rem->h;
+    if (take < 0) take = 0;
+    out.x = rem->x;
+    out.y = rem->y;
+    out.w = rem->w;
+    out.h = (int16_t)take;
+    rem->y = (int16_t)(rem->y + take + gap);
+    rem->h = (int16_t)(rem->h - take - gap);
+    if (rem->h < 0) rem->h = 0;
+    return out;
+}
+
+static inline gfx_rect_t gfx_rect_split_bottom(gfx_rect_t *rem, int h, int gap)
+{
+    gfx_rect_t out;
+    int take = h < rem->h ? h : rem->h;
+    if (take < 0) take = 0;
+    out.x = rem->x;
+    out.y = (int16_t)(rem->y + rem->h - take);
+    out.w = rem->w;
+    out.h = (int16_t)take;
+    rem->h = (int16_t)(rem->h - take - gap);
+    if (rem->h < 0) rem->h = 0;
+    return out;
+}
+
+static inline gfx_rect_t gfx_rect_split_left(gfx_rect_t *rem, int w, int gap)
+{
+    gfx_rect_t out;
+    int take = w < rem->w ? w : rem->w;
+    if (take < 0) take = 0;
+    out.x = rem->x;
+    out.y = rem->y;
+    out.w = (int16_t)take;
+    out.h = rem->h;
+    rem->x = (int16_t)(rem->x + take + gap);
+    rem->w = (int16_t)(rem->w - take - gap);
+    if (rem->w < 0) rem->w = 0;
+    return out;
+}
+
+static inline gfx_rect_t gfx_rect_split_right(gfx_rect_t *rem, int w, int gap)
+{
+    gfx_rect_t out;
+    int take = w < rem->w ? w : rem->w;
+    if (take < 0) take = 0;
+    out.x = (int16_t)(rem->x + rem->w - take);
+    out.y = rem->y;
+    out.w = (int16_t)take;
+    out.h = rem->h;
+    rem->w = (int16_t)(rem->w - take - gap);
+    if (rem->w < 0) rem->w = 0;
+    return out;
+}
 
 int      ipc_send(uint16_t dest_pid, const ipc_msg_t *msg);
 int      ipc_recv(ipc_msg_t *out, int wait);

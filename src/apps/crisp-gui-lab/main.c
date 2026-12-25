@@ -1,62 +1,115 @@
 /*
- * /bin/crisp-gui-lab — shared-API window sketch
+ * /bin/crisp-gui-lab — shared-API window & graphics testbed
  *
- * Shows content margins, boxes, separators, pattern fills, and a button
- * that opens a second window.
+ * Tests Phase 1/2/3 of the crisp API:
+ * - Content-local (0,0) coordinates, clip stack, gfx_scroll_rect
+ * - Dirty-rect invalidation, mouse capture, timers, work area
+ * - Every window type: Document, Settings, Modal, Palette, Popup,
+ *   Tooltip, Toast, Overlay, Fullscreen
  */
 #include <crisp_user.h>
 #include <crisp_gui.h>
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    WT_DOC = 0,
+    WT_SETTINGS,
+    WT_MODAL,
+    WT_PALETTE,
+    WT_POPUP,
+    WT_TOOLTIP,
+    WT_TOAST,
+    WT_OVERLAY,
+    WT_FULLSCREEN,
+    WT_COUNT
+};
+
+#define TIMER_TOAST_HIDE   1
+#define TIMER_TOOLTIP_HIDE 2
+
+static const char *g_labels[WT_COUNT] = {
+    "Document",
+    "Settings",
+    "Modal",
+    "Palette",
+    "Popup",
+    "Tooltip",
+    "Toast",
+    "Overlay",
+    "Fullscreen"
+};
 
 static int g_main;
-static int g_panel;
-static int g_pressed;
+static int g_wins[WT_COUNT];
+static ui_metrics_t g_m;
+static ui_scrollbar_t g_doc_sb;
+static int g_pressed_btn = -1;
+static int g_modal_pressed = -1; /* 0 = OK, 1 = Cancel */
+static char g_status[48] = "Ready (Q or Esc to quit)";
 
-static int in_rect(const gfx_rect_t *r, int x, int y)
+static void set_status(const char *msg)
 {
-    return x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+    gfx_rect_t c;
+    gfx_rect_t sr;
+    int i = 0;
+    while (msg[i] && i < (int)sizeof(g_status) - 1) {
+        g_status[i] = msg[i];
+        i++;
+    }
+    g_status[i] = '\0';
+    if (g_main > 0 && ui_win_content(g_main, &c) == 0) {
+        sr.x = 0;
+        sr.y = (int16_t)(c.h - g_m.font_h);
+        sr.w = c.w;
+        sr.h = (int16_t)g_m.font_h;
+        ui_win_invalidate(g_main, &sr);
+    }
 }
 
-static void button_rect(const gfx_rect_t *content, gfx_rect_t *out)
+static void launcher_btn_rect(const gfx_rect_t *c, int idx, gfx_rect_t *out)
 {
-    out->w = 132;
-    out->h = 20;
-    out->x = content->x;
-    out->y = (int16_t)(content->y + content->h - out->h);
+    int cols = 3;
+    int gap = g_m.pad;
+    int bw = (c->w - (cols - 1) * gap) / cols;
+    int col = idx % cols;
+    int row = idx / cols;
+    int top_y = g_m.font_h + g_m.pad + 1 + g_m.pad;
+    out->x = (int16_t)(col * (bw + gap));
+    out->y = (int16_t)(top_y + row * (g_m.button_h + gap));
+    out->w = (int16_t)bw;
+    out->h = (int16_t)g_m.button_h;
 }
 
-static void draw_swatch(int x, int y, uint32_t pat)
+static void doc_layout(const gfx_rect_t *c, gfx_rect_t *view, gfx_rect_t *sb_rect)
 {
-    gfx_rect_t r;
-    r.x = (int16_t)x;
-    r.y = (int16_t)y;
-    r.w = 28;
-    r.h = 18;
-    gfx_box(&r, GFX_BOX_FILL, pat);
+    gfx_rect_t rem = *c;
+    gfx_rect_split_top(&rem, g_m.font_h + g_m.pad + 1, g_m.pad);
+    *sb_rect = gfx_rect_split_right(&rem, g_m.scrollbar_w, 0);
+    *view = rem;
+    /* Overlap 1px border between view frame and scrollbar */
+    if (view->w > 0)
+        view->w = (int16_t)(view->w + 1);
 }
 
-static void draw_open_button(void)
+static void modal_btn_rects(const gfx_rect_t *c, gfx_rect_t *ok, gfx_rect_t *cancel)
 {
-    gfx_rect_t content;
-    gfx_rect_t btn;
-
-    if (ui_win_content(g_main, &content) != 0)
-        return;
-    button_rect(&content, &btn);
-    if (ui_win_begin_draw(g_main) != 0)
-        return;
-    do {
-        ui_draw_button(&btn, "Open panel", g_pressed ? UI_BUTTON_PRESSED : 0);
-    } while (ui_win_more_draw(g_main));
-    ui_win_end_draw();
+    int by = c->h - 22;
+    if (by < 30) by = 30;
+    cancel->w = 68;
+    cancel->h = 20;
+    cancel->x = (int16_t)(c->w - 144);
+    cancel->y = (int16_t)by;
+    ok->w = 68;
+    ok->h = 20;
+    ok->x = (int16_t)(c->w - 68);
+    ok->y = (int16_t)by;
 }
 
 static void draw_main_window(void)
 {
     gfx_rect_t c;
-    gfx_rect_t box;
-    gfx_rect_t inset;
-    gfx_rect_t btn;
-    int x;
+    int i;
 
     if (ui_win_begin_draw(g_main) != 0)
         return;
@@ -66,121 +119,434 @@ static void draw_main_window(void)
     }
 
     do {
-    gfx_draw_text(c.x, c.y, "Margins, boxes, separators");
-    gfx_separator(c.x, c.y + 18, c.w, GFX_SEP_GRAY);
+        int sep_top = g_m.font_h + g_m.pad;
+        int status_y = c.h - g_m.font_h;
+        int sep_bot = status_y - g_m.pad;
 
-    box.x = c.x;
-    box.y = (int16_t)(c.y + 26);
-    box.w = c.w;
-    box.h = 46;
-    gfx_box(&box, GFX_BOX_FRAME, GFX_PAT_WHITE);
-    gfx_draw_text(box.x + 8, box.y + 6, "Framed box");
-    gfx_separator(box.x + 8, box.y + 24, box.w - 16, GFX_SEP_DOUBLE);
-    gfx_draw_text(box.x + 8, box.y + 28, "Double separator");
+        gfx_draw_text(0, 0, "Window type testbed (click to open/raise):");
+        gfx_separator(0, sep_top, c.w, GFX_SEP_GRAY);
 
-    inset.w = (int16_t)(c.w / 2 - 4);
-    inset.h = 54;
-    inset.x = c.x;
-    inset.y = (int16_t)(box.y + box.h + 8);
-    gfx_box(&inset, GFX_BOX_INSET, GFX_PAT_LTGRAY);
-    gfx_draw_text(inset.x + 8, inset.y + 8, "Inset box");
-    gfx_separator(inset.x + 8, inset.y + 26, inset.w - 16, GFX_SEP_H);
-    gfx_draw_text(inset.x + 8, inset.y + 32, "Plain rule");
+        for (i = 0; i < WT_COUNT; i++) {
+            gfx_rect_t br;
+            uint32_t fl = (g_pressed_btn == i) ? UI_BUTTON_PRESSED : 0;
+            if (g_wins[i] > 0)
+                fl |= UI_BUTTON_DEFAULT;
+            launcher_btn_rect(&c, i, &br);
+            ui_draw_button(&br, g_labels[i], fl);
+        }
 
-    x = inset.x + inset.w + 10;
-    gfx_draw_text(x, inset.y, "Fills");
-    draw_swatch(x, inset.y + 18, GFX_PAT_WHITE);
-    draw_swatch(x + 32, inset.y + 18, GFX_PAT_LTGRAY);
-    draw_swatch(x + 64, inset.y + 18, GFX_PAT_GRAY);
-    draw_swatch(x + 96, inset.y + 18, GFX_PAT_DKGRAY);
-
-    button_rect(&c, &btn);
-    ui_draw_button(&btn, "Open panel", g_pressed ? UI_BUTTON_PRESSED : 0);
+        gfx_separator(0, sep_bot, c.w, GFX_SEP_H);
+        gfx_draw_text(0, status_y, g_status);
     } while (ui_win_more_draw(g_main));
     ui_win_end_draw();
 }
 
-static void draw_panel_window(void)
+static void draw_doc_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t view, sb_r;
+    char info[48];
+    int line;
+    int y;
+    int line_h = g_m.font_h + 2;
+
+    if (g_wins[WT_DOC] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_DOC]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_DOC], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    doc_layout(&c, &view, &sb_r);
+    g_doc_sb.content = 40;
+    g_doc_sb.viewport = (view.h - 6) / line_h;
+    if (g_doc_sb.viewport < 1) g_doc_sb.viewport = 1;
+    if (g_doc_sb.pos > g_doc_sb.content - g_doc_sb.viewport) {
+        g_doc_sb.pos = g_doc_sb.content - g_doc_sb.viewport;
+        if (g_doc_sb.pos < 0) g_doc_sb.pos = 0;
+    }
+
+    snprintf(info, sizeof(info), "Resizable %dx%d  line %ld/%ld",
+             c.w, c.h, (long)(g_doc_sb.pos + 1), (long)g_doc_sb.content);
+
+    do {
+        gfx_draw_text(0, 0, info);
+        gfx_separator(0, g_m.font_h + g_m.pad, c.w, GFX_SEP_GRAY);
+
+        if (view.w > 8 && view.h > 18) {
+            gfx_rect_t inner;
+            gfx_box(&view, GFX_BOX_FRAME, GFX_PAT_WHITE);
+            inner = gfx_rect_inset(&view, 4, 3);
+            if (gfx_push_clip(&inner) == 0) {
+                y = inner.y;
+                for (line = (int)g_doc_sb.pos;
+                     line < (int)g_doc_sb.content && y < inner.y + inner.h;
+                     line++, y += line_h) {
+                    char row[44];
+                    snprintf(row, sizeof(row), "Line %02d: shared scrollbar & clip", line + 1);
+                    gfx_draw_text(inner.x, y, row);
+                }
+                gfx_pop_clip();
+            }
+            ui_draw_scrollbar(&sb_r, &g_doc_sb);
+        }
+    } while (ui_win_more_draw(g_wins[WT_DOC]));
+    ui_win_end_draw();
+}
+
+static void draw_settings_window(void)
 {
     gfx_rect_t c;
     gfx_rect_t box;
+    gfx_rect_t sw;
+    int i;
+    static const uint32_t pats[4] = {
+        GFX_PAT_WHITE, GFX_PAT_LTGRAY, GFX_PAT_GRAY, GFX_PAT_DKGRAY
+    };
 
-    if (g_panel <= 0)
+    if (g_wins[WT_SETTINGS] <= 0)
         return;
-    if (ui_win_begin_draw(g_panel) != 0)
+    if (ui_win_begin_draw(g_wins[WT_SETTINGS]) != 0)
         return;
-    if (ui_win_content(g_panel, &c) != 0 || c.w <= 0 || c.h <= 0) {
+    if (ui_win_content(g_wins[WT_SETTINGS], &c) != 0 || c.w <= 0 || c.h <= 0) {
         ui_win_end_draw();
         return;
     }
 
     do {
-    gfx_draw_text(c.x, c.y, "Second window");
-    gfx_separator(c.x, c.y + 18, c.w, GFX_SEP_GRAY | GFX_SEP_DOUBLE);
-    gfx_draw_text(c.x, c.y + 26, "Opened from the button.");
+        gfx_draw_text(0, 0, "Fixed-size Settings window");
+        gfx_separator(0, 18, c.w, GFX_SEP_DOUBLE | GFX_SEP_GRAY);
 
-    box.x = c.x;
-    box.y = (int16_t)(c.y + 48);
-    box.w = (int16_t)(c.w - 16);
-    box.h = (int16_t)(c.h - 48);
-    if (box.h < 24)
-        box.h = 24;
-    gfx_box(&box, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
-    gfx_draw_text(box.x + 8, box.y + 8, "Double frame");
-    if (box.w > 40)
-        gfx_separator(box.x + box.w - 14, box.y + 6, box.h - 12, GFX_SEP_V);
-    } while (ui_win_more_draw(g_panel));
+        box.x = 0;
+        box.y = 26;
+        box.w = c.w;
+        box.h = 50;
+        gfx_box(&box, GFX_BOX_INSET, GFX_PAT_LTGRAY);
+        gfx_draw_text(8, 34, "Close + Minimize only.");
+        gfx_draw_text(8, 52, "No resize grow box.");
+
+        gfx_draw_text(0, 86, "Fill patterns:");
+        for (i = 0; i < 4; i++) {
+            sw.x = (int16_t)(i * 34);
+            sw.y = 104;
+            sw.w = 28;
+            sw.h = 18;
+            gfx_box(&sw, GFX_BOX_FILL, pats[i]);
+        }
+    } while (ui_win_more_draw(g_wins[WT_SETTINGS]));
+    ui_win_end_draw();
+}
+
+static void draw_modal_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t ok, cancel;
+
+    if (g_wins[WT_MODAL] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_MODAL]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_MODAL], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "Modal dialog blocks lower");
+        gfx_draw_text(0, 16, "windows. Click outside to");
+        gfx_draw_text(0, 32, "flash title bar.");
+        gfx_separator(0, c.h - 28, c.w, GFX_SEP_GRAY);
+
+        modal_btn_rects(&c, &ok, &cancel);
+        ui_draw_button(&cancel, "Cancel",
+                       g_modal_pressed == 1 ? UI_BUTTON_PRESSED : 0);
+        ui_draw_button(&ok, "OK",
+                       UI_BUTTON_DEFAULT | (g_modal_pressed == 0 ? UI_BUTTON_PRESSED : 0));
+    } while (ui_win_more_draw(g_wins[WT_MODAL]));
+    ui_win_end_draw();
+}
+
+static void draw_palette_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t r;
+
+    if (g_wins[WT_PALETTE] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_PALETTE]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_PALETTE], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "Non-activating");
+        gfx_draw_text(0, 16, "tool palette");
+        r.x = 0; r.y = 36; r.w = 24; r.h = 18;
+        gfx_box(&r, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        r.x = 28;
+        gfx_box(&r, GFX_BOX_FILL, GFX_PAT_GRAY);
+        r.x = 56;
+        gfx_box(&r, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
+    } while (ui_win_more_draw(g_wins[WT_PALETTE]));
+    ui_win_end_draw();
+}
+
+static void draw_popup_window(void)
+{
+    gfx_rect_t c;
+
+    if (g_wins[WT_POPUP] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_POPUP]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_POPUP], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "Popup Menu Item 1");
+        gfx_separator(0, 18, c.w, GFX_SEP_GRAY);
+        gfx_draw_text(0, 22, "Popup Menu Item 2");
+        gfx_separator(0, 40, c.w, GFX_SEP_GRAY);
+        gfx_draw_text(0, 44, "Click outside / Esc");
+    } while (ui_win_more_draw(g_wins[WT_POPUP]));
+    ui_win_end_draw();
+}
+
+static void draw_tooltip_window(void)
+{
+    gfx_rect_t c;
+
+    if (g_wins[WT_TOOLTIP] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_TOOLTIP]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_TOOLTIP], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(4, 2, "Tooltip: click-through (3s)");
+    } while (ui_win_more_draw(g_wins[WT_TOOLTIP]));
+    ui_win_end_draw();
+}
+
+static void draw_toast_window(void)
+{
+    gfx_rect_t c;
+
+    if (g_wins[WT_TOAST] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_TOAST]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_TOAST], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "Toast notification");
+        gfx_draw_text(0, 16, "Close-only, auto-hides (4s)");
+    } while (ui_win_more_draw(g_wins[WT_TOAST]));
+    ui_win_end_draw();
+}
+
+static void draw_overlay_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t box;
+
+    if (g_wins[WT_OVERLAY] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_OVERLAY]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_OVERLAY], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "Quick Launcher Overlay");
+        gfx_separator(0, 18, c.w, GFX_SEP_DOUBLE);
+        box.x = 0; box.y = 26; box.w = c.w; box.h = 22;
+        gfx_box(&box, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        gfx_draw_text(6, 29, "> type command...");
+        gfx_draw_text(0, 56, "Press Esc or click outside.");
+    } while (ui_win_more_draw(g_wins[WT_OVERLAY]));
+    ui_win_end_draw();
+}
+
+static void draw_fullscreen_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t box;
+    char msg[48];
+
+    if (g_wins[WT_FULLSCREEN] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_FULLSCREEN]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_FULLSCREEN], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    snprintf(msg, sizeof(msg), "Fullscreen %dx%d", c.w, c.h);
+
+    do {
+        gfx_fill_rect(&c, GFX_PAT_LTGRAY);
+        box.w = 260;
+        box.h = 90;
+        box.x = (int16_t)((c.w - box.w) / 2);
+        box.y = (int16_t)((c.h - box.h) / 2);
+        gfx_box(&box, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
+        gfx_draw_text(box.x + 16, box.y + 18, msg);
+        gfx_draw_text(box.x + 16, box.y + 42, "Click anywhere or press Esc");
+        gfx_draw_text(box.x + 16, box.y + 58, "to exit fullscreen.");
+    } while (ui_win_more_draw(g_wins[WT_FULLSCREEN]));
     ui_win_end_draw();
 }
 
 static void draw_all(void)
 {
-    int ids[4];
-    int n;
+    int ids[16];
+    int n = ui_win_order(ids, 16);
     int i;
 
-    n = ui_win_order(ids, 4);
     for (i = 0; i < n; i++) {
-        if (ids[i] == g_main)
-            draw_main_window();
-        else if (ids[i] == g_panel)
-            draw_panel_window();
+        if (ids[i] == g_main)                  draw_main_window();
+        else if (ids[i] == g_wins[WT_DOC])     draw_doc_window();
+        else if (ids[i] == g_wins[WT_SETTINGS]) draw_settings_window();
+        else if (ids[i] == g_wins[WT_MODAL])   draw_modal_window();
+        else if (ids[i] == g_wins[WT_PALETTE]) draw_palette_window();
+        else if (ids[i] == g_wins[WT_POPUP])   draw_popup_window();
+        else if (ids[i] == g_wins[WT_TOOLTIP]) draw_tooltip_window();
+        else if (ids[i] == g_wins[WT_TOAST])   draw_toast_window();
+        else if (ids[i] == g_wins[WT_OVERLAY]) draw_overlay_window();
+        else if (ids[i] == g_wins[WT_FULLSCREEN]) draw_fullscreen_window();
     }
 }
 
-static void open_panel(void)
+static void open_test_window(int wt)
 {
-    ui_win_desc_t desc;
+    ui_win_desc_t d;
+    gfx_rect_t wa;
 
-    if (g_panel > 0) {
-        ui_win_raise(g_panel);
+    if (g_wins[wt] > 0) {
+        ui_win_minimize(g_wins[wt], 0);
+        ui_win_raise(g_wins[wt]);
+        set_status("Raised existing window");
         return;
     }
-    desc.x = 250;
-    desc.y = 78;
-    desc.w = 230;
-    desc.h = 160;
-    desc.title = "Panel";
-    g_panel = ui_win_create(&desc);
+
+    memset(&d, 0, sizeof(d));
+    ui_get_work_area(&wa);
+
+    switch (wt) {
+    case WT_DOC:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 220; d.y = 24; d.w = 260; d.h = 190;
+        d.min_w = 190; d.min_h = 120;
+        d.title = "Document (Resizable)";
+        memset(&g_doc_sb, 0, sizeof(g_doc_sb));
+        g_doc_sb.content = 40;
+        g_doc_sb.viewport = 6;
+        g_doc_sb.step = 1;
+        break;
+    case WT_SETTINGS:
+        d.type = UI_WIN_SETTINGS;
+        d.x = 180; d.y = 60; d.w = 240; d.h = 175;
+        d.title = "Settings (Fixed)";
+        break;
+    case WT_MODAL:
+        d.type = UI_WIN_MODAL;
+        d.parent = (uint16_t)g_main;
+        d.w = 240; d.h = 128;
+        d.x = (int16_t)((wa.w - d.w) / 2);
+        d.y = (int16_t)((wa.h - d.h) / 2);
+        d.title = "Confirm Action";
+        break;
+    case WT_PALETTE:
+        d.type = UI_WIN_PALETTE;
+        d.x = (int16_t)(wa.w - 134); d.y = 16; d.w = 122; d.h = 96;
+        d.title = "Tools";
+        break;
+    case WT_POPUP:
+        d.type = UI_WIN_POPUP;
+        d.x = 120; d.y = 140; d.w = 176; d.h = 84;
+        break;
+    case WT_TOOLTIP:
+        d.type = UI_WIN_TOOLTIP;
+        d.x = 40; d.y = 220; d.w = 200; d.h = 22;
+        break;
+    case WT_TOAST:
+        d.type = UI_WIN_TOAST;
+        d.w = 224; d.h = 56;
+        d.x = (int16_t)(wa.w - d.w - 10);
+        d.y = (int16_t)(wa.h - d.h - 10);
+        break;
+    case WT_OVERLAY:
+        d.type = UI_WIN_OVERLAY;
+        d.w = 250; d.h = 104;
+        d.x = (int16_t)((wa.w - d.w) / 2);
+        d.y = (int16_t)((wa.h - d.h) / 3);
+        break;
+    case WT_FULLSCREEN:
+        d.type = UI_WIN_FULLSCREEN;
+        break;
+    default:
+        return;
+    }
+
+    g_wins[wt] = ui_win_create(&d);
+    if (g_wins[wt] > 0) {
+        if (wt == WT_TOAST)
+            ui_timer_set(g_wins[wt], TIMER_TOAST_HIDE, 4000);
+        else if (wt == WT_TOOLTIP)
+            ui_timer_set(g_wins[wt], TIMER_TOOLTIP_HIDE, 3000);
+        set_status(g_labels[wt]);
+    }
+}
+
+static void close_win_id(int win)
+{
+    int i;
+    for (i = 0; i < WT_COUNT; i++) {
+        if (g_wins[i] == win) {
+            ui_win_destroy(win);
+            g_wins[i] = 0;
+            set_status("Closed test window");
+            return;
+        }
+    }
 }
 
 int main(int argc, char **argv)
 {
     ui_win_desc_t desc;
     ui_event_t ev;
-    gfx_rect_t content;
-    gfx_rect_t btn;
+    gfx_rect_t c;
+    int i;
 
     (void)argc;
     (void)argv;
 
     if (ui_init() != 0)
         return 1;
+    ui_get_metrics(&g_m);
 
-    desc.x = 16;
-    desc.y = 16;
-    desc.w = 360;
-    desc.h = 230;
+    memset(&desc, 0, sizeof(desc));
+    desc.type = UI_WIN_SETTINGS;
+    desc.x = 12;
+    desc.y = 12;
+    desc.w = 316;
+    desc.h = 182;
     desc.title = "crisp-gui-lab";
     g_main = ui_win_create(&desc);
     if (g_main < 0) {
@@ -191,45 +557,144 @@ int main(int argc, char **argv)
     for (;;) {
         if (ui_wait_event(&ev) <= 0)
             continue;
+
         if (ev.type == UI_EV_CLOSE) {
-            if (ev.win == (uint16_t)g_panel) {
-                ui_win_destroy(g_panel);
-                g_panel = 0;
-                g_pressed = 0;
-            } else if (ev.win == (uint16_t)g_main) {
+            if (ev.win == (uint16_t)g_main)
                 break;
+            close_win_id((int)ev.win);
+            continue;
+        }
+
+        if (ev.type == UI_EV_TIMER) {
+            if (ev.key == TIMER_TOAST_HIDE && g_wins[WT_TOAST] > 0)
+                close_win_id(g_wins[WT_TOAST]);
+            else if (ev.key == TIMER_TOOLTIP_HIDE && g_wins[WT_TOOLTIP] > 0)
+                close_win_id(g_wins[WT_TOOLTIP]);
+            continue;
+        }
+
+        if (ev.type == UI_EV_MINIMIZE) {
+            set_status(ev.key ? "Minimized (click btn to restore)" : "Restored");
+            continue;
+        }
+        if (ev.type == UI_EV_SHADE) {
+            set_status(ev.key ? "Window shaded" : "Window unshaded");
+            continue;
+        }
+        if (ev.type == UI_EV_RESIZE) {
+            set_status("Window resized");
+            continue;
+        }
+
+        if (ev.type == UI_EV_KEY) {
+            if (g_wins[WT_FULLSCREEN] > 0 && ev.key == UI_KEY_ESC) {
+                close_win_id(g_wins[WT_FULLSCREEN]);
+                continue;
+            }
+            if (g_wins[WT_MODAL] > 0) {
+                if (ev.key == UI_KEY_ENTER) {
+                    close_win_id(g_wins[WT_MODAL]);
+                    set_status("Modal: OK (Enter)");
+                } else if (ev.key == UI_KEY_ESC) {
+                    close_win_id(g_wins[WT_MODAL]);
+                    set_status("Modal: Cancelled (Esc)");
+                }
+                continue;
+            }
+            if (ev.key == UI_KEY_ESC || ev.key == 'q' || ev.key == 'Q')
+                break;
+            continue;
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_DOC] &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
+             ev.type == UI_EV_MOUSE_UP) &&
+            ui_win_content(g_wins[WT_DOC], &c) == 0) {
+            gfx_rect_t view, sb_r;
+            gfx_rect_t hdr;
+            doc_layout(&c, &view, &sb_r);
+            if (ui_scrollbar_event(&sb_r, &g_doc_sb, &ev)) {
+                hdr.x = 0; hdr.y = 0; hdr.w = c.w; hdr.h = (int16_t)g_m.font_h;
+                ui_win_invalidate(g_wins[WT_DOC], &hdr);
+                ui_win_invalidate(g_wins[WT_DOC], &view);
+                ui_win_invalidate(g_wins[WT_DOC], &sb_r);
+                continue;
+            }
+        }
+
+        if (ev.type == UI_EV_MOUSE_DOWN) {
+            if (ev.win == (uint16_t)g_wins[WT_FULLSCREEN]) {
+                close_win_id(g_wins[WT_FULLSCREEN]);
+                continue;
+            }
+            if (ev.win == (uint16_t)g_main && ui_win_content(g_main, &c) == 0) {
+                g_pressed_btn = -1;
+                for (i = 0; i < WT_COUNT; i++) {
+                    gfx_rect_t br;
+                    launcher_btn_rect(&c, i, &br);
+                    if (gfx_rect_contains(&br, ev.x, ev.y)) {
+                        g_pressed_btn = i;
+                        ui_win_invalidate(g_main, &br);
+                        break;
+                    }
+                }
+            } else if (ev.win == (uint16_t)g_wins[WT_MODAL] &&
+                       ui_win_content(g_wins[WT_MODAL], &c) == 0) {
+                gfx_rect_t ok, cancel;
+                modal_btn_rects(&c, &ok, &cancel);
+                if (gfx_rect_contains(&ok, ev.x, ev.y)) {
+                    g_modal_pressed = 0;
+                    ui_win_invalidate(g_wins[WT_MODAL], &ok);
+                } else if (gfx_rect_contains(&cancel, ev.x, ev.y)) {
+                    g_modal_pressed = 1;
+                    ui_win_invalidate(g_wins[WT_MODAL], &cancel);
+                }
             }
             continue;
         }
-        if (ev.type == UI_EV_KEY && (ev.key == UI_KEY_ESC || ev.key == 'q' || ev.key == 'Q'))
-            break;
-        if (ev.type == UI_EV_MOUSE_DOWN && ev.win == (uint16_t)g_main &&
-            ui_win_content(g_main, &content) == 0) {
-            button_rect(&content, &btn);
-            if (in_rect(&btn, ev.x, ev.y)) {
-                g_pressed = 1;
-                draw_open_button();
-            }
-        }
+
         if (ev.type == UI_EV_MOUSE_UP) {
-            int hit = 0;
-            if (g_pressed && ui_win_content(g_main, &content) == 0) {
-                button_rect(&content, &btn);
-                hit = in_rect(&btn, ev.x, ev.y);
+            if (g_pressed_btn >= 0) {
+                int idx = g_pressed_btn;
+                gfx_rect_t br;
+                g_pressed_btn = -1;
+                if (ui_win_content(g_main, &c) == 0) {
+                    launcher_btn_rect(&c, idx, &br);
+                    ui_win_invalidate(g_main, &br);
+                    if (ev.win == (uint16_t)g_main && gfx_rect_contains(&br, ev.x, ev.y))
+                        open_test_window(idx);
+                }
             }
-            if (g_pressed) {
-                g_pressed = 0;
-                draw_open_button();
+            if (g_modal_pressed >= 0 && g_wins[WT_MODAL] > 0) {
+                int mp = g_modal_pressed;
+                gfx_rect_t ok, cancel;
+                g_modal_pressed = -1;
+                if (ui_win_content(g_wins[WT_MODAL], &c) == 0) {
+                    modal_btn_rects(&c, &ok, &cancel);
+                    if (mp == 0 && ev.win == (uint16_t)g_wins[WT_MODAL] &&
+                        gfx_rect_contains(&ok, ev.x, ev.y)) {
+                        close_win_id(g_wins[WT_MODAL]);
+                        set_status("Modal: OK clicked");
+                    } else if (mp == 1 && ev.win == (uint16_t)g_wins[WT_MODAL] &&
+                               gfx_rect_contains(&cancel, ev.x, ev.y)) {
+                        close_win_id(g_wins[WT_MODAL]);
+                        set_status("Modal: Cancel clicked");
+                    } else {
+                        ui_win_invalidate(g_wins[WT_MODAL], 0);
+                    }
+                }
             }
-            if (hit)
-                open_panel();
+            continue;
         }
+
         if (ev.type == UI_EV_REDRAW)
             draw_all();
     }
 
-    if (g_panel > 0)
-        ui_win_destroy(g_panel);
+    for (i = 0; i < WT_COUNT; i++) {
+        if (g_wins[i] > 0)
+            ui_win_destroy(g_wins[i]);
+    }
     ui_win_destroy(g_main);
     ui_shutdown();
     return 0;

@@ -1,8 +1,11 @@
 /*
- * the crisp kernel — first-pass window chrome and event queue
+ * the crisp kernel — window manager, window types, and event routing
  *
- * Look is driven entirely by ui_theme.h so chrome can be restyled without
- * changing apps.
+ * Implements:
+ * - Z-order layers & composable window types/chrome flags
+ * - Content-local (0,0) drawing & mouse coordinates
+ * - Dirty-rect invalidation, visible-region clipping, and event coalescing
+ * - Mouse capture, WM-owned move/resize/title-bar buttons, and timers
  */
 #include "gui.h"
 #include "ui_theme.h"
@@ -10,20 +13,60 @@
 #include "kalloc.h"
 #include "kstring.h"
 
-#define UI_WIN_MAX   4
-#define UI_EV_QDEPTH 16
-#define UI_TITLE_MAX 31
+#define UI_WIN_MAX    16
+#define UI_EV_QDEPTH  32
+#define UI_TIMER_MAX  16
+#define UI_TITLE_MAX  31
+#define UI_PIECES_MAX 24
+
+/* Z-order layers (lower value = further back) */
+#define UI_LAYER_DESKTOP  0
+#define UI_LAYER_NORMAL   1
+#define UI_LAYER_PALETTE  2
+#define UI_LAYER_MODAL    3
+#define UI_LAYER_PANEL    4
+#define UI_LAYER_POPUP    5
+#define UI_LAYER_OVERLAY  6
+#define UI_LAYER_TOOLTIP  7
+
+/* Armed title-bar button identifiers */
+#define BTN_NONE   0
+#define BTN_CLOSE  1
+#define BTN_MIN    2
+#define BTN_MAX    3
+#define BTN_SHADE  4
+
+typedef struct {
+    bool       used;
+    uint16_t   pid;
+    uint16_t   type;
+    uint16_t   parent;
+    uint8_t    layer;
+    uint8_t    minimized;
+    uint8_t    maximized;
+    uint8_t    shaded;
+    uint8_t    dirty_on;
+    uint8_t    chrome_dirty;
+    uint32_t   flags;
+    int16_t    x, y, w, h;
+    int16_t    min_w, min_h, max_w, max_h;
+    int16_t    saved_x, saved_y, saved_w, saved_h;
+    int16_t    unshaded_h;
+    gfx_rect_t dirty;
+    char       title[UI_TITLE_MAX + 1];
+} ui_win_t;
 
 typedef struct {
     bool     used;
-    uint16_t pid;
-    int16_t  x, y, w, h;
-    char     title[UI_TITLE_MAX + 1];
-} ui_win_t;
+    uint16_t win;
+    uint16_t id;
+    uint32_t fire_tick;
+} ui_timer_t;
 
 static ui_win_t   g_wins[UI_WIN_MAX];
 static uint8_t    g_order[UI_WIN_MAX];
 static uint8_t    g_order_n;
+static ui_timer_t g_timers[UI_TIMER_MAX];
 static ui_event_t g_evq[UI_EV_QDEPTH];
 static uint8_t    g_ev_head;
 static uint8_t    g_ev_tail;
@@ -32,34 +75,129 @@ static bool       g_active;
 static uint16_t   g_owner;
 static uint8_t   *g_console_save;
 static uint32_t   g_console_save_bytes;
+
+static int        g_active_win;
+static int        g_capture_win;
+static int        g_implicit_cap;
 static int        g_drag_win;
+static int        g_resize_win;
 static int16_t    g_drag_dx;
 static int16_t    g_drag_dy;
 static int16_t    g_drag_x;
 static int16_t    g_drag_y;
+static int16_t    g_drag_w;
+static int16_t    g_drag_h;
 static int        g_drag_outline;
-static int        g_close_armed;
+static int        g_armed_win;
+static int        g_armed_btn;
+static int        g_flash_win;
+static uint32_t   g_flash_until;
 static uint16_t   g_last_buttons;
-static gfx_rect_t g_dirty;
-static int        g_dirty_on;
-static gfx_rect_t g_update;
-static int        g_update_on;
+
 static int        g_redraw_queued;
 static int        g_redraw_live;
-static gfx_rect_t g_pieces[16];
+static gfx_rect_t g_pieces[UI_PIECES_MAX];
 static int        g_piece_n;
 static int        g_piece_i;
 static int        g_draw_win;
 
 static void drag_erase_outline(void);
-static void flush_damage(void);
 static void post_redraw(void);
+static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
+static void expose_screen_rect(const gfx_rect_t *r);
+static void redraw_title_only(int win);
+
+static uint8_t layer_for_type(uint16_t type)
+{
+    switch (type) {
+    case UI_WIN_DESKTOP:    return UI_LAYER_DESKTOP;
+    case UI_WIN_DOCUMENT:
+    case UI_WIN_SETTINGS:   return UI_LAYER_NORMAL;
+    case UI_WIN_PALETTE:    return UI_LAYER_PALETTE;
+    case UI_WIN_MODAL:      return UI_LAYER_MODAL;
+    case UI_WIN_PANEL:      return UI_LAYER_PANEL;
+    case UI_WIN_POPUP:      return UI_LAYER_POPUP;
+    case UI_WIN_TOAST:
+    case UI_WIN_OVERLAY:
+    case UI_WIN_FULLSCREEN: return UI_LAYER_OVERLAY;
+    case UI_WIN_TOOLTIP:    return UI_LAYER_TOOLTIP;
+    default:                return UI_LAYER_NORMAL;
+    }
+}
+
+static uint32_t default_flags_for_type(uint16_t type)
+{
+    switch (type) {
+    case UI_WIN_DOCUMENT:
+        return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
+               UI_WF_MAX_BTN | UI_WF_SHADE_BTN | UI_WF_RESIZABLE |
+               UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
+    case UI_WIN_SETTINGS:
+        return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
+               UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
+    case UI_WIN_MODAL:
+        return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MOVABLE |
+               UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW | UI_WF_MODAL;
+    case UI_WIN_PALETTE:
+        return UI_WF_TITLEBAR | UI_WF_SLIM_TITLE | UI_WF_CLOSE_BTN |
+               UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_ACTIVATE;
+    case UI_WIN_POPUP:
+        return UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_ACTIVATE |
+               UI_WF_DISMISS_OUTSIDE;
+    case UI_WIN_TOOLTIP:
+        return UI_WF_BORDER | UI_WF_NO_ACTIVATE | UI_WF_CLICK_THROUGH |
+               UI_WF_NO_MARGIN;
+    case UI_WIN_TOAST:
+        return UI_WF_CLOSE_BTN | UI_WF_BORDER | UI_WF_SHADOW |
+               UI_WF_NO_ACTIVATE;
+    case UI_WIN_OVERLAY:
+        return UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW |
+               UI_WF_DISMISS_OUTSIDE;
+    case UI_WIN_FULLSCREEN:
+        return UI_WF_NO_MARGIN;
+    case UI_WIN_DESKTOP:
+        return UI_WF_NO_ACTIVATE | UI_WF_NO_MARGIN;
+    case UI_WIN_PANEL:
+        return UI_WF_BORDER | UI_WF_NO_ACTIVATE | UI_WF_NO_MARGIN;
+    default:
+        return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MOVABLE |
+               UI_WF_BORDER | UI_WF_SHADOW;
+    }
+}
+
+static int win_title_h(const ui_win_t *w)
+{
+    if (!(w->flags & UI_WF_TITLEBAR))
+        return 0;
+    return (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_TITLE_H : UI_TITLE_H;
+}
+
+static int win_border_w(const ui_win_t *w)
+{
+    if (w->flags & UI_WF_DOUBLE_BORDER)
+        return UI_BORDER + 2;
+    if (w->flags & UI_WF_BORDER)
+        return UI_BORDER;
+    return 0;
+}
 
 static void ev_push(const ui_event_t *ev)
 {
     uint16_t sr = irq_save();
+
+    /* Coalesce consecutive mouse-move or resize events for the same window */
+    if (g_ev_count > 0 &&
+        (ev->type == UI_EV_MOUSE_MOVE || ev->type == UI_EV_RESIZE)) {
+        uint8_t last = (uint8_t)((g_ev_head + UI_EV_QDEPTH - 1U) % UI_EV_QDEPTH);
+        if (g_evq[last].type == ev->type && g_evq[last].win == ev->win &&
+            (ev->type != UI_EV_MOUSE_MOVE || g_evq[last].buttons == ev->buttons)) {
+            g_evq[last] = *ev;
+            irq_restore(sr);
+            return;
+        }
+    }
+
     if (g_ev_count >= UI_EV_QDEPTH) {
-        /* Drop oldest move events first so clicks/keys survive */
         if (g_evq[g_ev_tail].type == UI_EV_MOUSE_MOVE) {
             g_ev_tail = (uint8_t)((g_ev_tail + 1U) % UI_EV_QDEPTH);
             g_ev_count--;
@@ -89,8 +227,6 @@ static int ev_pop(ui_event_t *out)
         g_redraw_queued = 0;
         g_redraw_live = 1;
     } else {
-        if (g_redraw_live)
-            g_update_on = 0;
         g_redraw_live = 0;
     }
     return 1;
@@ -105,19 +241,6 @@ static ui_win_t *win_get(int id)
     return &g_wins[id - 1];
 }
 
-static int hit_win(int16_t x, int16_t y)
-{
-    int i;
-    for (i = (int)g_order_n - 1; i >= 0; i--) {
-        ui_win_t *w = &g_wins[g_order[i]];
-        if (!w->used)
-            continue;
-        if (x >= w->x && y >= w->y && x < w->x + w->w && y < w->y + w->h)
-            return (int)g_order[i] + 1;
-    }
-    return 0;
-}
-
 static void order_remove(int slot)
 {
     int i;
@@ -129,29 +252,175 @@ static void order_remove(int slot)
     g_order_n = (uint8_t)n;
 }
 
-static void order_push(int slot)
+/* Insert slot at the top of its z-order layer */
+static void order_insert_layer(int slot)
 {
+    uint8_t layer = g_wins[slot].layer;
+    int pos = 0;
+    int i;
+
     order_remove(slot);
-    if (g_order_n < UI_WIN_MAX)
-        g_order[g_order_n++] = (uint8_t)slot;
+    if (g_order_n >= UI_WIN_MAX)
+        return;
+    while (pos < (int)g_order_n && g_wins[g_order[pos]].layer <= layer)
+        pos++;
+    for (i = (int)g_order_n; i > pos; i--)
+        g_order[i] = g_order[i - 1];
+    g_order[pos] = (uint8_t)slot;
+    g_order_n++;
 }
 
-static int win_is_front(int win)
+static int win_is_top_of_layer(int win)
 {
-    return g_order_n > 0 && g_order[g_order_n - 1] == (uint8_t)(win - 1);
+    ui_win_t *w = win_get(win);
+    int i;
+    if (!w)
+        return 0;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        if (g_wins[g_order[i]].layer == w->layer)
+            return g_order[i] == (uint8_t)(win - 1);
+    }
+    return 0;
 }
 
-static bool hit_close(const ui_win_t *w, int16_t x, int16_t y)
+static int top_modal_win(void)
 {
-    int cx = w->x + UI_BORDER + UI_CLOSE_INSET;
-    int cy = w->y + (UI_TITLE_H - UI_CLOSE_SIZE) / 2;
-    return x >= cx && y >= cy && x < cx + UI_CLOSE_SIZE && y < cy + UI_CLOSE_SIZE;
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized && (w->flags & UI_WF_MODAL))
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static int top_dismiss_win(void)
+{
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized && (w->flags & UI_WF_DISMISS_OUTSIDE))
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static int hit_win(int16_t x, int16_t y)
+{
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (!w->used || w->minimized)
+            continue;
+        if (w->flags & UI_WF_CLICK_THROUGH)
+            continue;
+        if (x >= w->x && y >= w->y && x < w->x + w->w && y < w->y + w->h)
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
+{
+    int th = win_title_h(w);
+    int bw = win_border_w(w);
+    int sz;
+    int rx;
+    int by;
+
+    out->x = out->y = out->w = out->h = 0;
+
+    if (btn == BTN_CLOSE && (w->flags & UI_WF_CLOSE_BTN)) {
+        if (th > 0) {
+            sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+            out->x = (int16_t)(w->x + bw + UI_CLOSE_INSET);
+            out->y = (int16_t)(w->y + bw + (th - sz) / 2);
+            out->w = (int16_t)sz;
+            out->h = (int16_t)sz;
+        } else {
+            /* Close-only window without title bar: place close button top-right */
+            sz = UI_SLIM_BTN_SIZE + 1;
+            out->x = (int16_t)(w->x + w->w - bw - UI_CLOSE_INSET - sz);
+            out->y = (int16_t)(w->y + bw + UI_CLOSE_INSET);
+            out->w = (int16_t)sz;
+            out->h = (int16_t)sz;
+        }
+        return;
+    }
+
+    if (th <= 0)
+        return;
+
+    sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+    by = w->y + bw + (th - sz) / 2;
+    rx = w->x + w->w - bw - UI_CLOSE_INSET;
+
+    if (w->flags & UI_WF_MAX_BTN) {
+        rx -= sz;
+        if (btn == BTN_MAX) {
+            out->x = (int16_t)rx;
+            out->y = (int16_t)by;
+            out->w = (int16_t)sz;
+            out->h = (int16_t)sz;
+            return;
+        }
+        rx -= UI_BTN_GAP;
+    }
+    if (w->flags & UI_WF_MIN_BTN) {
+        rx -= sz;
+        if (btn == BTN_MIN) {
+            out->x = (int16_t)rx;
+            out->y = (int16_t)by;
+            out->w = (int16_t)sz;
+            out->h = (int16_t)sz;
+            return;
+        }
+        rx -= UI_BTN_GAP;
+    }
+    if (w->flags & UI_WF_SHADE_BTN) {
+        rx -= sz;
+        if (btn == BTN_SHADE) {
+            out->x = (int16_t)rx;
+            out->y = (int16_t)by;
+            out->w = (int16_t)sz;
+            out->h = (int16_t)sz;
+            return;
+        }
+    }
+}
+
+static int hit_title_btn(const ui_win_t *w, int16_t x, int16_t y)
+{
+    static const int btns[4] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE };
+    int i;
+    for (i = 0; i < 4; i++) {
+        gfx_rect_t r;
+        title_btn_rect(w, btns[i], &r);
+        if (r.w > 0 && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
+            return btns[i];
+    }
+    return BTN_NONE;
 }
 
 static bool hit_title(const ui_win_t *w, int16_t x, int16_t y)
 {
+    int th = win_title_h(w);
+    int bw = win_border_w(w);
+    if (th <= 0)
+        return false;
     return x >= w->x && x < w->x + w->w &&
-           y >= w->y && y < w->y + UI_BORDER + UI_TITLE_H;
+           y >= w->y && y < w->y + bw + th;
+}
+
+static bool hit_grow(const ui_win_t *w, int16_t x, int16_t y)
+{
+    int bw;
+    if (!(w->flags & UI_WF_RESIZABLE) || w->shaded)
+        return false;
+    bw = win_border_w(w);
+    return x >= w->x + w->w - bw - UI_GROW_SIZE &&
+           y >= w->y + w->h - bw - UI_GROW_SIZE &&
+           x < w->x + w->w && y < w->y + w->h;
 }
 
 static void clip_title(const char *src, char *dst, int max_w)
@@ -171,59 +440,140 @@ static void clip_title(const char *src, char *dst, int max_w)
     }
 }
 
-static void draw_window(const ui_win_t *w)
+static void draw_chrome_btn(const ui_win_t *w, int win_id, int btn)
 {
-    int title_y = w->y + UI_BORDER;
-    int close_x = w->x + UI_BORDER + UI_CLOSE_INSET;
-    int close_y = w->y + (UI_TITLE_H - UI_CLOSE_SIZE) / 2;
-    int font_h = gfx_font_height();
-    int text_y = title_y + (UI_TITLE_H - 1 - font_h) / 2;
-    int title_w;
-    int text_x;
-    int avail;
-    char clipped[UI_TITLE_MAX + 1];
+    gfx_rect_t r;
+    title_btn_rect(w, btn, &r);
+    if (r.w <= 0)
+        return;
 
-    gfx_fill_rect(w->x, w->y, w->w, w->h, UI_WIN_FILL);
-    gfx_frame_rect(w->x, w->y, w->w, w->h);
+    gfx_fill_rect(r.x, r.y, r.w, r.h, GFX_PAT_WHITE);
+    gfx_frame_rect(r.x, r.y, r.w, r.h);
 
-    if (UI_TITLE_INVERT)
-        gfx_fill_rect(w->x + UI_BORDER, title_y, w->w - 2 * UI_BORDER, UI_TITLE_H, 1);
-    gfx_hline(w->x, w->y + UI_TITLE_H, w->w);
-
-    gfx_fill_rect(close_x, close_y, UI_CLOSE_SIZE, UI_CLOSE_SIZE, 0);
-    gfx_frame_rect(close_x, close_y, UI_CLOSE_SIZE, UI_CLOSE_SIZE);
-
-    avail = w->w - 2 * UI_BORDER - 2 * (UI_CLOSE_INSET + UI_CLOSE_SIZE + UI_TITLE_PAD_X);
-    clip_title(w->title, clipped, avail);
-    title_w = gfx_measure_text(clipped);
-    text_x = w->x + (w->w - title_w) / 2;
-    if (text_x < close_x + UI_CLOSE_SIZE + UI_TITLE_PAD_X)
-        text_x = close_x + UI_CLOSE_SIZE + UI_TITLE_PAD_X;
-    gfx_draw_text(text_x, text_y, clipped, UI_TITLE_INVERT);
-
-    if (g_close_armed) {
-        ui_win_t *armed = win_get(g_close_armed);
-        if (armed == w)
-            gfx_invert_rect(close_x, close_y, UI_CLOSE_SIZE, UI_CLOSE_SIZE);
+    if (btn == BTN_MAX && r.w >= 7) {
+        gfx_frame_rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4);
+    } else if (btn == BTN_MIN && r.w >= 7) {
+        gfx_hline(r.x + 2, r.y + r.h - 3, r.w - 4);
+    } else if (btn == BTN_SHADE && r.w >= 7) {
+        gfx_hline(r.x + 2, r.y + 2, r.w - 4);
+        gfx_hline(r.x + 2, r.y + 4, r.w - 4);
+    } else if (btn == BTN_CLOSE && !(w->flags & UI_WF_TITLEBAR) && r.w >= 7) {
+        /* Small cross/box mark for titlebar-less close button */
+        gfx_hline(r.x + 2, r.y + r.h / 2, r.w - 4);
     }
 
-    /* Classic 1-pixel drop shadow on the right and bottom. */
-    gfx_vline(w->x + w->w, w->y + 2, w->h - 1);
-    gfx_hline(w->x + 2, w->y + w->h, w->w - 1);
+    if (g_armed_win == win_id && g_armed_btn == btn)
+        gfx_invert_rect(r.x, r.y, r.w, r.h);
+}
+
+static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
+{
+    int th = win_title_h(w);
+    int bw = win_border_w(w);
+    int is_active = (win_id == g_active_win);
+
+    if (w->minimized)
+        return;
+
+    if (fill_bg)
+        gfx_fill_rect(w->x, w->y, w->w, w->h, UI_WIN_FILL);
+
+    if (w->flags & UI_WF_BORDER)
+        gfx_frame_rect(w->x, w->y, w->w, w->h);
+    if ((w->flags & UI_WF_DOUBLE_BORDER) && w->w > 6 && w->h > 6)
+        gfx_frame_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4);
+
+    if (th > 0) {
+        int title_y = w->y + bw;
+        int font_h = gfx_font_height();
+        int text_y = title_y + (th - 1 - font_h) / 2;
+        int left_x = w->x + bw + UI_TITLE_PAD_X;
+        int right_x = w->x + w->w - bw - UI_TITLE_PAD_X;
+        int avail;
+        int title_w;
+        int text_x;
+        char clipped[UI_TITLE_MAX + 1];
+        gfx_rect_t br;
+
+        if (w->flags & UI_WF_SLIM_TITLE)
+            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
+        else if (UI_TITLE_INVERT)
+            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_BLACK);
+        else if (!is_active)
+            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
+        else
+            gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_WHITE);
+
+        gfx_hline(w->x + bw, title_y + th, w->w - 2 * bw);
+
+        if (w->flags & UI_WF_CLOSE_BTN) {
+            title_btn_rect(w, BTN_CLOSE, &br);
+            left_x = br.x + br.w + UI_TITLE_PAD_X;
+        }
+        if (w->flags & UI_WF_SHADE_BTN) {
+            title_btn_rect(w, BTN_SHADE, &br);
+            right_x = br.x - UI_TITLE_PAD_X;
+        } else if (w->flags & UI_WF_MIN_BTN) {
+            title_btn_rect(w, BTN_MIN, &br);
+            right_x = br.x - UI_TITLE_PAD_X;
+        } else if (w->flags & UI_WF_MAX_BTN) {
+            title_btn_rect(w, BTN_MAX, &br);
+            right_x = br.x - UI_TITLE_PAD_X;
+        }
+
+        avail = right_x - left_x;
+        clip_title(w->title, clipped, avail);
+        title_w = gfx_measure_text(clipped);
+        text_x = w->x + (w->w - title_w) / 2;
+        if (text_x < left_x)
+            text_x = left_x;
+
+        if (clipped[0]) {
+            if (!is_active && !(w->flags & UI_WF_SLIM_TITLE) && !UI_TITLE_INVERT)
+                gfx_fill_rect(text_x - 3, title_y + 1, title_w + 6, th - 2, GFX_PAT_WHITE);
+            if (!(w->flags & UI_WF_SLIM_TITLE))
+                gfx_draw_text(text_x, text_y, clipped, UI_TITLE_INVERT);
+            else if (th >= font_h)
+                gfx_draw_text(text_x, text_y, clipped, 0);
+        }
+
+        draw_chrome_btn(w, win_id, BTN_CLOSE);
+        draw_chrome_btn(w, win_id, BTN_MAX);
+        draw_chrome_btn(w, win_id, BTN_MIN);
+        draw_chrome_btn(w, win_id, BTN_SHADE);
+    } else if (w->flags & UI_WF_CLOSE_BTN) {
+        draw_chrome_btn(w, win_id, BTN_CLOSE);
+    }
+
+    /* Minimal resize corner grip in bottom-right corner */
+    if ((w->flags & UI_WF_RESIZABLE) && !w->shaded && w->w > 32 && w->h > 32) {
+        int gx = w->x + w->w - bw - UI_GROW_SIZE;
+        int gy = w->y + w->h - bw - UI_GROW_SIZE;
+        gfx_fill_rect(gx, gy, UI_GROW_SIZE, UI_GROW_SIZE, GFX_PAT_WHITE);
+        gfx_hline(gx + 6, gy + 8, 3);
+        gfx_hline(gx + 4, gy + 6, 5);
+        gfx_hline(gx + 2, gy + 4, 7);
+    }
+
+    /* Classic 1-pixel drop shadow on right and bottom */
+    if (w->flags & UI_WF_SHADOW) {
+        gfx_vline(w->x + w->w, w->y + 2, w->h - 1);
+        gfx_hline(w->x + 2, w->y + w->h, w->w - 1);
+    }
 }
 
 static void redraw_all(void)
 {
     int i;
-    /* One cursor hide/show for the whole redraw. Nested gfx locks stay cheap. */
-    cursor_lock();
+    gfx_set_origin(0, 0);
     gfx_reset_clip();
     gfx_clear(UI_DESK_PATTERN);
     for (i = 0; i < (int)g_order_n; i++) {
-        if (g_wins[g_order[i]].used)
-            draw_window(&g_wins[g_order[i]]);
+        int slot = (int)g_order[i];
+        if (g_wins[slot].used && !g_wins[slot].minimized)
+            draw_window(&g_wins[slot], slot + 1, 1);
     }
-    cursor_unlock();
+    gfx_present_all();
 }
 
 static void rect_union(gfx_rect_t *dst, const gfx_rect_t *src)
@@ -235,14 +585,10 @@ static void rect_union(gfx_rect_t *dst, const gfx_rect_t *src)
     int sx1 = src->x + src->w;
     int sy1 = src->y + src->h;
 
-    if (src->x < x0)
-        x0 = src->x;
-    if (src->y < y0)
-        y0 = src->y;
-    if (sx1 > x1)
-        x1 = sx1;
-    if (sy1 > y1)
-        y1 = sy1;
+    if (src->x < x0) x0 = src->x;
+    if (src->y < y0) y0 = src->y;
+    if (sx1 > x1) x1 = sx1;
+    if (sy1 > y1) y1 = sy1;
     dst->x = (int16_t)x0;
     dst->y = (int16_t)y0;
     dst->w = (int16_t)(x1 - x0);
@@ -270,52 +616,44 @@ static int rect_intersect(gfx_rect_t *dst, const gfx_rect_t *a, const gfx_rect_t
 static void win_damage_rect(const ui_win_t *w, gfx_rect_t *out)
 {
     fb_info_t *fb = gfx_fb();
-    int x1 = w->x + w->w + 1;
-    int y1 = w->y + w->h + 1;
+    int sh = (w->flags & UI_WF_SHADOW) ? 1 : 0;
+    int x1 = w->x + w->w + sh;
+    int y1 = w->y + w->h + sh;
 
     out->x = w->x;
     out->y = w->y;
-    if (x1 > (int)fb->width)
-        x1 = (int)fb->width;
-    if (y1 > (int)fb->height)
-        y1 = (int)fb->height;
+    if (x1 > (int)fb->width) x1 = (int)fb->width;
+    if (y1 > (int)fb->height) y1 = (int)fb->height;
     out->w = (int16_t)(x1 - w->x);
     out->h = (int16_t)(y1 - w->y);
 }
 
-static void damage_rect(const gfx_rect_t *r)
-{
-    gfx_rect_t clipped;
-    fb_info_t *fb = gfx_fb();
-    gfx_rect_t screen;
-
-    screen.x = 0;
-    screen.y = 0;
-    screen.w = (int16_t)fb->width;
-    screen.h = (int16_t)fb->height;
-    if (!rect_intersect(&clipped, r, &screen))
-        return;
-    if (!g_dirty_on) {
-        g_dirty = clipped;
-        g_dirty_on = 1;
-    } else {
-        rect_union(&g_dirty, &clipped);
-    }
-}
-
-static void damage_win(const ui_win_t *w)
-{
-    gfx_rect_t r;
-    win_damage_rect(w, &r);
-    damage_rect(&r);
-}
-
-static int win_hits_rect(const ui_win_t *w, const gfx_rect_t *r)
+static void win_mark_dirty(ui_win_t *w, const gfx_rect_t *r, int chrome)
 {
     gfx_rect_t wr;
     gfx_rect_t hit;
+    if (!w || w->minimized)
+        return;
     win_damage_rect(w, &wr);
-    return rect_intersect(&hit, &wr, r);
+    if (!rect_intersect(&hit, &wr, r))
+        return;
+    if (!w->dirty_on) {
+        w->dirty = hit;
+        w->dirty_on = 1;
+    } else {
+        rect_union(&w->dirty, &hit);
+    }
+    if (chrome)
+        w->chrome_dirty = 1;
+}
+
+static void damage_win(ui_win_t *w)
+{
+    gfx_rect_t r;
+    if (!w || w->minimized)
+        return;
+    win_damage_rect(w, &r);
+    win_mark_dirty(w, &r, 1);
 }
 
 static int rect_subtract(const gfx_rect_t *a, const gfx_rect_t *b, gfx_rect_t *out)
@@ -373,14 +711,14 @@ static int build_visible_pieces(int win, const gfx_rect_t *limit)
     ui_win_t *w = win_get(win);
     gfx_rect_t wr;
     gfx_rect_t damaged;
-    gfx_rect_t next[16];
+    gfx_rect_t next[UI_PIECES_MAX];
     int slot;
     int zi;
     int i;
     int n;
     int m;
 
-    if (!w)
+    if (!w || w->minimized)
         return 0;
     win_damage_rect(w, &wr);
     if (!rect_intersect(&damaged, &wr, limit))
@@ -394,7 +732,7 @@ static int build_visible_pieces(int win, const gfx_rect_t *limit)
         ui_win_t *front = &g_wins[g_order[i]];
         gfx_rect_t cover;
         int p;
-        if (!front->used)
+        if (!front->used || front->minimized)
             continue;
         win_damage_rect(front, &cover);
         m = 0;
@@ -402,7 +740,7 @@ static int build_visible_pieces(int win, const gfx_rect_t *limit)
             gfx_rect_t parts[4];
             int k;
             int c = rect_subtract(&g_pieces[p], &cover, parts);
-            for (k = 0; k < c && m < 16; k++)
+            for (k = 0; k < c && m < UI_PIECES_MAX; k++)
                 next[m++] = parts[k];
         }
         n = m;
@@ -412,6 +750,29 @@ static int build_visible_pieces(int win, const gfx_rect_t *limit)
     return n;
 }
 
+static void win_content_screen(const ui_win_t *w, gfx_rect_t *out)
+{
+    int bw = win_border_w(w);
+    int th = win_title_h(w);
+    int top = bw + (th > 0 ? th + 1 : 0);
+    int margin = (w->flags & UI_WF_NO_MARGIN) ? 0 : UI_CONTENT_MARGIN;
+
+    if (w->shaded || w->minimized) {
+        out->x = (int16_t)(w->x + bw + margin);
+        out->y = (int16_t)(w->y + top + margin);
+        out->w = 0;
+        out->h = 0;
+        return;
+    }
+
+    out->x = (int16_t)(w->x + bw + margin);
+    out->y = (int16_t)(w->y + top + margin);
+    out->w = (int16_t)(w->w - 2 * (bw + margin));
+    out->h = (int16_t)(w->h - top - bw - 2 * margin);
+    if (out->w < 0) out->w = 0;
+    if (out->h < 0) out->h = 0;
+}
+
 static int apply_draw_piece(int win)
 {
     ui_win_t *w = win_get(win);
@@ -419,16 +780,26 @@ static int apply_draw_piece(int win)
     gfx_rect_t content_dmg;
     gfx_rect_t empty;
 
-    if (!w || g_piece_i >= g_piece_n)
-        return 0;
-    if (ui_win_content(win, &content) != 0)
+    if (!w || w->minimized || g_piece_i >= g_piece_n)
         return 0;
 
-    gfx_set_clip(&g_pieces[g_piece_i]);
-    draw_window(w);
+    win_content_screen(w, &content);
+    gfx_set_origin(0, 0);
+    if (w->chrome_dirty) {
+        gfx_set_clip(&g_pieces[g_piece_i]);
+        draw_window(w, win, 1);
+    }
+
     if (rect_intersect(&content_dmg, &content, &g_pieces[g_piece_i])) {
+        if (!w->chrome_dirty) {
+            gfx_set_clip(&content_dmg);
+            gfx_fill_rect(content_dmg.x, content_dmg.y,
+                          content_dmg.w, content_dmg.h, UI_WIN_FILL);
+        }
+        gfx_set_origin(content.x, content.y);
         gfx_set_clip(&content_dmg);
     } else {
+        gfx_set_origin(content.x, content.y);
         empty.x = empty.y = empty.w = empty.h = 0;
         gfx_set_clip(&empty);
     }
@@ -436,77 +807,131 @@ static int apply_draw_piece(int win)
     return 1;
 }
 
-static void flush_damage(void)
+/* Redraw & present only a window's title bar (zero content redraw or flash) */
+static void redraw_title_only(int win)
 {
-    int i;
+    ui_win_t *w = win_get(win);
+    gfx_rect_t tr;
+    int th;
+    int bw;
+    int n, p;
 
-    if (!g_dirty_on)
+    if (!w || w->minimized)
         return;
+    th = win_title_h(w);
+    if (th <= 0)
+        return;
+    bw = win_border_w(w);
+    tr.x = w->x;
+    tr.y = w->y;
+    tr.w = w->w;
+    tr.h = (int16_t)(bw + th + 1);
 
-    cursor_lock();
-    gfx_set_clip(&g_dirty);
-    for (i = 0; i < (int)g_order_n; i++) {
-        ui_win_t *w = &g_wins[g_order[i]];
-        int n;
-        int p;
-        if (!w->used || !win_hits_rect(w, &g_dirty))
-            continue;
-        n = build_visible_pieces((int)g_order[i] + 1, &g_dirty);
-        for (p = 0; p < n; p++) {
-            gfx_set_clip(&g_pieces[p]);
-            draw_window(w);
-        }
-    }
-
-    /* Restore desktop only where no window covers the damaged area. */
-    {
-        gfx_rect_t desk[16];
-        gfx_rect_t next[16];
-        int n = 1;
-        int p;
-        desk[0] = g_dirty;
-        for (i = 0; i < (int)g_order_n && n > 0; i++) {
-            ui_win_t *w = &g_wins[g_order[i]];
-            gfx_rect_t wr;
-            int m = 0;
-            if (!w->used)
-                continue;
-            wr.x = w->x;
-            wr.y = w->y;
-            wr.w = w->w;
-            wr.h = w->h;
-            for (p = 0; p < n; p++) {
-                gfx_rect_t parts[4];
-                int k;
-                int c = rect_subtract(&desk[p], &wr, parts);
-                for (k = 0; k < c && m < 16; k++)
-                    next[m++] = parts[k];
-            }
-            n = m;
-            for (p = 0; p < n; p++)
-                desk[p] = next[p];
-        }
-        for (p = 0; p < n; p++) {
-            gfx_set_clip(&desk[p]);
-            gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_WHITE);
-        }
+    n = build_visible_pieces(win, &tr);
+    gfx_set_origin(0, 0);
+    for (p = 0; p < n; p++) {
+        gfx_set_clip(&g_pieces[p]);
+        draw_window(w, win, 0);
+        gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
+                         g_pieces[p].w, g_pieces[p].h);
     }
     gfx_reset_clip();
-    cursor_unlock();
+}
 
-    if (!g_update_on)
-        g_update = g_dirty;
-    else
-        rect_union(&g_update, &g_dirty);
-    g_update_on = 1;
-    g_dirty_on = 0;
+/* Expose a screen rect after a window moves, resizes, closes, or minimizes */
+static void expose_screen_rect(const gfx_rect_t *r)
+{
+    fb_info_t *fb = gfx_fb();
+    gfx_rect_t screen;
+    gfx_rect_t area;
+    gfx_rect_t desk[UI_PIECES_MAX];
+    gfx_rect_t next[UI_PIECES_MAX];
+    int i, p;
+    int n;
+
+    screen.x = 0;
+    screen.y = 0;
+    screen.w = (int16_t)fb->width;
+    screen.h = (int16_t)fb->height;
+    if (!rect_intersect(&area, r, &screen))
+        return;
+
+    /* Mark any visible window intersecting the exposed area */
+    for (i = 0; i < (int)g_order_n; i++) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (!w->used || w->minimized)
+            continue;
+        win_mark_dirty(w, &area, 1);
+    }
+
+    /* Immediately restore & present uncovered desktop background */
+    desk[0] = area;
+    n = 1;
+    for (i = 0; i < (int)g_order_n && n > 0; i++) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        gfx_rect_t wr;
+        int m = 0;
+        if (!w->used || w->minimized)
+            continue;
+        win_damage_rect(w, &wr);
+        for (p = 0; p < n; p++) {
+            gfx_rect_t parts[4];
+            int k;
+            int c = rect_subtract(&desk[p], &wr, parts);
+            for (k = 0; k < c && m < UI_PIECES_MAX; k++)
+                next[m++] = parts[k];
+        }
+        n = m;
+        for (p = 0; p < n; p++)
+            desk[p] = next[p];
+    }
+
+    gfx_set_origin(0, 0);
+    for (p = 0; p < n; p++) {
+        gfx_set_clip(&desk[p]);
+        gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_WHITE);
+        gfx_present_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
+    }
+    gfx_reset_clip();
+}
+
+/* Raise win to top of its layer and mark ONLY newly uncovered parts dirty */
+static void raise_win_smart(int win)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t wr;
+    int slot = win - 1;
+    int zi;
+    int i;
+    int uncovered = 0;
+
+    if (!w || win_is_top_of_layer(win))
+        return;
+
+    win_damage_rect(w, &wr);
+    zi = win_front_index(slot);
+    for (i = zi + 1; i < (int)g_order_n; i++) {
+        ui_win_t *above = &g_wins[g_order[i]];
+        gfx_rect_t ar;
+        gfx_rect_t hit;
+        if (!above->used || above->minimized || above->layer > w->layer)
+            continue;
+        win_damage_rect(above, &ar);
+        if (rect_intersect(&hit, &wr, &ar)) {
+            win_mark_dirty(w, &hit, 1);
+            uncovered = 1;
+        }
+    }
+
+    order_insert_layer(slot);
+    if (uncovered)
+        post_redraw();
 }
 
 static void post_redraw(void)
 {
     ui_event_t ev;
 
-    flush_damage();
     if (g_redraw_queued)
         return;
     kmemset(&ev, 0, sizeof(ev));
@@ -517,39 +942,155 @@ static void post_redraw(void)
     g_redraw_queued = 1;
 }
 
-static void close_box_rect(const ui_win_t *w, gfx_rect_t *out)
+static void set_active_win(int win)
 {
-    out->x = (int16_t)(w->x + UI_BORDER + UI_CLOSE_INSET);
-    out->y = (int16_t)(w->y + (UI_TITLE_H - UI_CLOSE_SIZE) / 2);
-    out->w = UI_CLOSE_SIZE;
-    out->h = UI_CLOSE_SIZE;
+    int old_id = g_active_win;
+    ui_win_t *old_w;
+    ui_win_t *new_w;
+    ui_event_t ev;
+
+    if (win == g_active_win)
+        return;
+    old_w = win_get(old_id);
+    new_w = win_get(win);
+
+    if (old_w) {
+        kmemset(&ev, 0, sizeof(ev));
+        ev.type = UI_EV_FOCUS;
+        ev.win = (uint16_t)old_id;
+        ev.key = 0;
+        ev_push(&ev);
+    }
+
+    g_active_win = win;
+
+    /* Update ONLY the title bars directly in backbuffer + atomic present! */
+    if (old_w)
+        redraw_title_only(old_id);
+    if (new_w) {
+        redraw_title_only(win);
+        kmemset(&ev, 0, sizeof(ev));
+        ev.type = UI_EV_FOCUS;
+        ev.win = (uint16_t)win;
+        ev.key = 1;
+        ev_push(&ev);
+    }
 }
 
-static void invert_close_box(int win)
+static int find_next_activatable(void)
+{
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized && !(w->flags & UI_WF_NO_ACTIVATE))
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static void invert_armed_btn(int win, int btn)
 {
     ui_win_t *w = win_get(win);
     gfx_rect_t r;
-
-    if (!w)
+    if (!w || btn == BTN_NONE)
         return;
-    close_box_rect(w, &r);
+    title_btn_rect(w, btn, &r);
+    if (r.w <= 0)
+        return;
+    gfx_set_origin(0, 0);
     gfx_reset_clip();
     gfx_invert_rect(r.x, r.y, r.w, r.h);
+    gfx_present_rect(r.x, r.y, r.w, r.h);
+}
+
+static void flash_modal(int win)
+{
+    ui_win_t *w = win_get(win);
+    int th;
+    int bw;
+    if (!w || g_flash_win)
+        return;
+    th = win_title_h(w);
+    bw = win_border_w(w);
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    if (th > 0) {
+        gfx_invert_rect(w->x + bw, w->y + bw, w->w - 2 * bw, th);
+        gfx_present_rect(w->x + bw, w->y + bw, w->w - 2 * bw, th);
+    } else {
+        gfx_invert_rect(w->x, w->y, w->w, w->h);
+        gfx_present_rect(w->x, w->y, w->w, w->h);
+    }
+    g_flash_win = win;
+    g_flash_until = via_get_ticks() + 6;
+}
+
+void ui_get_work_area(gfx_rect_t *out)
+{
+    fb_info_t *fb = gfx_fb();
+    int top = 0;
+    int bottom = (int)fb->height;
+    int i;
+
+    if (!out)
+        return;
+    for (i = 0; i < (int)g_order_n; i++) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (!w->used || w->minimized || w->type != UI_WIN_PANEL)
+            continue;
+        if (w->y == 0 && w->y + w->h > top)
+            top = w->y + w->h;
+        else if (w->y + w->h >= (int)fb->height && w->y < bottom)
+            bottom = w->y;
+    }
+    out->x = 0;
+    out->y = (int16_t)top;
+    out->w = (int16_t)fb->width;
+    out->h = (int16_t)(bottom > top ? bottom - top : 0);
+}
+
+void ui_get_metrics(ui_metrics_t *out)
+{
+    if (!out)
+        return;
+    out->border = UI_BORDER;
+    out->title_h = UI_TITLE_H;
+    out->slim_title_h = UI_SLIM_TITLE_H;
+    out->content_margin = UI_CONTENT_MARGIN;
+    out->button_h = UI_BUTTON_H;
+    out->font_h = (uint16_t)gfx_font_height();
+    out->grow_size = UI_GROW_SIZE;
+    out->pad = UI_PAD;
+    out->scrollbar_w = UI_SCROLLBAR_W;
+}
+
+static void cancel_win_timers(int win)
+{
+    int i;
+    for (i = 0; i < UI_TIMER_MAX; i++) {
+        if (g_timers[i].used && g_timers[i].win == (uint16_t)win)
+            g_timers[i].used = false;
+    }
 }
 
 void ui_kernel_init(void)
 {
     kmemset(g_wins, 0, sizeof(g_wins));
+    kmemset(g_timers, 0, sizeof(g_timers));
     g_order_n = 0;
     g_ev_head = g_ev_tail = g_ev_count = 0;
     g_active = false;
     g_owner = 0;
     g_console_save = NULL;
+    g_active_win = 0;
+    g_capture_win = 0;
+    g_implicit_cap = 0;
     g_drag_win = 0;
+    g_resize_win = 0;
     g_drag_outline = 0;
-    g_close_armed = 0;
-    g_dirty_on = 0;
-    g_update_on = 0;
+    g_armed_win = 0;
+    g_armed_btn = BTN_NONE;
+    g_flash_win = 0;
     g_redraw_queued = 0;
     g_redraw_live = 0;
 }
@@ -582,16 +1123,23 @@ int ui_init(void)
     g_active = true;
     g_owner = cur->pid;
     g_ev_head = g_ev_tail = g_ev_count = 0;
+    kmemset(g_timers, 0, sizeof(g_timers));
+    g_active_win = 0;
+    g_capture_win = 0;
+    g_implicit_cap = 0;
     g_drag_win = 0;
+    g_resize_win = 0;
     g_drag_outline = 0;
-    g_close_armed = 0;
+    g_armed_win = 0;
+    g_armed_btn = BTN_NONE;
+    g_flash_win = 0;
     g_last_buttons = mouse_buttons();
-    g_dirty_on = 0;
-    g_update_on = 0;
     g_redraw_queued = 0;
     g_redraw_live = 0;
 
     fb_console_suspend();
+    gfx_backbuffer_enable(cur->pid);
+    gfx_set_origin(0, 0);
     gfx_reset_clip();
     redraw_all();
     cursor_enable(true);
@@ -611,6 +1159,12 @@ int ui_shutdown(void)
 
     drag_erase_outline();
     g_drag_win = 0;
+    g_resize_win = 0;
+    g_capture_win = 0;
+    g_implicit_cap = 0;
+    g_active_win = 0;
+    g_flash_win = 0;
+    kmemset(g_timers, 0, sizeof(g_timers));
     cursor_enable(false);
     for (i = 0; i < UI_WIN_MAX; i++)
         g_wins[i].used = false;
@@ -618,6 +1172,9 @@ int ui_shutdown(void)
 
     g_active = false;
     g_owner = 0;
+    gfx_backbuffer_disable();
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
     fb_console_resume();
     if (g_console_save && fb->base) {
         kmemcpy(fb->base, g_console_save, g_console_save_bytes);
@@ -628,11 +1185,61 @@ int ui_shutdown(void)
     return 0;
 }
 
+static void win_clamp_size(const ui_win_t *w, int *pw, int *ph)
+{
+    gfx_rect_t wa;
+    int min_w = w->min_w > 0 ? w->min_w : 64;
+    int min_h = w->min_h > 0 ? w->min_h : (win_title_h(w) + 2 * win_border_w(w) + 16);
+    int max_w = w->max_w;
+    int max_h = w->max_h;
+
+    if (w->type == UI_WIN_TOOLTIP || w->type == UI_WIN_POPUP || w->type == UI_WIN_TOAST) {
+        if (w->min_w <= 0) min_w = 24;
+        if (w->min_h <= 0) min_h = 16;
+    }
+
+    ui_get_work_area(&wa);
+    if (max_w <= 0 || max_w > wa.w) max_w = wa.w;
+    if (max_h <= 0 || max_h > wa.h) max_h = wa.h;
+
+    if (*pw < min_w) *pw = min_w;
+    if (*ph < min_h) *ph = min_h;
+    if (*pw > max_w) *pw = max_w;
+    if (*ph > max_h) *ph = max_h;
+}
+
+static void win_clamp_pos(ui_win_t *w, int x, int y)
+{
+    gfx_rect_t wa;
+    fb_info_t *fb = gfx_fb();
+
+    if (w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_DESKTOP || w->type == UI_WIN_PANEL) {
+        wa.x = 0;
+        wa.y = 0;
+        wa.w = (int16_t)fb->width;
+        wa.h = (int16_t)fb->height;
+    } else {
+        ui_get_work_area(&wa);
+    }
+
+    if (x < wa.x) x = wa.x;
+    if (y < wa.y) y = wa.y;
+    if (x + w->w > wa.x + wa.w) x = wa.x + wa.w - w->w;
+    if (y + w->h > wa.y + wa.h) y = wa.y + wa.h - w->h;
+    if (x < wa.x) x = wa.x;
+    if (y < wa.y) y = wa.y;
+    w->x = (int16_t)x;
+    w->y = (int16_t)y;
+}
+
 int ui_win_create(const ui_win_desc_t *desc)
 {
     proc_t *cur = proc_current();
+    fb_info_t *fb = gfx_fb();
     int i;
     ui_win_t *w;
+    int ww, wh;
+
     if (!g_active || !desc || !cur)
         return -1;
     for (i = 0; i < UI_WIN_MAX; i++) {
@@ -641,14 +1248,38 @@ int ui_win_create(const ui_win_desc_t *desc)
             kmemset(w, 0, sizeof(*w));
             w->used = true;
             w->pid = cur->pid;
-            w->x = desc->x;
-            w->y = desc->y;
-            w->w = desc->w > 32 ? desc->w : 32;
-            w->h = desc->h > 32 ? desc->h : 32;
+            w->type = desc->type;
+            w->parent = desc->parent;
+            w->layer = layer_for_type(desc->type);
+            if (desc->flags & UI_WF_CUSTOM)
+                w->flags = desc->flags;
+            else
+                w->flags = default_flags_for_type(desc->type) | desc->flags;
+            w->min_w = desc->min_w;
+            w->min_h = desc->min_h;
+            w->max_w = desc->max_w;
+            w->max_h = desc->max_h;
+
+            if (w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_DESKTOP) {
+                w->x = 0;
+                w->y = 0;
+                w->w = (int16_t)fb->width;
+                w->h = (int16_t)fb->height;
+            } else {
+                ww = desc->w;
+                wh = desc->h;
+                win_clamp_size(w, &ww, &wh);
+                w->w = (int16_t)ww;
+                w->h = (int16_t)wh;
+                win_clamp_pos(w, desc->x, desc->y);
+            }
+
             if (desc->title)
                 kstrncpy(w->title, desc->title, UI_TITLE_MAX);
-            order_push(i);
+            order_insert_layer(i);
             damage_win(w);
+            if (!(w->flags & UI_WF_NO_ACTIVATE))
+                set_active_win(i + 1);
             post_redraw();
             return i + 1;
         }
@@ -660,41 +1291,42 @@ int ui_win_destroy(int win)
 {
     ui_win_t *w = win_get(win);
     proc_t *cur = proc_current();
+    gfx_rect_t old_r;
+    int was_vis;
     if (!w || !cur || w->pid != cur->pid)
         return -1;
-    damage_win(w);
+    if (g_drag_win == win || g_resize_win == win) {
+        drag_erase_outline();
+        g_drag_win = 0;
+        g_resize_win = 0;
+    }
+    if (g_capture_win == win) g_capture_win = 0;
+    if (g_implicit_cap == win) g_implicit_cap = 0;
+    if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
+    if (g_flash_win == win) g_flash_win = 0;
+    cancel_win_timers(win);
+    was_vis = !w->minimized;
+    win_damage_rect(w, &old_r);
     w->used = false;
     order_remove(win - 1);
+    if (was_vis)
+        expose_screen_rect(&old_r);
+    if (g_active_win == win)
+        set_active_win(find_next_activatable());
     post_redraw();
     return 0;
 }
 
-static void win_clamp(ui_win_t *w, int x, int y)
-{
-    fb_info_t *fb = gfx_fb();
-    w->x = (int16_t)x;
-    w->y = (int16_t)y;
-    if (w->x < 0)
-        w->x = 0;
-    if (w->y < 0)
-        w->y = 0;
-    if (w->x + w->w > (int16_t)fb->width)
-        w->x = (int16_t)(fb->width - (uint16_t)w->w);
-    if (w->y + w->h > (int16_t)fb->height)
-        w->y = (int16_t)(fb->height - (uint16_t)w->h);
-}
-
 static void drag_clamp(const ui_win_t *w, int x, int y, int16_t *ox, int16_t *oy)
 {
-    fb_info_t *fb = gfx_fb();
-    if (x < 0)
-        x = 0;
-    if (y < 0)
-        y = 0;
-    if (x + w->w > (int)fb->width)
-        x = (int)fb->width - w->w;
-    if (y + w->h > (int)fb->height)
-        y = (int)fb->height - w->h;
+    gfx_rect_t wa;
+    ui_get_work_area(&wa);
+    if (x < wa.x) x = wa.x;
+    if (y < wa.y) y = wa.y;
+    if (x + w->w > wa.x + wa.w) x = wa.x + wa.w - w->w;
+    if (y + w->h > wa.y + wa.h) y = wa.y + wa.h - w->h;
+    if (x < wa.x) x = wa.x;
+    if (y < wa.y) y = wa.y;
     *ox = (int16_t)x;
     *oy = (int16_t)y;
 }
@@ -709,10 +1341,7 @@ static void drag_erase_outline(void)
 
 static void drag_draw_outline(void)
 {
-    ui_win_t *w = win_get(g_drag_win);
-    if (!w)
-        return;
-    gfx_outline_show(g_drag_x, g_drag_y, w->w, w->h);
+    gfx_outline_show(g_drag_x, g_drag_y, g_drag_w, g_drag_h);
     g_drag_outline = 1;
 }
 
@@ -720,13 +1349,251 @@ int ui_win_move(int win, int x, int y)
 {
     ui_win_t *w = win_get(win);
     proc_t *cur = proc_current();
+    gfx_rect_t old_r;
     if (!w || !cur || w->pid != cur->pid)
         return -1;
-    damage_win(w);
-    win_clamp(w, x, y);
+    win_damage_rect(w, &old_r);
+    win_clamp_pos(w, x, y);
+    expose_screen_rect(&old_r);
     damage_win(w);
     post_redraw();
     return 0;
+}
+
+int ui_win_resize(int win, int new_w, int new_h)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    ui_event_t ev;
+    gfx_rect_t old_r;
+    gfx_rect_t c;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (w->shaded)
+        w->shaded = 0;
+    win_clamp_size(w, &new_w, &new_h);
+    if (w->w == (int16_t)new_w && w->h == (int16_t)new_h)
+        return 0;
+    win_damage_rect(w, &old_r);
+    w->w = (int16_t)new_w;
+    w->h = (int16_t)new_h;
+    win_clamp_pos(w, w->x, w->y);
+    expose_screen_rect(&old_r);
+    damage_win(w);
+
+    win_content_screen(w, &c);
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_RESIZE;
+    ev.win = (uint16_t)win;
+    ev.x = c.w;
+    ev.y = c.h;
+    ev_push(&ev);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_invalidate(int win, const gfx_rect_t *r)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t content;
+    gfx_rect_t sr;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (w->minimized)
+        return 0;
+    win_content_screen(w, &content);
+    if (!r) {
+        win_mark_dirty(w, &content, 0);
+    } else {
+        sr.x = (int16_t)(content.x + r->x);
+        sr.y = (int16_t)(content.y + r->y);
+        sr.w = r->w;
+        sr.h = r->h;
+        if (!rect_intersect(&sr, &sr, &content))
+            return 0;
+        win_mark_dirty(w, &sr, 0);
+    }
+    post_redraw();
+    return 0;
+}
+
+int ui_win_set_flags(int win, uint32_t flags)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t old_r;
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    win_damage_rect(w, &old_r);
+    w->flags = flags;
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_set_title(int win, const char *title)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    w->title[0] = '\0';
+    if (title)
+        kstrncpy(w->title, title, UI_TITLE_MAX);
+    redraw_title_only(win);
+    return 0;
+}
+
+static int win_minimize_internal(int win, int minimized)
+{
+    ui_win_t *w = win_get(win);
+    ui_event_t ev;
+    gfx_rect_t old_r;
+
+    if (!w)
+        return -1;
+    minimized = minimized ? 1 : 0;
+    if (w->minimized == (uint8_t)minimized)
+        return 0;
+    if (minimized) {
+        win_damage_rect(w, &old_r);
+        w->minimized = 1;
+        expose_screen_rect(&old_r);
+        if (g_active_win == win)
+            set_active_win(find_next_activatable());
+    } else {
+        w->minimized = 0;
+        order_insert_layer(win - 1);
+        damage_win(w);
+        if (!(w->flags & UI_WF_NO_ACTIVATE))
+            set_active_win(win);
+    }
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_MINIMIZE;
+    ev.win = (uint16_t)win;
+    ev.key = (uint16_t)minimized;
+    ev_push(&ev);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_minimize(int win, int minimized)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    return win_minimize_internal(win, minimized);
+}
+
+static int win_maximize_internal(int win, int maximized)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t wa;
+    gfx_rect_t old_r;
+    ui_event_t ev;
+    gfx_rect_t c;
+
+    if (!w)
+        return -1;
+    maximized = maximized ? 1 : 0;
+    if (w->maximized == (uint8_t)maximized)
+        return 0;
+    win_damage_rect(w, &old_r);
+    if (maximized) {
+        if (w->shaded) {
+            w->h = w->unshaded_h;
+            w->shaded = 0;
+        }
+        w->saved_x = w->x;
+        w->saved_y = w->y;
+        w->saved_w = w->w;
+        w->saved_h = w->h;
+        ui_get_work_area(&wa);
+        w->x = wa.x;
+        w->y = wa.y;
+        w->w = wa.w;
+        w->h = wa.h;
+        w->maximized = 1;
+    } else {
+        w->x = w->saved_x;
+        w->y = w->saved_y;
+        w->w = w->saved_w;
+        w->h = w->saved_h;
+        w->maximized = 0;
+    }
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    win_content_screen(w, &c);
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_RESIZE;
+    ev.win = (uint16_t)win;
+    ev.x = c.w;
+    ev.y = c.h;
+    ev_push(&ev);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_maximize(int win, int maximized)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    return win_maximize_internal(win, maximized);
+}
+
+static int win_shade_internal(int win, int shaded)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t old_r;
+    ui_event_t ev;
+    int th;
+    int bw;
+
+    if (!w)
+        return -1;
+    th = win_title_h(w);
+    if (th <= 0)
+        return -1;
+    shaded = shaded ? 1 : 0;
+    if (w->shaded == (uint8_t)shaded)
+        return 0;
+    bw = win_border_w(w);
+    win_damage_rect(w, &old_r);
+    if (shaded) {
+        w->unshaded_h = w->h;
+        w->h = (int16_t)(2 * bw + th + 1);
+        w->shaded = 1;
+        expose_screen_rect(&old_r);
+        redraw_title_only(win);
+    } else {
+        w->h = w->unshaded_h;
+        w->shaded = 0;
+        win_clamp_pos(w, w->x, w->y);
+        damage_win(w);
+    }
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_SHADE;
+    ev.win = (uint16_t)win;
+    ev.key = (uint16_t)shaded;
+    ev_push(&ev);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_shade(int win, int shaded)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    return win_shade_internal(win, shaded);
 }
 
 int ui_win_get(int win, ui_win_desc_t *out)
@@ -740,25 +1607,29 @@ int ui_win_get(int win, ui_win_desc_t *out)
     out->w = w->w;
     out->h = w->h;
     out->title = w->title;
+    out->type = w->type;
+    out->parent = w->parent;
+    out->flags = w->flags;
+    out->min_w = w->min_w;
+    out->min_h = w->min_h;
+    out->max_w = w->max_w;
+    out->max_h = w->max_h;
     return 0;
 }
 
+/* Returns content-local rect: (0, 0, content_w, content_h) */
 int ui_win_content(int win, gfx_rect_t *out)
 {
     ui_win_t *w = win_get(win);
     proc_t *cur = proc_current();
-    int top;
+    gfx_rect_t sr;
     if (!w || !out || !cur || w->pid != cur->pid)
         return -1;
-    top = UI_BORDER + UI_TITLE_H;
-    out->x = (int16_t)(w->x + UI_BORDER + UI_CONTENT_MARGIN);
-    out->y = (int16_t)(w->y + top + UI_CONTENT_MARGIN);
-    out->w = (int16_t)(w->w - 2 * (UI_BORDER + UI_CONTENT_MARGIN));
-    out->h = (int16_t)(w->h - top - UI_BORDER - 2 * UI_CONTENT_MARGIN);
-    if (out->w < 0)
-        out->w = 0;
-    if (out->h < 0)
-        out->h = 0;
+    win_content_screen(w, &sr);
+    out->x = 0;
+    out->y = 0;
+    out->w = sr.w;
+    out->h = sr.h;
     return 0;
 }
 
@@ -768,11 +1639,16 @@ int ui_win_raise(int win)
     proc_t *cur = proc_current();
     if (!w || !cur || w->pid != cur->pid)
         return -1;
-    if (win_is_front(win))
-        return 0;
-    order_push(win - 1);
-    damage_win(w);
-    post_redraw();
+    if (w->minimized) {
+        w->minimized = 0;
+        order_insert_layer(win - 1);
+        damage_win(w);
+        post_redraw();
+    } else {
+        raise_win_smart(win);
+    }
+    if (!(w->flags & UI_WF_NO_ACTIVATE))
+        set_active_win(win);
     return 0;
 }
 
@@ -780,26 +1656,35 @@ int ui_win_begin_draw(int win)
 {
     ui_win_t *w = win_get(win);
     proc_t *cur = proc_current();
-    gfx_rect_t content;
+    gfx_rect_t sr;
 
-    if (!w || !cur || w->pid != cur->pid)
+    if (!w || !cur || w->pid != cur->pid || w->minimized || w->shaded)
         return -1;
-    if (ui_win_content(win, &content) != 0)
+    win_content_screen(w, &sr);
+    if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
-    if (g_redraw_live && g_update_on) {
-        g_piece_n = build_visible_pieces(win, &g_update);
+    if (g_redraw_live) {
+        /* Automatically skip windows that have no dirty region! */
+        if (!w->dirty_on)
+            return -1;
+        g_piece_n = build_visible_pieces(win, &w->dirty);
         g_piece_i = 0;
         g_draw_win = win;
-        if (g_piece_n <= 0 || !apply_draw_piece(win))
+        if (g_piece_n <= 0 || !apply_draw_piece(win)) {
+            w->dirty_on = 0;
+            w->chrome_dirty = 0;
             return -1;
+        }
         return 0;
     }
 
-    g_piece_n = 0;
+    /* Direct partial draw outside UI_EV_REDRAW: clip to visible content */
+    g_piece_n = build_visible_pieces(win, w->dirty_on ? &w->dirty : &sr);
     g_piece_i = 0;
     g_draw_win = win;
-    gfx_set_clip(&content);
+    if (g_piece_n <= 0 || !apply_draw_piece(win))
+        return -1;
     return 0;
 }
 
@@ -817,9 +1702,22 @@ int ui_win_more_draw(int win)
 
 void ui_win_end_draw(void)
 {
+    int p;
+    ui_win_t *w = win_get(g_draw_win);
+
+    /* Atomically present every drawn piece from backbuffer to live screen */
+    for (p = 0; p < g_piece_n; p++) {
+        gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
+                         g_pieces[p].w, g_pieces[p].h);
+    }
+    if (w) {
+        w->dirty_on = 0;
+        w->chrome_dirty = 0;
+    }
     g_piece_n = 0;
     g_piece_i = 0;
     g_draw_win = 0;
+    gfx_set_origin(0, 0);
     gfx_reset_clip();
 }
 
@@ -833,7 +1731,7 @@ int ui_win_order(int *ids, int max)
         return -1;
     for (i = 0; i < (int)g_order_n && n < max; i++) {
         ui_win_t *w = &g_wins[g_order[i]];
-        if (w->used && w->pid == cur->pid)
+        if (w->used && !w->minimized && w->pid == cur->pid)
             ids[n++] = (int)g_order[i] + 1;
     }
     return n;
@@ -842,13 +1740,69 @@ int ui_win_order(int *ids, int max)
 int ui_win_front(void)
 {
     proc_t *cur = proc_current();
-    int i;
     if (!cur)
         return 0;
-    for (i = (int)g_order_n - 1; i >= 0; i--) {
-        ui_win_t *w = &g_wins[g_order[i]];
-        if (w->used && w->pid == cur->pid)
-            return (int)g_order[i] + 1;
+    if (g_active_win) {
+        ui_win_t *w = win_get(g_active_win);
+        if (w && w->pid == cur->pid)
+            return g_active_win;
+    }
+    return find_next_activatable();
+}
+
+int ui_capture_set(int win)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    g_capture_win = win;
+    return 0;
+}
+
+void ui_capture_release(void)
+{
+    g_capture_win = 0;
+}
+
+int ui_timer_set(int win, uint16_t id, uint32_t ms)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    uint32_t ticks;
+    int i;
+    int free_slot = -1;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    ticks = (ms * 60U + 999U) / 1000U;
+    if (ticks == 0)
+        ticks = 1;
+    for (i = 0; i < UI_TIMER_MAX; i++) {
+        if (g_timers[i].used && g_timers[i].win == (uint16_t)win && g_timers[i].id == id) {
+            g_timers[i].fire_tick = via_get_ticks() + ticks;
+            return 0;
+        }
+        if (!g_timers[i].used && free_slot < 0)
+            free_slot = i;
+    }
+    if (free_slot < 0)
+        return -1;
+    g_timers[free_slot].used = true;
+    g_timers[free_slot].win = (uint16_t)win;
+    g_timers[free_slot].id = id;
+    g_timers[free_slot].fire_tick = via_get_ticks() + ticks;
+    return 0;
+}
+
+int ui_timer_cancel(int win, uint16_t id)
+{
+    int i;
+    for (i = 0; i < UI_TIMER_MAX; i++) {
+        if (g_timers[i].used && g_timers[i].win == (uint16_t)win && g_timers[i].id == id) {
+            g_timers[i].used = false;
+            return 0;
+        }
     }
     return 0;
 }
@@ -865,6 +1819,8 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
     h = r->h > 0 ? r->h : UI_BUTTON_H;
     gfx_fill_rect(r->x, r->y, r->w, h, GFX_PAT_WHITE);
     gfx_frame_rect(r->x, r->y, r->w, h);
+    if ((flags & UI_BUTTON_DEFAULT) && r->w > 6 && h > 6)
+        gfx_frame_rect(r->x + 2, r->y + 2, r->w - 4, h - 4);
     if (label) {
         tw = gfx_measure_text(label);
         th = gfx_font_height();
@@ -876,13 +1832,219 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
         gfx_invert_rect(r->x, r->y, r->w, h);
 }
 
+static void sb_clamp_pos(ui_scrollbar_t *sb)
+{
+    int32_t max_pos = sb->content - sb->viewport;
+    if (max_pos < 0) max_pos = 0;
+    if (sb->pos < 0) sb->pos = 0;
+    if (sb->pos > max_pos) sb->pos = max_pos;
+}
+
+static void sb_thumb_geom(const gfx_rect_t *r, const ui_scrollbar_t *sb,
+                          int *track0, int *track_len, int *thumb0, int *thumb_len)
+{
+    int horiz = (sb->flags & UI_SB_HORIZONTAL) != 0;
+    int btn = horiz ? r->h : r->w;
+    int total = horiz ? r->w : r->h;
+    int tlen = total - 2 * btn;
+    int32_t max_pos = sb->content - sb->viewport;
+
+    *track0 = (horiz ? r->x : r->y) + btn;
+    *track_len = tlen > 0 ? tlen : 0;
+    if (tlen <= 0 || max_pos <= 0 || sb->content <= 0) {
+        *thumb0 = *track0;
+        *thumb_len = 0;
+        return;
+    }
+
+    *thumb_len = (int)((int32_t)tlen * sb->viewport / sb->content);
+    if (*thumb_len < 16) *thumb_len = 16;
+    if (*thumb_len > tlen) *thumb_len = tlen;
+    if (tlen == *thumb_len) {
+        *thumb0 = *track0;
+    } else {
+        int32_t pos = sb->pos;
+        if (pos < 0) pos = 0;
+        if (pos > max_pos) pos = max_pos;
+        *thumb0 = *track0 + (int)((int32_t)(tlen - *thumb_len) * pos / max_pos);
+    }
+}
+
+void ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb)
+{
+    int horiz;
+    int btn;
+    int track0, track_len, thumb0, thumb_len;
+    int i;
+
+    if (!r || !sb || r->w < 6 || r->h < 6)
+        return;
+    horiz = (sb->flags & UI_SB_HORIZONTAL) != 0;
+    btn = horiz ? r->h : r->w;
+    if ((horiz ? r->w : r->h) < 2 * btn + 4)
+        return;
+
+    /* Track background */
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_LTGRAY);
+    gfx_frame_rect(r->x, r->y, r->w, r->h);
+
+    if (!horiz) {
+        int cx = r->x + btn / 2;
+        int top_cy = r->y + btn / 2;
+        int bot_y = r->y + r->h - btn;
+        int bot_cy = bot_y + btn / 2;
+
+        /* Top arrow button */
+        gfx_fill_rect(r->x + 1, r->y + 1, r->w - 2, btn - 1, GFX_PAT_WHITE);
+        gfx_hline(r->x, r->y + btn - 1, r->w);
+        for (i = 0; i < 4; i++)
+            gfx_hline(cx - i, top_cy - 2 + i, 2 * i + 1);
+        if (sb->drag_part == 1)
+            gfx_invert_rect(r->x + 1, r->y + 1, r->w - 2, btn - 2);
+
+        /* Bottom arrow button */
+        gfx_fill_rect(r->x + 1, bot_y, r->w - 2, btn - 1, GFX_PAT_WHITE);
+        gfx_hline(r->x, bot_y, r->w);
+        for (i = 0; i < 4; i++)
+            gfx_hline(cx - i, bot_cy + 1 - i, 2 * i + 1);
+        if (sb->drag_part == 2)
+            gfx_invert_rect(r->x + 1, bot_y + 1, r->w - 2, btn - 2);
+
+        sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
+        if (thumb_len > 0) {
+            gfx_fill_rect(r->x + 1, thumb0, r->w - 2, thumb_len, GFX_PAT_WHITE);
+            gfx_frame_rect(r->x + 1, thumb0, r->w - 2, thumb_len);
+            if (sb->drag_part == 3)
+                gfx_invert_rect(r->x + 2, thumb0 + 1, r->w - 4, thumb_len - 2);
+        }
+    } else {
+        int cy = r->y + btn / 2;
+        int left_cx = r->x + btn / 2;
+        int right_x = r->x + r->w - btn;
+        int right_cx = right_x + btn / 2;
+
+        /* Left arrow button */
+        gfx_fill_rect(r->x + 1, r->y + 1, btn - 1, r->h - 2, GFX_PAT_WHITE);
+        gfx_vline(r->x + btn - 1, r->y, r->h);
+        for (i = 0; i < 4; i++)
+            gfx_vline(left_cx - 2 + i, cy - i, 2 * i + 1);
+        if (sb->drag_part == 1)
+            gfx_invert_rect(r->x + 1, r->y + 1, btn - 2, r->h - 2);
+
+        /* Right arrow button */
+        gfx_fill_rect(right_x, r->y + 1, btn - 1, r->h - 2, GFX_PAT_WHITE);
+        gfx_vline(right_x, r->y, r->h);
+        for (i = 0; i < 4; i++)
+            gfx_vline(right_cx + 1 - i, cy - i, 2 * i + 1);
+        if (sb->drag_part == 2)
+            gfx_invert_rect(right_x + 1, r->y + 1, btn - 2, r->h - 2);
+
+        sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
+        if (thumb_len > 0) {
+            gfx_fill_rect(thumb0, r->y + 1, thumb_len, r->h - 2, GFX_PAT_WHITE);
+            gfx_frame_rect(thumb0, r->y + 1, thumb_len, r->h - 2);
+            if (sb->drag_part == 3)
+                gfx_invert_rect(thumb0 + 1, r->y + 2, thumb_len - 2, r->h - 4);
+        }
+    }
+}
+
+int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev)
+{
+    int horiz;
+    int track0, track_len, thumb0, thumb_len;
+    int p;
+    int32_t step;
+    int32_t max_pos;
+
+    if (!r || !sb || !ev)
+        return 0;
+    horiz = (sb->flags & UI_SB_HORIZONTAL) != 0;
+    step = sb->step > 0 ? sb->step : 1;
+    max_pos = sb->content - sb->viewport;
+    if (max_pos < 0) max_pos = 0;
+
+    if (ev->type == UI_EV_MOUSE_UP) {
+        if (sb->drag_part != 0) {
+            sb->drag_part = 0;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (ev->type == UI_EV_MOUSE_MOVE && sb->drag_part == 3) {
+        int32_t old_pos = sb->pos;
+        sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
+        if (track_len > thumb_len && max_pos > 0) {
+            int avail = track_len - thumb_len;
+            int rel = (horiz ? ev->x : ev->y) - sb->drag_off - track0;
+            if (rel < 0) rel = 0;
+            if (rel > avail) rel = avail;
+            sb->pos = (rel * max_pos + avail / 2) / avail;
+            sb_clamp_pos(sb);
+        }
+        return sb->pos != old_pos;
+    }
+
+    if (ev->type != UI_EV_MOUSE_DOWN)
+        return 0;
+    if (ev->x < r->x || ev->y < r->y || ev->x >= r->x + r->w || ev->y >= r->y + r->h)
+        return 0;
+
+    p = horiz ? ev->x : ev->y;
+    sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
+
+    if (p < track0) {
+        sb->drag_part = 1;
+        sb->pos -= step;
+        sb_clamp_pos(sb);
+        return 1;
+    }
+    if (p >= track0 + track_len) {
+        sb->drag_part = 2;
+        sb->pos += step;
+        sb_clamp_pos(sb);
+        return 1;
+    }
+    if (thumb_len > 0 && p >= thumb0 && p < thumb0 + thumb_len) {
+        sb->drag_part = 3;
+        sb->drag_off = (int16_t)(p - thumb0);
+        return 1;
+    }
+    if (thumb_len > 0) {
+        if (p < thumb0)
+            sb->pos -= sb->viewport > 0 ? sb->viewport : step;
+        else
+            sb->pos += sb->viewport > 0 ? sb->viewport : step;
+        sb_clamp_pos(sb);
+        return 1;
+    }
+    return 0;
+}
+
 void ui_post_key(uint16_t key)
 {
     ui_event_t ev;
     if (!g_active)
         return;
+
+    /* Esc unwinds topmost dismiss-outside layer (popup/overlay) first */
+    if (key == UI_KEY_ESC) {
+        int pop = top_dismiss_win();
+        if (pop) {
+            kmemset(&ev, 0, sizeof(ev));
+            ev.type = UI_EV_CLOSE;
+            ev.win = (uint16_t)pop;
+            ev.x = mouse_x();
+            ev.y = mouse_y();
+            ev_push(&ev);
+            return;
+        }
+    }
+
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_KEY;
+    ev.win = (uint16_t)g_active_win;
     ev.key = key;
     ev.x = mouse_x();
     ev.y = mouse_y();
@@ -890,23 +2052,56 @@ void ui_post_key(uint16_t key)
     ev_push(&ev);
 }
 
+static void to_content_coords(int win, int16_t sx, int16_t sy, int16_t *lx, int16_t *ly)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t sr;
+    if (!w) {
+        *lx = sx;
+        *ly = sy;
+        return;
+    }
+    win_content_screen(w, &sr);
+    *lx = (int16_t)(sx - sr.x);
+    *ly = (int16_t)(sy - sr.y);
+}
+
+static void handle_title_btn_action(int win, int btn, int16_t x, int16_t y)
+{
+    ui_win_t *w = win_get(win);
+    ui_event_t ev;
+    if (!w)
+        return;
+
+    if (btn == BTN_CLOSE) {
+        kmemset(&ev, 0, sizeof(ev));
+        ev.type = UI_EV_CLOSE;
+        ev.win = (uint16_t)win;
+        ev.x = x;
+        ev.y = y;
+        ev_push(&ev);
+    } else if (btn == BTN_MIN) {
+        win_minimize_internal(win, 1);
+    } else if (btn == BTN_MAX) {
+        win_maximize_internal(win, !w->maximized);
+    } else if (btn == BTN_SHADE) {
+        win_shade_internal(win, !w->shaded);
+    }
+}
+
 void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed)
 {
     ui_event_t ev;
     int win;
+    int target;
+    int16_t lx, ly;
+
     if (!g_active)
         return;
 
     win = hit_win(x, y);
-    kmemset(&ev, 0, sizeof(ev));
-    ev.win = (uint16_t)win;
-    ev.x = x;
-    ev.y = y;
-    ev.buttons = buttons;
 
     if (moved) {
-        ev.type = UI_EV_MOUSE_MOVE;
-        ev_push(&ev);
         if (g_drag_win && (buttons & 1)) {
             ui_win_t *w = win_get(g_drag_win);
             int16_t nx, ny;
@@ -919,65 +2114,200 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                     drag_draw_outline();
                 }
             }
+        } else if (g_resize_win && (buttons & 1)) {
+            ui_win_t *w = win_get(g_resize_win);
+            if (w) {
+                int nw = (x - w->x) + g_drag_dx;
+                int nh = (y - w->y) + g_drag_dy;
+                gfx_rect_t wa;
+                ui_get_work_area(&wa);
+                win_clamp_size(w, &nw, &nh);
+                if (w->x + nw > wa.x + wa.w) nw = wa.x + wa.w - w->x;
+                if (w->y + nh > wa.y + wa.h) nh = wa.y + wa.h - w->y;
+                if ((int16_t)nw != g_drag_w || (int16_t)nh != g_drag_h) {
+                    drag_erase_outline();
+                    g_drag_w = (int16_t)nw;
+                    g_drag_h = (int16_t)nh;
+                    drag_draw_outline();
+                }
+            }
+        } else {
+            target = g_capture_win ? g_capture_win : (g_implicit_cap ? g_implicit_cap : win);
+            to_content_coords(target, x, y, &lx, &ly);
+            kmemset(&ev, 0, sizeof(ev));
+            ev.type = UI_EV_MOUSE_MOVE;
+            ev.win = (uint16_t)target;
+            ev.x = lx;
+            ev.y = ly;
+            ev.buttons = buttons;
+            ev_push(&ev);
         }
     }
 
     if (btn_changed) {
         if ((buttons & 1) && !(g_last_buttons & 1)) {
-            ev.type = UI_EV_MOUSE_DOWN;
-            ev_push(&ev);
+            int pop = top_dismiss_win();
+            int modal;
+
+            /* Click outside a popup/overlay dismisses it */
+            if (pop && win != pop) {
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_CLOSE;
+                ev.win = (uint16_t)pop;
+                ev.x = x;
+                ev.y = y;
+                ev_push(&ev);
+                g_last_buttons = buttons;
+                return;
+            }
+
+            /* Modal blocks clicks on any lower-layer window */
+            modal = top_modal_win();
+            if (modal && win != modal) {
+                ui_win_t *mw = win_get(modal);
+                ui_win_t *hw = win_get(win);
+                if (!hw || (mw && hw->layer < mw->layer)) {
+                    flash_modal(modal);
+                    g_last_buttons = buttons;
+                    return;
+                }
+            }
+
             if (win) {
                 ui_win_t *w = win_get(win);
-                if (!win_is_front(win)) {
-                    order_push(win - 1);
-                    damage_win(w);
-                    post_redraw();
+                int btn;
+                if (w) {
+                    raise_win_smart(win);
+                    if (!(w->flags & UI_WF_NO_ACTIVATE))
+                        set_active_win(win);
+
+                    btn = hit_title_btn(w, x, y);
+                    if (btn != BTN_NONE) {
+                        g_armed_win = win;
+                        g_armed_btn = btn;
+                        invert_armed_btn(win, btn);
+                    } else if (hit_grow(w, x, y)) {
+                        g_resize_win = win;
+                        g_drag_dx = (int16_t)((w->x + w->w) - x);
+                        g_drag_dy = (int16_t)((w->y + w->h) - y);
+                        g_drag_x = w->x;
+                        g_drag_y = w->y;
+                        g_drag_w = w->w;
+                        g_drag_h = w->h;
+                        drag_draw_outline();
+                    } else if ((w->flags & UI_WF_MOVABLE) && hit_title(w, x, y)) {
+                        g_drag_win = win;
+                        g_drag_dx = (int16_t)(x - w->x);
+                        g_drag_dy = (int16_t)(y - w->y);
+                        g_drag_x = w->x;
+                        g_drag_y = w->y;
+                        g_drag_w = w->w;
+                        g_drag_h = w->h;
+                        drag_draw_outline();
+                    } else {
+                        g_implicit_cap = win;
+                        to_content_coords(win, x, y, &lx, &ly);
+                        kmemset(&ev, 0, sizeof(ev));
+                        ev.type = UI_EV_MOUSE_DOWN;
+                        ev.win = (uint16_t)win;
+                        ev.x = lx;
+                        ev.y = ly;
+                        ev.buttons = buttons;
+                        ev_push(&ev);
+                    }
                 }
-                if (w && hit_close(w, x, y)) {
-                    g_close_armed = win;
-                    invert_close_box(win);
-                } else if (w && hit_title(w, x, y)) {
-                    g_drag_win = win;
-                    g_drag_dx = (int16_t)(x - w->x);
-                    g_drag_dy = (int16_t)(y - w->y);
-                    g_drag_x = w->x;
-                    g_drag_y = w->y;
-                    drag_draw_outline();
-                }
+            } else {
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_MOUSE_DOWN;
+                ev.win = 0;
+                ev.x = x;
+                ev.y = y;
+                ev.buttons = buttons;
+                ev_push(&ev);
             }
         } else if (!(buttons & 1) && (g_last_buttons & 1)) {
-            ev.type = UI_EV_MOUSE_UP;
-            ev_push(&ev);
-            if (g_close_armed) {
-                ui_win_t *w = win_get(g_close_armed);
-                if (w && hit_close(w, x, y)) {
-                    ui_event_t cev;
-                    kmemset(&cev, 0, sizeof(cev));
-                    cev.type = UI_EV_CLOSE;
-                    cev.win = (uint16_t)g_close_armed;
-                    cev.x = x;
-                    cev.y = y;
-                    ev_push(&cev);
-                }
-            }
-            if (g_drag_win) {
+            if (g_armed_win) {
+                ui_win_t *w = win_get(g_armed_win);
+                int hit_btn = w ? hit_title_btn(w, x, y) : BTN_NONE;
+                int aw = g_armed_win;
+                int ab = g_armed_btn;
+                g_armed_win = 0;
+                g_armed_btn = BTN_NONE;
+                invert_armed_btn(aw, ab);
+                if (hit_btn == ab)
+                    handle_title_btn_action(aw, ab, x, y);
+            } else if (g_drag_win) {
                 ui_win_t *w = win_get(g_drag_win);
                 drag_erase_outline();
-                /* Window manager owns this move: VBL can run it while the
-                 * GUI app is asleep and the shell is current. */
                 if (w && (w->x != g_drag_x || w->y != g_drag_y)) {
-                    damage_win(w);
-                    win_clamp(w, g_drag_x, g_drag_y);
+                    gfx_rect_t old_r;
+                    win_damage_rect(w, &old_r);
+                    w->maximized = 0;
+                    win_clamp_pos(w, g_drag_x, g_drag_y);
+                    expose_screen_rect(&old_r);
                     damage_win(w);
                     post_redraw();
                 }
-            } else if (g_close_armed) {
-                invert_close_box(g_close_armed);
+                g_drag_win = 0;
+            } else if (g_resize_win) {
+                ui_win_t *w = win_get(g_resize_win);
+                int rw = g_resize_win;
+                drag_erase_outline();
+                g_resize_win = 0;
+                if (w && (w->w != g_drag_w || w->h != g_drag_h)) {
+                    gfx_rect_t old_r;
+                    gfx_rect_t c;
+                    win_damage_rect(w, &old_r);
+                    w->maximized = 0;
+                    w->w = g_drag_w;
+                    w->h = g_drag_h;
+                    expose_screen_rect(&old_r);
+                    damage_win(w);
+                    win_content_screen(w, &c);
+                    kmemset(&ev, 0, sizeof(ev));
+                    ev.type = UI_EV_RESIZE;
+                    ev.win = (uint16_t)rw;
+                    ev.x = c.w;
+                    ev.y = c.h;
+                    ev_push(&ev);
+                    post_redraw();
+                }
+            } else {
+                target = g_capture_win ? g_capture_win : (g_implicit_cap ? g_implicit_cap : win);
+                to_content_coords(target, x, y, &lx, &ly);
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_MOUSE_UP;
+                ev.win = (uint16_t)target;
+                ev.x = lx;
+                ev.y = ly;
+                ev.buttons = buttons;
+                ev_push(&ev);
+                g_implicit_cap = 0;
             }
-            g_close_armed = 0;
-            g_drag_win = 0;
         }
         g_last_buttons = buttons;
+    }
+}
+
+static void ui_pump_timers(void)
+{
+    uint32_t now = via_get_ticks();
+    int i;
+    if (g_flash_win && (int32_t)(now - g_flash_until) >= 0) {
+        int fw = g_flash_win;
+        g_flash_win = 0;
+        redraw_title_only(fw);
+    }
+    for (i = 0; i < UI_TIMER_MAX; i++) {
+        if (g_timers[i].used && (int32_t)(now - g_timers[i].fire_tick) >= 0) {
+            ui_event_t ev;
+            kmemset(&ev, 0, sizeof(ev));
+            ev.type = UI_EV_TIMER;
+            ev.win = g_timers[i].win;
+            ev.key = g_timers[i].id;
+            g_timers[i].used = false;
+            ev_push(&ev);
+        }
     }
 }
 
@@ -985,6 +2315,7 @@ static void ui_pump_input(void)
 {
     int c;
     mouse_poll_tick();
+    ui_pump_timers();
     while ((c = kbd_getc_nonblock()) >= 0)
         ui_post_key((uint16_t)c);
 }
@@ -1016,7 +2347,6 @@ int ui_wait_event(ui_event_t *out)
 void ui_proc_exit(uint16_t pid)
 {
     int i;
-    bool any = false;
     if (!g_active || g_owner != pid)
         return;
     for (i = 0; i < UI_WIN_MAX; i++) {
@@ -1024,12 +2354,19 @@ void ui_proc_exit(uint16_t pid)
             g_wins[i].used = false;
     }
     g_order_n = 0;
-    (void)any;
+    kmemset(g_timers, 0, sizeof(g_timers));
     drag_erase_outline();
     g_drag_win = 0;
+    g_resize_win = 0;
+    g_capture_win = 0;
+    g_implicit_cap = 0;
+    g_active_win = 0;
     cursor_enable(false);
     g_active = false;
     g_owner = 0;
+    gfx_backbuffer_disable();
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
     fb_console_resume();
     if (g_console_save) {
         fb_info_t *fb = gfx_fb();

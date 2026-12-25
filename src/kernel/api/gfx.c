@@ -3,6 +3,7 @@
  */
 #include "gui.h"
 #include "ui_theme.h"
+#include "kalloc.h"
 #include "kstring.h"
 #include "rom.h"
 #include "font_terminus_8x14.h"
@@ -15,17 +16,96 @@ static const uint8_t g_pats[5][8] = {
     { 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }  /* dark gray */
 };
 
+#define GFX_CLIP_STACK_MAX 8
+
 static fb_info_t  g_fb;
+static uint8_t   *g_back;
+static uint32_t   g_back_bytes;
 static gfx_rect_t g_clip;
+static gfx_rect_t g_clip_stack[GFX_CLIP_STACK_MAX];
+static int        g_clip_sp;
+static int        g_ox;
+static int        g_oy;
 static int        g_chicago;
 static uint16_t   g_ch_bits[ROM_CHICAGO_COUNT][16];
 static uint8_t    g_ch_w[ROM_CHICAGO_COUNT];
 
+/* Active draw target: offscreen backbuffer when enabled, else live framebuffer */
+static inline uint8_t *draw_base(void)
+{
+    return g_back ? g_back : g_fb.base;
+}
+
+static void copy_row_span(uint8_t *dst_row, const uint8_t *src_row, int x, int w);
+
 void gfx_init(const fb_info_t *fb)
 {
     g_fb = *fb;
+    g_back = NULL;
+    g_back_bytes = 0;
+    g_ox = 0;
+    g_oy = 0;
+    g_clip_sp = 0;
     gfx_reset_clip();
     g_chicago = rom_load_chicago(g_ch_bits, g_ch_w) ? 1 : 0;
+}
+
+int gfx_backbuffer_enable(uint16_t pid)
+{
+    uint32_t bytes;
+    if (!g_fb.base)
+        return -1;
+    if (g_back)
+        return 0;
+    bytes = (uint32_t)g_fb.stride * g_fb.height;
+    g_back = (uint8_t *)kmalloc_pid(bytes, pid);
+    if (!g_back)
+        return -1;
+    g_back_bytes = bytes;
+    fb_clear_asm(g_back, bytes >> 2, 0);
+    return 0;
+}
+
+void gfx_backbuffer_disable(void)
+{
+    if (g_back) {
+        kfree(g_back);
+        g_back = NULL;
+        g_back_bytes = 0;
+    }
+}
+
+/* Atomically copy a dirty rectangle from backbuffer to live framebuffer */
+void gfx_present_rect(int x, int y, int w, int h)
+{
+    int sh;
+    int row;
+    if (!g_back || !g_fb.base || w <= 0 || h <= 0)
+        return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)g_fb.width)  w = (int)g_fb.width - x;
+    if (y + h > (int)g_fb.height) h = (int)g_fb.height - y;
+    if (w <= 0 || h <= 0)
+        return;
+
+    sh = cursor_shield_rect(x, y, w, h);
+    if (x == 0 && w == (int)g_fb.width) {
+        uint32_t off = (uint32_t)y * g_fb.stride;
+        uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
+        fb_scroll_asm(g_fb.base + off, g_back + off, longs);
+    } else {
+        for (row = 0; row < h; row++) {
+            uint32_t off = (uint32_t)(y + row) * g_fb.stride;
+            copy_row_span(g_fb.base + off, g_back + off, x, w);
+        }
+    }
+    cursor_unshield(sh);
+}
+
+void gfx_present_all(void)
+{
+    gfx_present_rect(0, 0, (int)g_fb.width, (int)g_fb.height);
 }
 
 fb_info_t *gfx_fb(void)
@@ -45,6 +125,7 @@ void gfx_get_info(gfx_info_t *out)
 
 void gfx_reset_clip(void)
 {
+    g_clip_sp = 0;
     g_clip.x = 0;
     g_clip.y = 0;
     g_clip.w = (int16_t)g_fb.width;
@@ -58,6 +139,56 @@ void gfx_set_clip(const gfx_rect_t *r)
         return;
     }
     g_clip = *r;
+}
+
+int gfx_push_clip(const gfx_rect_t *r)
+{
+    int x0, y0, x1, y1;
+    int cx0, cy0, cx1, cy1;
+    if (!r || g_clip_sp >= GFX_CLIP_STACK_MAX)
+        return -1;
+    g_clip_stack[g_clip_sp++] = g_clip;
+    x0 = r->x + g_ox;
+    y0 = r->y + g_oy;
+    x1 = x0 + r->w;
+    y1 = y0 + r->h;
+    cx0 = g_clip.x;
+    cy0 = g_clip.y;
+    cx1 = g_clip.x + g_clip.w;
+    cy1 = g_clip.y + g_clip.h;
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    if (x0 >= x1 || y0 >= y1) {
+        g_clip.x = g_clip.y = g_clip.w = g_clip.h = 0;
+    } else {
+        g_clip.x = (int16_t)x0;
+        g_clip.y = (int16_t)y0;
+        g_clip.w = (int16_t)(x1 - x0);
+        g_clip.h = (int16_t)(y1 - y0);
+    }
+    return 0;
+}
+
+int gfx_pop_clip(void)
+{
+    if (g_clip_sp <= 0)
+        return -1;
+    g_clip = g_clip_stack[--g_clip_sp];
+    return 0;
+}
+
+void gfx_set_origin(int x, int y)
+{
+    g_ox = x;
+    g_oy = y;
+}
+
+void gfx_get_origin(int *x, int *y)
+{
+    if (x) *x = g_ox;
+    if (y) *y = g_oy;
 }
 
 static bool clip_span(int *x, int *y, int *w, int *h)
@@ -91,12 +222,15 @@ static bool clip_span(int *x, int *y, int *w, int *h)
 void gfx_clear(uint32_t pattern)
 {
     uint32_t longs;
-    if (!g_fb.base)
+    uint8_t *base = draw_base();
+    if (!base)
         return;
-    cursor_lock();
+    if (!g_back)
+        cursor_lock();
     longs = ((uint32_t)g_fb.stride * g_fb.height) >> 2;
-    fb_clear_asm(g_fb.base, longs, pattern);
-    cursor_unlock();
+    fb_clear_asm(base, longs, pattern);
+    if (!g_back)
+        cursor_unlock();
 }
 
 static void plot_pixel(int x, int y, int black)
@@ -108,7 +242,7 @@ static void plot_pixel(int x, int y, int black)
         return;
     if (x < 0 || y < 0 || x >= (int)g_fb.width || y >= (int)g_fb.height)
         return;
-    p = g_fb.base + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3);
+    p = draw_base() + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3);
     mask = (uint8_t)(0x80U >> (x & 7));
     if (black)
         *p |= mask;
@@ -118,7 +252,7 @@ static void plot_pixel(int x, int y, int black)
 
 static void fill_pat_span(int x, int y, int w, uint8_t pat)
 {
-    uint8_t *row = g_fb.base + (uint32_t)y * g_fb.stride;
+    uint8_t *row = draw_base() + (uint32_t)y * g_fb.stride;
     int x1 = x + w;
 
     while (x < x1) {
@@ -142,16 +276,21 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
     uint8_t byte;
     int row;
+    int sh = 0;
+    uint8_t *base = draw_base();
     const uint8_t *pat;
 
-    if (!g_fb.base || w <= 0 || h <= 0)
+    if (!base || w <= 0 || h <= 0)
         return;
+    x += g_ox;
+    y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
-    cursor_lock();
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
     if (pattern <= GFX_PAT_BLACK) {
         byte = pattern ? 0xFFU : 0x00U;
-        fb_fill_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+        fb_fill_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
                          (uint32_t)w, (uint32_t)h, byte);
     } else {
         if (pattern > GFX_PAT_DKGRAY)
@@ -160,7 +299,8 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
         for (row = 0; row < h; row++)
             fill_pat_span(x, y + row, w, pat[(y + row) & 7]);
     }
-    cursor_unlock();
+    if (!g_back)
+        cursor_unshield(sh);
 }
 
 void gfx_hline(int x, int y, int w)
@@ -171,13 +311,19 @@ void gfx_hline(int x, int y, int w)
 void gfx_vline(int x, int y, int h)
 {
     int w = 1;
-    if (!g_fb.base || h <= 0)
+    int sh = 0;
+    uint8_t *base = draw_base();
+    if (!base || h <= 0)
         return;
+    x += g_ox;
+    y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
-    cursor_lock();
-    fb_vline_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y, (uint32_t)h);
-    cursor_unlock();
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
+    fb_vline_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y, (uint32_t)h);
+    if (!g_back)
+        cursor_unshield(sh);
 }
 
 void gfx_frame_rect(int x, int y, int w, int h)
@@ -243,14 +389,125 @@ static void xor_pixel(int x, int y)
 
 void gfx_invert_rect(int x, int y, int w, int h)
 {
-    if (!g_fb.base || w <= 0 || h <= 0)
+    int sh = 0;
+    uint8_t *base = draw_base();
+    if (!base || w <= 0 || h <= 0)
         return;
+    x += g_ox;
+    y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
-    cursor_lock();
-    fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
+    fb_invert_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
                        (uint32_t)w, (uint32_t)h);
-    cursor_unlock();
+    if (!g_back)
+        cursor_unshield(sh);
+}
+
+static void copy_row_span(uint8_t *dst_row, const uint8_t *src_row, int x, int w)
+{
+    int x1 = x + w;
+    int bx0 = x >> 3;
+    int bx1 = (x1 - 1) >> 3;
+    int bit0 = x & 7;
+    int bit1 = x1 & 7;
+
+    if (bx0 == bx1) {
+        uint8_t mask = (uint8_t)(0xFFU >> bit0);
+        if (bit1)
+            mask &= (uint8_t)(0xFFU << (8 - bit1));
+        dst_row[bx0] = (uint8_t)((dst_row[bx0] & (uint8_t)~mask) | (src_row[bx0] & mask));
+        return;
+    }
+    if (bit0) {
+        uint8_t mask = (uint8_t)(0xFFU >> bit0);
+        dst_row[bx0] = (uint8_t)((dst_row[bx0] & (uint8_t)~mask) | (src_row[bx0] & mask));
+        bx0++;
+    }
+    if (bit1) {
+        uint8_t mask = (uint8_t)(0xFFU << (8 - bit1));
+        dst_row[bx1] = (uint8_t)((dst_row[bx1] & (uint8_t)~mask) | (src_row[bx1] & mask));
+        bx1--;
+    }
+    if (bx1 >= bx0)
+        kmemcpy(dst_row + bx0, src_row + bx0, (size_t)(bx1 - bx0 + 1));
+}
+
+void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
+{
+    int x, y, w, h;
+    int cw, ch;
+    int sy0, dy0, step, row;
+    int sh = 0;
+    uint8_t *base = draw_base();
+
+    if (!base || !r || r->w <= 0 || r->h <= 0)
+        return;
+    if (dx == 0 && dy == 0)
+        return;
+    x = r->x + g_ox;
+    y = r->y + g_oy;
+    w = r->w;
+    h = r->h;
+    if (!clip_span(&x, &y, &w, &h))
+        return;
+
+    cw = w - (dx < 0 ? -dx : dx);
+    ch = h - (dy < 0 ? -dy : dy);
+    if (cw <= 0 || ch <= 0)
+        return;
+
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
+
+    if (dy > 0) {
+        sy0 = y + ch - 1;
+        dy0 = y + dy + ch - 1;
+        step = -1;
+    } else {
+        sy0 = y - dy;
+        dy0 = y;
+        step = 1;
+    }
+
+    if (dx == 0) {
+        for (row = 0; row < ch; row++) {
+            uint8_t *dst = base + (uint32_t)(dy0 + row * step) * g_fb.stride;
+            const uint8_t *src = base + (uint32_t)(sy0 + row * step) * g_fb.stride;
+            copy_row_span(dst, src, x, w);
+        }
+    } else {
+        int sx0 = dx < 0 ? x - dx : x;
+        int dx_start = dx < 0 ? x : x + dx;
+        for (row = 0; row < ch; row++) {
+            uint8_t *dst = base + (uint32_t)(dy0 + row * step) * g_fb.stride;
+            const uint8_t *src = base + (uint32_t)(sy0 + row * step) * g_fb.stride;
+            int col;
+            if (dx > 0) {
+                for (col = cw - 1; col >= 0; col--) {
+                    int spx = sx0 + col;
+                    int dpx = dx_start + col;
+                    uint8_t bit = (uint8_t)((src[spx >> 3] >> (7 - (spx & 7))) & 1U);
+                    uint8_t mask = (uint8_t)(0x80U >> (dpx & 7));
+                    if (bit) dst[dpx >> 3] |= mask;
+                    else     dst[dpx >> 3] &= (uint8_t)~mask;
+                }
+            } else {
+                for (col = 0; col < cw; col++) {
+                    int spx = sx0 + col;
+                    int dpx = dx_start + col;
+                    uint8_t bit = (uint8_t)((src[spx >> 3] >> (7 - (spx & 7))) & 1U);
+                    uint8_t mask = (uint8_t)(0x80U >> (dpx & 7));
+                    if (bit) dst[dpx >> 3] |= mask;
+                    else     dst[dpx >> 3] &= (uint8_t)~mask;
+                }
+            }
+        }
+    }
+
+    if (!g_back)
+        cursor_unshield(sh);
 }
 
 #define OUTLINE_SAVE_MAX 2048
@@ -474,6 +731,7 @@ int gfx_measure_text(const char *s)
 
 static void draw_chicago_text(int x, int y, const char *s, int invert)
 {
+    uint8_t *base = draw_base();
     while (*s) {
         int idx = chicago_index((unsigned char)*s++);
         int wid = (int)g_ch_w[idx];
@@ -489,7 +747,7 @@ static void draw_chicago_text(int x, int y, const char *s, int invert)
             x + wid <= (int)g_fb.width &&
             y + ROM_CHICAGO_H <= (int)g_fb.height &&
             bx + 2 < (int)g_fb.stride) {
-            fb_blit_glyph16_asm(g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+            fb_blit_glyph16_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
                                 g_fb.stride, g_ch_bits[idx], ROM_CHICAGO_H,
                                 (uint32_t)wid, (uint32_t)shift, invert ? 1U : 0U);
             x += wid;
@@ -516,12 +774,25 @@ static void draw_chicago_text(int x, int y, const char *s, int invert)
 
 void gfx_draw_text(int x, int y, const char *s, int invert)
 {
-    if (!g_fb.base || !s)
+    int sh = 0;
+    int tw;
+    int th;
+    uint8_t *base = draw_base();
+    if (!base || !s)
         return;
-    cursor_lock();
+    x += g_ox;
+    y += g_oy;
+    tw = gfx_measure_text(s);
+    th = gfx_font_height();
+    if (x + tw <= g_clip.x || x >= g_clip.x + g_clip.w ||
+        y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
+        return;
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, tw, th);
     if (g_chicago) {
         draw_chicago_text(x, y, s, invert);
-        cursor_unlock();
+        if (!g_back)
+            cursor_unshield(sh);
         return;
     }
     while (*s) {
@@ -534,7 +805,7 @@ void gfx_draw_text(int x, int y, const char *s, int invert)
         if (clip_span(&gx, &gy, &gw, &gh) &&
             gx == x && gy == y && gw == (int)CONSOLE_FONT_W && gh == (int)CONSOLE_FONT_H &&
             (x & 7) == 0) {
-            fb_blit_glyph14_asm(g_fb.base + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3),
+            fb_blit_glyph14_asm(base + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3),
                                 font_terminus_8x14[idx], g_fb.stride, invert ? 1U : 0U);
         } else {
             int r, c;
@@ -554,5 +825,6 @@ void gfx_draw_text(int x, int y, const char *s, int invert)
         }
         x += (int)CONSOLE_FONT_W;
     }
-    cursor_unlock();
+    if (!g_back)
+        cursor_unshield(sh);
 }

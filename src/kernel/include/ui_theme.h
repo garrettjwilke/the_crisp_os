@@ -12,9 +12,13 @@
 #define UI_FRAME_BLACK      1
 #define UI_BORDER           1
 #define UI_TITLE_H          19
+#define UI_SLIM_TITLE_H     14
 #define UI_TITLE_PAD_X      6
 #define UI_CLOSE_SIZE       11
+#define UI_SLIM_BTN_SIZE    8
 #define UI_CLOSE_INSET      5
+#define UI_BTN_GAP          3
+#define UI_GROW_SIZE        11
 #define UI_TITLE_INVERT     0             /* plain white title bar */
 #define UI_WIN_DEFAULT_X    48
 #define UI_WIN_DEFAULT_Y    40
@@ -26,5 +30,7 @@
 #define UI_BUTTON_H         20
 #define UI_BUTTON_PAD_X     12
 #define UI_BOX_PAD          6
+#define UI_PAD              8
+#define UI_SCROLLBAR_W      14
 
 #endif /* THE_CRISP_UI_THEME_H */

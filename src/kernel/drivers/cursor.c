@@ -296,6 +296,37 @@ void cursor_unlock(void)
     irq_restore(sr);
 }
 
+int cursor_shield_rect(int x, int y, int w, int h)
+{
+    uint16_t sr = irq_save();
+    int cx0, cx1, cy0, cy1;
+    if (!g_want || !g_shown || g_lock > 0 || w <= 0 || h <= 0) {
+        irq_restore(sr);
+        return 0;
+    }
+    /* Cover the full 3-byte aligned save strip so byte-level writes never
+     * clobber pixels saved behind the pointer. */
+    cx0 = g_sx & ~7;
+    cx1 = cx0 + 24;
+    cy0 = g_sy;
+    cy1 = g_sy + CURSOR_H;
+    if (x + w <= cx0 || x >= cx1 || y + h <= cy0 || y >= cy1) {
+        irq_restore(sr);
+        return 0;
+    }
+    restore_under();
+    g_shown = 0;
+    g_lock++;
+    irq_restore(sr);
+    return 1;
+}
+
+void cursor_unshield(int shielded)
+{
+    if (shielded)
+        cursor_unlock();
+}
+
 void cursor_vbl(void)
 {
     uint16_t sr = irq_save();
