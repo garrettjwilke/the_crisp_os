@@ -5695,3 +5695,18 @@ void ui_outline_hide(void)
 {
     gfx_outline_hide();
 }
+
+int ui_float_label_show(int cx, int bottom_y, const char *text)
+{
+    ui_gui_lock();
+    gfx_float_label_show(cx, bottom_y, text);
+    ui_gui_unlock();
+    return 0;
+}
+
+void ui_float_label_hide(void)
+{
+    ui_gui_lock();
+    gfx_float_label_hide();
+    ui_gui_unlock();
+}

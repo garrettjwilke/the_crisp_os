@@ -20,12 +20,15 @@ typedef struct {
 } crisp_app_ent_t;
 
 typedef struct {
-    int  wallpaper;     /* GFX_PAT_* */
-    int  dock_icon;     /* 16 or 32 */
-    int  title_side;    /* 0 = left, 1 = right */
-    int  title_dbl;     /* UI_DBLCLICK_* */
-    int  clock;         /* 0/1 */
-    int  mouse_speed;   /* 0..3 */
+    int  wallpaper;           /* GFX_PAT_* */
+    int  dock_icon;           /* 16 or 32 */
+    int  dock_edit_side;      /* 0 = left, 1 = right */
+    int  dock_autohide;       /* 0 = always visible, 1 = auto-hide */
+    int  dock_autohide_delay; /* 0 = 1s, 1 = 2s, 2 = 3s */
+    int  title_side;          /* 0 = left, 1 = right */
+    int  title_dbl;           /* UI_DBLCLICK_* */
+    int  clock;               /* 0/1 */
+    int  mouse_speed;         /* 0..3 */
 } crisp_desk_prefs_t;
 
 int crisp_app_is_gui(const char *path);

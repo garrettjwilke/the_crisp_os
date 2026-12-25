@@ -143,6 +143,9 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
         return;
     p->wallpaper = GFX_PAT_LTGRAY;
     p->dock_icon = CRISP_DOCK_ICON_32;
+    p->dock_edit_side = 1;
+    p->dock_autohide = 0;
+    p->dock_autohide_delay = 1;
     p->title_side = 0;
     p->title_dbl = UI_DBLCLICK_SHADE;
     p->clock = 0;
@@ -170,6 +173,13 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     p->dock_icon = parse_int_key(path, "dock_icon", p->dock_icon);
     if (p->dock_icon != CRISP_DOCK_ICON_16)
         p->dock_icon = CRISP_DOCK_ICON_32;
+    p->dock_edit_side = parse_int_key(path, "dock_edit_side", p->dock_edit_side) ? 1 : 0;
+    p->dock_autohide = parse_int_key(path, "dock_autohide", p->dock_autohide) ? 1 : 0;
+    p->dock_autohide_delay = parse_int_key(path, "dock_autohide_delay", p->dock_autohide_delay);
+    if (p->dock_autohide_delay < 0)
+        p->dock_autohide_delay = 0;
+    if (p->dock_autohide_delay > 2)
+        p->dock_autohide_delay = 2;
     p->title_side = parse_int_key(path, "title_side", p->title_side) ? 1 : 0;
     p->title_dbl = parse_int_key(path, "title_dbl", p->title_dbl);
     p->clock = parse_int_key(path, "clock", p->clock) ? 1 : 0;
@@ -195,12 +205,16 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
     snprintf(body, sizeof(body),
              "wallpaper=%d\n"
              "dock_icon=%d\n"
+             "dock_edit_side=%d\n"
+             "dock_autohide=%d\n"
+             "dock_autohide_delay=%d\n"
              "title_side=%d\n"
              "title_dbl=%d\n"
              "clock=%d\n"
              "mouse_speed=%d\n",
-             p->wallpaper, p->dock_icon, p->title_side, p->title_dbl,
-             p->clock, p->mouse_speed);
+             p->wallpaper, p->dock_icon, p->dock_edit_side,
+             p->dock_autohide, p->dock_autohide_delay,
+             p->title_side, p->title_dbl, p->clock, p->mouse_speed);
     return crisp_config_write(path, body);
 }
 

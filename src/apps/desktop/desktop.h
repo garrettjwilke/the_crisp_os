@@ -6,9 +6,10 @@
 #include <crisp_desktop.h>
 #include <stdint.h>
 
-#define DESK_TIMER_PREFS  1
-#define DESK_TIMER_CLOCK  2
-#define DESK_TIMER_CARET  3
+#define DESK_TIMER_PREFS    1
+#define DESK_TIMER_CLOCK    2
+#define DESK_TIMER_CARET    3
+#define DESK_TIMER_AUTOHIDE 4
 
 #define LAUNCH_ROWS 7
 #define LAUNCH_QMAX 40
@@ -27,6 +28,7 @@ typedef struct {
 extern int g_desk;
 extern int g_dock;
 extern int g_launch;
+extern int g_apps_win;
 extern int g_quit;
 extern crisp_desk_prefs_t g_prefs;
 extern ui_metrics_t g_m;
@@ -43,8 +45,18 @@ void dock_refresh_running(void);
 void dock_draw(void);
 void dock_event(const ui_event_t *ev);
 void dock_clear_hot(void);
+void dock_autohide_apply(void);
+void dock_autohide_tick(void);
+int  dock_is_hidden(void);
 int  dock_height(void);
 int  dock_width(void);
+void dock_geom(int *x, int *y, int *w, int *h);
+
+void apps_popup_toggle(void);
+void apps_popup_close(void);
+int  apps_popup_is_open(void);
+void apps_popup_draw(void);
+void apps_popup_event(const ui_event_t *ev);
 
 void launch_toggle(void);
 void launch_close(void);

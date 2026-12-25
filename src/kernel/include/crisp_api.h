@@ -170,6 +170,8 @@
 #define API_UI_W_TERM_DRAW    155
 #define API_UI_W_TERM_KEY     156
 #define API_UI_W_TERM_FIT     157
+#define API_UI_FLOAT_LABEL_SHOW 158
+#define API_UI_FLOAT_LABEL_HIDE 159
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
