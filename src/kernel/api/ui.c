@@ -558,9 +558,10 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         gfx_frame_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4);
 
     if (th > 0) {
+        int saved_font = gfx_get_font();
         int title_y = w->y + bw;
-        int font_h = gfx_font_height();
-        int text_y = title_y + (th - 1 - font_h) / 2;
+        int font_h;
+        int text_y;
         int left_x = w->x + bw + UI_TITLE_PAD_X;
         int right_x = w->x + w->w - bw - UI_TITLE_PAD_X;
         int avail;
@@ -568,6 +569,10 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int text_x;
         int strip_w = title_btn_strip_width(w);
         char clipped[UI_TITLE_MAX + 1];
+
+        gfx_set_font(GFX_FONT_CHICAGO_12);
+        font_h = gfx_font_height();
+        text_y = title_y + (th - 1 - font_h) / 2;
 
         if (w->flags & UI_WF_SLIM_TITLE)
             gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
@@ -612,6 +617,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         draw_chrome_btn(w, win_id, BTN_MAX);
         draw_chrome_btn(w, win_id, BTN_MIN);
         draw_chrome_btn(w, win_id, BTN_SHADE);
+        gfx_set_font(saved_font);
     } else if (w->flags & UI_WF_CLOSE_BTN) {
         draw_chrome_btn(w, win_id, BTN_CLOSE);
     }
@@ -2089,11 +2095,14 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
     if ((flags & UI_BUTTON_DEFAULT) && r->w > 6 && h > 6)
         gfx_frame_rect(r->x + 2, r->y + 2, r->w - 4, h - 4);
     if (label) {
+        int saved_font = gfx_get_font();
+        gfx_set_font(GFX_FONT_CHICAGO_12);
         tw = gfx_measure_text(label);
         th = gfx_font_height();
         tx = r->x + (r->w - tw) / 2;
         ty = r->y + (h - th) / 2;
         gfx_draw_text(tx, ty, label, 0);
+        gfx_set_font(saved_font);
     }
     if (flags & UI_BUTTON_PRESSED)
         gfx_invert_rect(r->x, r->y, r->w, h);

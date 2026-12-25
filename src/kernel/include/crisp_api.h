@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  2
+#define CRISP_API_VERSION  3
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -70,6 +70,57 @@
 #define API_UI_SET_DBLCLICK   55
 #define API_UI_FRAME_BEGIN    56
 #define API_UI_FRAME_END      57
+#define API_GFX_FONT_COUNT    58
+#define API_GFX_FONT_INFO     59
+#define API_GFX_FONT_FIND     60
+#define API_GFX_SET_FONT      61
+#define API_GFX_GET_FONT      62
+#define API_GFX_FONT_HEIGHT   63
+#define API_GFX_DRAW_TEXT_EX  64
+#define API_GFX_MEASURE_EX    65
+#define API_RT_LAYOUT         66
+#define API_RT_DRAW           67
+#define API_RT_SCROLL         68
+#define API_RT_HIT_TEST       69
+
+/* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/*.cfnt) */
+#define GFX_FONT_CHICAGO_12   0
+#define GFX_FONT_GENEVA_9     1
+#define GFX_FONT_GENEVA_12    2
+#define GFX_FONT_MONACO_9     3
+#define GFX_FONT_TERMINUS_14  4
+#define GFX_FONT_CURRENT      (-1)
+
+/* Font info flags */
+#define GFX_FONT_F_MONO       (1U << 0)
+#define GFX_FONT_F_SERIF      (1U << 1)
+#define GFX_FONT_F_BOLD       (1U << 2)
+#define GFX_FONT_F_ITALIC     (1U << 3)
+#define GFX_FONT_F_ROM        (1U << 8)
+#define GFX_FONT_F_DISK       (1U << 9)
+
+/* Text draw styles (bitmask for gfx_draw_text_ex / rt_span_t.style) */
+#define GFX_TEXT_NORMAL       0U
+#define GFX_TEXT_INVERT       (1U << 0)
+#define GFX_TEXT_OPAQUE       (1U << 1)
+#define GFX_TEXT_BOLD         (1U << 2)
+#define GFX_TEXT_ITALIC       (1U << 3)
+#define GFX_TEXT_UNDERLINE    (1U << 4)
+#define GFX_TEXT_STRIKE       (1U << 5)
+#define GFX_TEXT_DIM          (1U << 6)
+
+/* Rich text block kinds */
+#define RT_BLK_PARA           0
+#define RT_BLK_H1             1
+#define RT_BLK_H2             2
+#define RT_BLK_H3             3
+#define RT_BLK_CODE           4
+#define RT_BLK_QUOTE          5
+#define RT_BLK_LIST           6
+#define RT_BLK_HR             7
+
+/* Rich text span flags */
+#define RT_SPAN_BADGE         (1U << 0)
 
 #define GFX_PAT_WHITE      0
 #define GFX_PAT_BLACK      1
@@ -227,5 +278,91 @@ typedef struct {
     int16_t  y;
     uint16_t buttons;
 } mouse_state_t;
+
+typedef struct {
+    uint16_t id;
+    uint16_t flags;
+    uint8_t  height;
+    uint8_t  ascent;
+    uint8_t  descent;
+    uint8_t  leading;
+    uint8_t  max_width;
+    uint8_t  row_bytes;
+    uint16_t reserved;
+    char     name[16];
+} gfx_font_info_t;
+
+typedef struct {
+    int16_t     x;
+    int16_t     y;
+    int16_t     font_id;   /* GFX_FONT_CURRENT (-1) = active font */
+    int16_t     len;       /* -1 = NUL-terminated */
+    uint32_t    style;     /* GFX_TEXT_* bitmask */
+    const char *text;
+} gfx_text_req_t;
+
+typedef struct {
+    const char *text;
+    uint16_t    len;
+    uint8_t     font_id;   /* 0xFF = block default font */
+    uint8_t     style;     /* GFX_TEXT_* flags */
+    uint16_t    link_id;   /* 0 = plain text, >0 = clickable link */
+    uint16_t    flags;     /* RT_SPAN_* */
+} rt_span_t;
+
+typedef struct {
+    uint8_t     kind;      /* RT_BLK_* */
+    uint8_t     indent;    /* extra left indent in pixels */
+    uint16_t    first_span;
+    uint16_t    span_count;
+    uint16_t    margin_top;
+    uint16_t    reserved;
+} rt_block_t;
+
+typedef struct {
+    uint16_t    block_idx;
+    uint16_t    start_span;
+    uint16_t    start_off;
+    uint16_t    end_span;
+    uint16_t    end_off;
+    uint16_t    h;
+    uint16_t    ascent;
+    int32_t     y;
+    int32_t     char_start;
+} rt_line_t;
+
+typedef struct {
+    const rt_block_t *blocks;
+    uint16_t          block_count;
+    uint16_t          reserved;
+    const rt_span_t  *spans;
+    uint16_t          span_count;
+    uint16_t          line_cap;
+    rt_line_t        *lines;
+    uint16_t          line_count;
+    uint16_t          layout_w;
+    int32_t           total_h;
+    int32_t           sel_start;
+    int32_t           sel_end;
+    uint16_t          hover_link;
+    uint16_t          pad;
+} rt_doc_t;
+
+typedef struct {
+    int32_t  char_index;
+    uint16_t block_idx;
+    uint16_t span_idx;
+    uint16_t char_off;
+    uint16_t link_id;
+} rt_hit_t;
+
+typedef struct {
+    const rt_doc_t   *doc;
+    const gfx_rect_t *view;
+    int32_t           scroll_y;
+    int16_t           x;
+    int16_t           y;
+    rt_hit_t         *out;
+} rt_hit_req_t;
 
 #endif /* THE_CRISP_API_H */

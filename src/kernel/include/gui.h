@@ -40,6 +40,17 @@ void     gfx_dim_rect(int x, int y, int w, int h);
 void     gfx_draw_text(int x, int y, const char *s, int invert);
 int      gfx_measure_text(const char *s);
 int      gfx_font_height(void);
+int      gfx_font_count(void);
+int      gfx_font_info(int id, gfx_font_info_t *out);
+int      gfx_font_find(const char *name);
+int      gfx_set_font(int id);
+int      gfx_get_font(void);
+void     gfx_draw_text_ex(const gfx_text_req_t *req);
+int      gfx_measure_text_ex(const gfx_text_req_t *req);
+int      rt_layout(rt_doc_t *doc, int width);
+void     rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);
+void     rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y);
+int      rt_hit_test(const rt_hit_req_t *req);
 fb_info_t *gfx_fb(void);
 
 void     ui_kernel_init(void);

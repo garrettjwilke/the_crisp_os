@@ -83,6 +83,7 @@ KERNEL_C_SRCS := \
 	src/kernel/proc/syscall.c \
 	src/kernel/api/dispatch.c \
 	src/kernel/api/rom.c \
+	src/kernel/api/font.c \
 	src/kernel/api/gfx.c \
 	src/kernel/api/ui.c \
 	src/kernel/api/ipc.c \

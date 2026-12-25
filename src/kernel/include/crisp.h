@@ -121,6 +121,11 @@ void fb_scroll_asm(void *dst, const void *src, uint32_t longs);
 void fb_fill_bytes_asm(void *dst, uint32_t nbytes, uint32_t pattern);
 void fb_xor_bytes_asm(void *dst, const void *src, uint32_t nbytes);
 void fb_blit_glyph14_asm(void *dst, const uint8_t *glyph, uint32_t stride, uint32_t invert);
+void fb_blit_glyph8_aligned_asm(uint8_t *dst, const uint8_t *rows, uint32_t stride,
+                                uint32_t height, uint32_t mode);
+void fb_blit_glyph32_asm(uint8_t *dst, uint32_t stride, const uint32_t *rows,
+                         uint32_t height, uint32_t width, uint32_t shift,
+                         uint32_t mode);
 void fb_vline_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y, uint32_t h);
 void fb_invert_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
                         uint32_t w, uint32_t h);
