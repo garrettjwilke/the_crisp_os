@@ -746,6 +746,17 @@ int ui_win_menu_show(int win, int visible)
     return (int)api_call2(API_UI_WIN_MENU_SHOW, (uint32_t)win, (uint32_t)visible);
 }
 
+int ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags)
+{
+    return (int)api_call3(API_UI_WIN_MENU_FLAGS, (uint32_t)win,
+                          (uint32_t)item_id, (uint32_t)flags);
+}
+
+int ui_win_xor_rect(int win, const gfx_rect_t *r)
+{
+    return (int)api_call2(API_UI_WIN_XOR_RECT, (uint32_t)win, (uint32_t)(uintptr_t)r);
+}
+
 int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
 {
     return (int)api_call3(API_UI_WIN_SET_CTX, (uint32_t)win,

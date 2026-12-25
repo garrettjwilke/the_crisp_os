@@ -162,6 +162,8 @@
 #define API_UI_APP_LAUNCH_ARG 147
 #define API_UI_APP_OPEN_ARG   148
 #define API_UI_WIN_SET_GEOM   149
+#define API_UI_WIN_XOR_RECT   150
+#define API_UI_WIN_MENU_FLAGS 151
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0

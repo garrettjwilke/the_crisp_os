@@ -243,6 +243,14 @@ static gfx_rect_t g_menu_pane[UI_MENU_DEPTH_MAX];
 static ui_mi_store_t *g_menu_items[UI_MENU_DEPTH_MAX];
 static int        g_menu_nitems[UI_MENU_DEPTH_MAX];
 static int        g_menu_hover_at[UI_MENU_DEPTH_MAX];
+typedef struct {
+    uint8_t *buf;
+    uint16_t bx0;
+    uint16_t bspan;
+    uint16_t y0;
+    uint16_t h;
+} menu_save_t;
+static menu_save_t g_menu_save[UI_MENU_DEPTH_MAX];
 static int        g_last_click_win;
 static uint32_t   g_last_click_tick;
 static int16_t    g_last_click_x;
@@ -270,7 +278,7 @@ static ui_win_menus_t *win_menus(const ui_win_t *w);
 static int  win_menu_h(const ui_win_t *w);
 static int  win_menu_collapsible(const ui_win_t *w);
 static void menu_close(void);
-static void menu_draw_overlay(void);
+static void menu_draw_pane(int depth);
 static int  menu_handle_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed);
 static int  menu_handle_key(uint16_t key, int up);
 static int  menu_try_accel(uint16_t key, uint16_t mods);
@@ -2018,6 +2026,12 @@ int ui_shutdown(void)
     g_flash_win = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     cursor_enable(false);
+    for (i = 0; i < UI_MENU_DEPTH_MAX; i++) {
+        if (g_menu_save[i].buf) {
+            kfree(g_menu_save[i].buf);
+            g_menu_save[i].buf = NULL;
+        }
+    }
     for (i = 0; i < UI_WIN_MAX; i++) {
         menu_free_win(i + 1);
         g_wins[i].used = false;
@@ -2311,6 +2325,84 @@ static void drag_draw_outline(void)
     g_drag_outline = 1;
 }
 
+/* Fast-blit an unoccluded, clean window from old_r to its new position in g_back,
+ * exposing only the newly uncovered strip (old_r - new_r). Returns 1 if handled. */
+static int win_move_blit_fast(int win, ui_win_t *w, const gfx_rect_t *old_r)
+{
+    uint8_t *back = gfx_back_base();
+    fb_info_t *fb = gfx_fb();
+    gfx_rect_t new_r;
+    gfx_rect_t uncovered[4];
+    int nu, i;
+
+    if (!back || !w || w->minimized || w->shaded || w->dirty_on || w->chrome_dirty)
+        return 0;
+    if (fb->stride == 0 || fb->stride > 128)
+        return 0;
+    win_damage_rect(w, &new_r);
+    if (old_r->w != new_r.w || old_r->h != new_r.h)
+        return 0;
+    if (old_r->x < 0 || old_r->y < 0 ||
+        old_r->x + old_r->w > (int)fb->width ||
+        old_r->y + old_r->h > (int)fb->height)
+        return 0;
+    if (new_r.x < 0 || new_r.y < 0 ||
+        new_r.x + new_r.w > (int)fb->width ||
+        new_r.y + new_r.h > (int)fb->height)
+        return 0;
+
+    /* Both old and new rects must be completely unoccluded */
+    if (build_visible_pieces(win, old_r) != 1 ||
+        g_pieces[0].x != old_r->x || g_pieces[0].y != old_r->y ||
+        g_pieces[0].w != old_r->w || g_pieces[0].h != old_r->h)
+        return 0;
+    if (build_visible_pieces(win, &new_r) != 1 ||
+        g_pieces[0].x != new_r.x || g_pieces[0].y != new_r.y ||
+        g_pieces[0].w != new_r.w || g_pieces[0].h != new_r.h)
+        return 0;
+
+    if (new_r.x == old_r->x) {
+        int step = (new_r.y > old_r->y) ? -1 : 1;
+        int sy0 = (step < 0) ? (old_r->y + old_r->h - 1) : old_r->y;
+        int dy0 = (step < 0) ? (new_r.y + new_r.h - 1) : new_r.y;
+        fb_copy_rect_asm(back, back, fb->stride,
+                         (uint32_t)old_r->x, (uint32_t)dy0, (uint32_t)sy0,
+                         (uint32_t)old_r->w, (uint32_t)old_r->h,
+                         step * (int32_t)fb->stride);
+    } else {
+        uint8_t rowbuf[128];
+        int step = (new_r.y > old_r->y) ? -1 : 1;
+        int sy = (step < 0) ? (old_r->y + old_r->h - 1) : old_r->y;
+        int dy = (step < 0) ? (new_r.y + new_r.h - 1) : new_r.y;
+        int row;
+        fb_bitblt_req_t req;
+
+        req.dst = back;
+        req.src = rowbuf;
+        req.dst_stride = fb->stride;
+        req.src_stride = fb->stride;
+        req.dx = (uint16_t)new_r.x;
+        req.sx = (uint16_t)old_r->x;
+        req.sy = 0;
+        req.w = (uint16_t)old_r->w;
+        req.h = 1;
+        req.mode = GFX_BLIT_COPY;
+        for (row = 0; row < old_r->h; row++) {
+            kmemcpy(rowbuf, back + (uint32_t)sy * fb->stride, fb->stride);
+            req.dy = (uint16_t)dy;
+            fb_bitblt_asm(&req);
+            sy += step;
+            dy += step;
+        }
+    }
+
+    gfx_queue_present(new_r.x, new_r.y, new_r.w, new_r.h);
+    nu = rect_subtract(old_r, &new_r, uncovered);
+    for (i = 0; i < nu; i++)
+        expose_screen_rect(&uncovered[i]);
+    return 1;
+}
+
 int ui_win_move(int win, int x, int y)
 {
     ui_win_t *w = win_get(win);
@@ -2320,13 +2412,16 @@ int ui_win_move(int win, int x, int y)
         return -1;
     win_damage_rect(w, &old_r);
     win_clamp_pos(w, x, y);
-    expose_screen_rect(&old_r);
     if (w->shaded) {
+        expose_screen_rect(&old_r);
         redraw_title_only(win);
-    } else {
-        damage_win(w);
-        post_redraw();
+        return 0;
     }
+    if (win_move_blit_fast(win, w, &old_r))
+        return 0;
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    post_redraw();
     return 0;
 }
 
@@ -2420,6 +2515,41 @@ int ui_win_invalidate(int win, const gfx_rect_t *r)
     }
     post_redraw();
     return 0;
+}
+
+int ui_win_xor_rect(int win, const gfx_rect_t *r)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t view, sr;
+
+    if (!w || !cur || w->pid != cur->pid || !r)
+        return -1;
+    if (w->minimized || w->shaded)
+        return 0;
+    win_view_screen(w, &view);
+    sr.x = (int16_t)(view.x + r->x - w->scroll_x);
+    sr.y = (int16_t)(view.y + r->y - w->scroll_y);
+    sr.w = r->w;
+    sr.h = r->h;
+    if (!rect_intersect(&sr, &sr, &view))
+        return 0;
+
+    if (!w->dirty_on && !w->chrome_dirty && !win_is_dimmed(win)) {
+        ui_gui_lock();
+        if (build_visible_pieces(win, &sr) == 1 &&
+            g_pieces[0].x == sr.x && g_pieces[0].y == sr.y &&
+            g_pieces[0].w == sr.w && g_pieces[0].h == sr.h) {
+            gfx_set_origin(0, 0);
+            gfx_reset_clip();
+            gfx_invert_rect(sr.x, sr.y, sr.w, sr.h);
+            gfx_present_rect(sr.x, sr.y, sr.w, sr.h);
+            ui_gui_unlock();
+            return 0;
+        }
+        ui_gui_unlock();
+    }
+    return ui_win_invalidate(win, r);
 }
 
 int ui_win_set_flags(int win, uint32_t flags)
@@ -3866,16 +3996,143 @@ static void menu_layout_pane(int depth, int x, int y, int nitems, ui_mi_store_t 
     }
 }
 
+static void menu_save_under(int depth)
+{
+    uint8_t *back = gfx_back_base();
+    fb_info_t *fb = gfx_fb();
+    int x, y, w, h, bx0, bx1, bspan, row;
+    uint8_t *buf;
+
+    if (depth < 0 || depth >= UI_MENU_DEPTH_MAX)
+        return;
+    if (g_menu_save[depth].buf) {
+        kfree(g_menu_save[depth].buf);
+        g_menu_save[depth].buf = NULL;
+    }
+    if (!back || !fb->stride)
+        return;
+    x = g_menu_pane[depth].x;
+    y = g_menu_pane[depth].y;
+    w = g_menu_pane[depth].w + 1;
+    h = g_menu_pane[depth].h + 1;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)fb->width) w = (int)fb->width - x;
+    if (y + h > (int)fb->height) h = (int)fb->height - y;
+    if (w <= 0 || h <= 0)
+        return;
+    bx0 = x >> 3;
+    bx1 = (x + w - 1) >> 3;
+    bspan = bx1 - bx0 + 1;
+    buf = (uint8_t *)kmalloc((uint32_t)bspan * (uint32_t)h);
+    if (!buf)
+        return;
+    for (row = 0; row < h; row++) {
+        kmemcpy(buf + (uint32_t)row * (uint32_t)bspan,
+                back + (uint32_t)(y + row) * fb->stride + (uint32_t)bx0,
+                (uint32_t)bspan);
+    }
+    g_menu_save[depth].buf = buf;
+    g_menu_save[depth].bx0 = (uint16_t)bx0;
+    g_menu_save[depth].bspan = (uint16_t)bspan;
+    g_menu_save[depth].y0 = (uint16_t)y;
+    g_menu_save[depth].h = (uint16_t)h;
+}
+
+static int menu_restore_under(int depth)
+{
+    uint8_t *back = gfx_back_base();
+    fb_info_t *fb = gfx_fb();
+    menu_save_t *sv;
+    int row;
+
+    if (depth < 0 || depth >= UI_MENU_DEPTH_MAX)
+        return 0;
+    sv = &g_menu_save[depth];
+    if (!sv->buf)
+        return 0;
+    if (back && fb->stride) {
+        for (row = 0; row < (int)sv->h; row++) {
+            kmemcpy(back + (uint32_t)(sv->y0 + row) * fb->stride + (uint32_t)sv->bx0,
+                    sv->buf + (uint32_t)row * (uint32_t)sv->bspan,
+                    (uint32_t)sv->bspan);
+        }
+        gfx_present_rect((int)sv->bx0 << 3, (int)sv->y0,
+                         (int)sv->bspan << 3, (int)sv->h);
+    }
+    kfree(sv->buf);
+    sv->buf = NULL;
+    return back ? 1 : 0;
+}
+
+static void menu_xor_item(int depth, int item)
+{
+    int ih, iy;
+    gfx_rect_t *pane;
+    ui_mi_store_t *it;
+
+    if (depth < 0 || depth >= g_menu_depth)
+        return;
+    if (item < 0 || item >= g_menu_nitems[depth])
+        return;
+    it = &g_menu_items[depth][item];
+    if (it->flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+        return;
+    ih = menu_item_h();
+    iy = menu_item_top(depth, item);
+    pane = &g_menu_pane[depth];
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    gfx_invert_rect(pane->x + 1, iy, pane->w - 2, ih);
+    gfx_present_rect(pane->x + 1, iy, pane->w - 2, ih);
+}
+
+static void menu_xor_strip_title(int win, int idx)
+{
+    ui_win_t *w = win_get(win);
+    ui_win_menus_t *m = win_menus(w);
+    int bw, th, my, mx, i, tw, saved_font;
+    gfx_rect_t tr;
+
+    if (!w || !m || idx < 0 || idx >= (int)m->nmenus || !win_menu_visible(w))
+        return;
+    bw = win_border_w(w);
+    th = win_title_h(w);
+    if (th <= 0)
+        return;
+    saved_font = gfx_get_font();
+    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+    my = w->y + bw + th + 1;
+    mx = w->x + bw + UI_TITLE_PAD_X;
+    for (i = 0; i < idx; i++)
+        mx += gfx_measure_text(m->menus[i].title) + 12;
+    tw = gfx_measure_text(m->menus[idx].title);
+    gfx_set_font(saved_font);
+    tr.x = (int16_t)(mx - 3);
+    tr.y = (int16_t)(my + 1);
+    tr.w = (int16_t)(tw + 6);
+    tr.h = (int16_t)(UI_MENU_H - 2);
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    gfx_invert_rect(tr.x, tr.y, tr.w, tr.h);
+    gfx_present_rect(tr.x, tr.y, tr.w, tr.h);
+}
+
 static void menu_close_from(int depth)
 {
     int i;
+    int need_redraw = 0;
     if (depth < 0)
         depth = 0;
-    for (i = depth; i < g_menu_depth; i++) {
-        gfx_rect_t r = g_menu_pane[i];
-        r.w = (int16_t)(r.w + 1);
-        r.h = (int16_t)(r.h + 1);
-        expose_screen_rect(&r);
+    /* Restore from topmost submenu down so overlapping panes recover cleanly */
+    for (i = g_menu_depth - 1; i >= depth; i--) {
+        if (!menu_restore_under(i)) {
+            gfx_rect_t r = g_menu_pane[i];
+            r.w = (int16_t)(r.w + 1);
+            r.h = (int16_t)(r.h + 1);
+            expose_screen_rect(&r);
+            need_redraw = 1;
+        }
         g_menu_items[i] = NULL;
         g_menu_nitems[i] = 0;
         g_menu_hover_at[i] = -1;
@@ -3886,7 +4143,8 @@ static void menu_close_from(int depth)
         g_menu_drop = g_menu_pane[0];
         g_menu_hover = g_menu_hover_at[0];
     }
-    post_redraw();
+    if (need_redraw)
+        post_redraw();
 }
 
 static void menu_open_submenu(int depth, int item)
@@ -3916,6 +4174,12 @@ static void menu_open_submenu(int depth, int item)
         x = g_menu_pane[depth].x - g_menu_pane[depth + 1].w + 2;
         menu_layout_pane(depth + 1, x, y, it->nsub, it->sub);
     }
+    menu_save_under(depth + 1);
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    menu_draw_pane(depth + 1);
+    gfx_present_rect(g_menu_pane[depth + 1].x, g_menu_pane[depth + 1].y,
+                     g_menu_pane[depth + 1].w + 1, g_menu_pane[depth + 1].h + 1);
 }
 
 static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
@@ -3926,6 +4190,7 @@ static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
     int my;
     int mx;
     int i;
+    int saved_font;
 
     (void)win;
     if (!m || !win_menu_visible(w) || th <= 0)
@@ -3935,13 +4200,18 @@ static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
         return -1;
     if (x < w->x || x >= w->x + w->w)
         return -1;
+    saved_font = gfx_get_font();
+    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
     mx = w->x + bw + UI_TITLE_PAD_X;
     for (i = 0; i < (int)m->nmenus; i++) {
         int tw = gfx_measure_text(m->menus[i].title);
-        if (x >= mx - 3 && x < mx + tw + 6)
+        if (x >= mx - 3 && x < mx + tw + 6) {
+            gfx_set_font(saved_font);
             return i;
+        }
         mx += tw + 12;
     }
+    gfx_set_font(saved_font);
     return -1;
 }
 
@@ -3987,34 +4257,22 @@ static int menu_hit(int16_t x, int16_t y, int *depth_out, int *item_out)
     return 0;
 }
 
-static void menu_present_panes(void)
-{
-    int d;
-    for (d = 0; d < g_menu_depth; d++) {
-        gfx_rect_t r = g_menu_pane[d];
-        r.w = (int16_t)(r.w + 1);
-        r.h = (int16_t)(r.h + 1);
-        gfx_queue_present(r.x, r.y, r.w, r.h);
-    }
-}
-
 static void menu_close(void)
 {
-    int win;
-    ui_win_t *w;
+    int win, idx, kind;
     if (!g_menu_open)
         return;
     win = g_menu_win;
+    idx = g_menu_idx;
+    kind = g_menu_open;
     menu_close_from(0);
     g_menu_open = 0;
     g_menu_win = 0;
     g_menu_idx = -1;
     g_menu_hover = -1;
     g_menu_depth = 0;
-    w = win_get(win);
-    if (w)
-        damage_win(w);
-    post_redraw();
+    if (kind == 1 && idx >= 0)
+        menu_xor_strip_title(win, idx);
 }
 
 static void menu_draw_pane(int depth)
@@ -4039,11 +4297,9 @@ static void menu_draw_pane(int depth)
             iy += 5;
             continue;
         }
-        if (hot)
-            gfx_fill_rect(pane->x + 1, iy, pane->w - 2, ih, GFX_PAT_BLACK);
         if (it->flags & UI_MI_CHECKED)
-            gfx_draw_text(pane->x + 4, iy + (ih - font_h) / 2, "*", hot);
-        gfx_draw_text(pane->x + 12, iy + (ih - font_h) / 2, it->label, hot);
+            gfx_draw_text(pane->x + 4, iy + (ih - font_h) / 2, "*", 0);
+        gfx_draw_text(pane->x + 12, iy + (ih - font_h) / 2, it->label, 0);
         if (it->nsub > 0) {
             int ax = pane->x + pane->w - 8;
             int ay = iy + ih / 2;
@@ -4052,30 +4308,18 @@ static void menu_draw_pane(int depth)
             gfx_hline(ax, ay, 3);
             gfx_hline(ax, ay + 1, 2);
             gfx_hline(ax, ay + 2, 1);
-            if (hot)
-                gfx_invert_rect(ax, ay - 2, 3, 5);
         }
+        if (hot)
+            gfx_invert_rect(pane->x + 1, iy, pane->w - 2, ih);
         iy += ih;
     }
-}
-
-static void menu_draw_overlay(void)
-{
-    int d;
-    if (!g_menu_open || g_menu_depth <= 0)
-        return;
-    gfx_set_origin(0, 0);
-    gfx_reset_clip();
-    for (d = 0; d < g_menu_depth; d++)
-        menu_draw_pane(d);
-    menu_present_panes();
 }
 
 static void menu_open_dropdown(int win, int idx)
 {
     ui_win_t *w = win_get(win);
     ui_win_menus_t *m = win_menus(w);
-    int bw, th, mx, i, x, y;
+    int bw, th, mx, i, x, y, saved_font;
 
     if (!w || !m || idx < 0 || idx >= (int)m->nmenus)
         return;
@@ -4083,9 +4327,12 @@ static void menu_open_dropdown(int win, int idx)
         menu_close();
     bw = win_border_w(w);
     th = win_title_h(w);
+    saved_font = gfx_get_font();
+    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
     mx = w->x + bw + UI_TITLE_PAD_X;
     for (i = 0; i < idx; i++)
         mx += gfx_measure_text(m->menus[i].title) + 12;
+    gfx_set_font(saved_font);
     x = mx - 3;
     y = w->y + bw + th + 1 + UI_MENU_H + 1;
     g_menu_open = 1;
@@ -4093,10 +4340,14 @@ static void menu_open_dropdown(int win, int idx)
     g_menu_idx = idx;
     g_menu_hover = -1;
     g_menu_depth = 1;
+    menu_xor_strip_title(win, idx);
     menu_layout_pane(0, x, y, m->menus[idx].nitems, m->menus[idx].items);
-    damage_win(w);
-    post_redraw();
-    menu_draw_overlay();
+    menu_save_under(0);
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    menu_draw_pane(0);
+    gfx_present_rect(g_menu_pane[0].x, g_menu_pane[0].y,
+                     g_menu_pane[0].w + 1, g_menu_pane[0].h + 1);
 }
 
 static void menu_open_context(int win, int16_t x, int16_t y)
@@ -4113,7 +4364,12 @@ static void menu_open_context(int win, int16_t x, int16_t y)
     g_menu_hover = -1;
     g_menu_depth = 1;
     menu_layout_pane(0, x, y, m->ctx_n, m->ctx);
-    menu_draw_overlay();
+    menu_save_under(0);
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    menu_draw_pane(0);
+    gfx_present_rect(g_menu_pane[0].x, g_menu_pane[0].y,
+                     g_menu_pane[0].w + 1, g_menu_pane[0].h + 1);
 }
 
 static void menu_activate_item(int depth, int item)
@@ -4131,7 +4387,6 @@ static void menu_activate_item(int depth, int item)
         return;
     if (it->nsub > 0) {
         menu_open_submenu(depth, item);
-        menu_draw_overlay();
         return;
     }
     kmemset(&ev, 0, sizeof(ev));
@@ -4196,12 +4451,10 @@ static int menu_handle_key(uint16_t key, int up)
     if (up)
         return 0;
     if (g_menu_open && key == UI_KEY_ESC) {
-        if (g_menu_depth > 1) {
+        if (g_menu_depth > 1)
             menu_close_from(g_menu_depth - 1);
-            menu_draw_overlay();
-        } else {
+        else
             menu_close();
-        }
         return 1;
     }
     return 0;
@@ -4221,22 +4474,31 @@ static int menu_handle_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, 
     hit = menu_hit(x, y, &depth, &item);
 
     if (moved && hit) {
-        int changed = (item != g_menu_hover_at[depth]);
+        int old_item = g_menu_hover_at[depth];
         int is_sub = (item >= 0 && g_menu_items[depth][item].nsub > 0);
 
-        g_menu_hover_at[depth] = item;
-        if (depth == 0)
-            g_menu_hover = item;
+        if (item != old_item) {
+            if (old_item >= 0)
+                menu_xor_item(depth, old_item);
+            g_menu_hover_at[depth] = item;
+            if (depth == 0)
+                g_menu_hover = item;
+            if (item >= 0)
+                menu_xor_item(depth, item);
+        }
         if (is_sub) {
-            int before = g_menu_depth;
             menu_open_submenu(depth, item);
-            if (changed || g_menu_depth != before)
-                menu_draw_overlay();
         } else if (g_menu_depth > depth + 1) {
             menu_close_from(depth + 1);
-            menu_draw_overlay();
-        } else if (changed) {
-            menu_draw_overlay();
+        }
+    } else if (moved && !hit && g_menu_depth > 0) {
+        int leaf = g_menu_depth - 1;
+        int old_item = g_menu_hover_at[leaf];
+        if (old_item >= 0) {
+            menu_xor_item(leaf, old_item);
+            g_menu_hover_at[leaf] = -1;
+            if (leaf == 0)
+                g_menu_hover = -1;
         }
     }
 
@@ -4363,7 +4625,6 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
             if (w) {
                 drag_clamp(w, x - g_drag_dx, y - g_drag_dy, &nx, &ny);
                 if (nx != g_drag_x || ny != g_drag_y) {
-                    drag_erase_outline();
                     g_drag_x = nx;
                     g_drag_y = ny;
                     drag_draw_outline();
@@ -4409,7 +4670,6 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 if (ny + nh > wa.y + wa.h) nh = wa.y + wa.h - ny;
                 if ((int16_t)nx != g_drag_x || (int16_t)ny != g_drag_y ||
                     (int16_t)nw != g_drag_w || (int16_t)nh != g_drag_h) {
-                    drag_erase_outline();
                     g_drag_x = (int16_t)nx;
                     g_drag_y = (int16_t)ny;
                     g_drag_w = (int16_t)nw;
@@ -4621,11 +4881,12 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                     win_damage_rect(w, &old_r);
                     w->maximized = 0;
                     win_clamp_pos(w, g_drag_x, g_drag_y);
-                    expose_screen_rect(&old_r);
                     if (w->shaded) {
+                        expose_screen_rect(&old_r);
                         redraw_title_only(dw);
                         post_redraw();
-                    } else {
+                    } else if (!win_move_blit_fast(dw, w, &old_r)) {
+                        expose_screen_rect(&old_r);
                         damage_win(w);
                         post_redraw();
                     }
@@ -4724,9 +4985,13 @@ static void ui_pump_input(void)
 
 static void ui_flush_frame(void)
 {
-    if (g_menu_open)
-        menu_draw_overlay();
     gfx_flush_present();
+}
+
+static int cur_redraw_queued(void)
+{
+    ui_client_t *c = ui_client_cur();
+    return c ? (int)c->redraw_queued : g_redraw_queued;
 }
 
 int ui_poll_event(ui_event_t *out)
@@ -4735,10 +5000,10 @@ int ui_poll_event(ui_event_t *out)
         return -1;
     cursor_commit();
     ui_gui_lock();
-    if (g_frame_depth == 0 && !g_redraw_queued)
+    if (g_frame_depth == 0 && !cur_redraw_queued())
         ui_flush_frame();
     ui_pump_input();
-    if (g_frame_depth == 0 && !g_redraw_queued)
+    if (g_frame_depth == 0 && !cur_redraw_queued())
         ui_flush_frame();
     ui_gui_unlock();
     if (!ev_pop(out)) {
@@ -4781,24 +5046,21 @@ int ui_wait_event(ui_event_t *out)
     ui_client_t *c;
     if (!out)
         return -1;
+    c = ui_client_cur();
     for (;;) {
-        /* Let a runnable shell/peer run even if this GUI task is busy. */
-        proc_yield();
         cursor_commit();
         ui_gui_lock();
-        if (g_frame_depth == 0 && !g_redraw_queued)
+        if (g_frame_depth == 0 && !cur_redraw_queued())
             ui_flush_frame();
         ui_pump_input();
-        if (g_frame_depth == 0 && !g_redraw_queued)
+        if (g_frame_depth == 0 && !cur_redraw_queued())
             ui_flush_frame();
         ui_gui_unlock();
         if (ev_pop(out)) {
             if (out->type == UI_EV_MOUSE_MOVE)
                 cursor_move_delivered();
-            proc_yield();
             return 1;
         }
-        c = ui_client_cur();
         if (c)
             c->waiting = 1;
         if (ev_pop(out)) {
@@ -4806,7 +5068,6 @@ int ui_wait_event(ui_event_t *out)
                 c->waiting = 0;
             if (out->type == UI_EV_MOUSE_MOVE)
                 cursor_move_delivered();
-            proc_yield();
             return 1;
         }
         /* Block until input/redraw/timer wake instead of polling every VBL. */
@@ -5033,15 +5294,74 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         }
     }
 
-    win_damage_rect(w, &old_r);
-    win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
-    expose_screen_rect(&old_r);
-    damage_win(w);
-    if (had_strip != win_menu_visible(w))
+    if (had_strip != win_menu_visible(w)) {
+        win_damage_rect(w, &old_r);
+        win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
+        expose_screen_rect(&old_r);
+        damage_win(w);
         post_content_resize(win);
-    post_redraw();
-    redraw_title_only(win);
+        post_redraw();
+        redraw_title_only(win);
+    } else if (win_menu_visible(w)) {
+        /* Strip height unchanged: only repaint the title+menu strip chrome */
+        int bw = win_border_w(w);
+        int th = win_title_h(w);
+        gfx_rect_t sr;
+        int p, n;
+        sr.x = w->x;
+        sr.y = (int16_t)(w->y + bw + th + 1);
+        sr.w = w->w;
+        sr.h = (int16_t)(UI_MENU_H + 1);
+        n = build_visible_pieces(win, &sr);
+        gfx_set_origin(0, 0);
+        for (p = 0; p < n; p++) {
+            gfx_set_clip(&g_pieces[p]);
+            draw_window(w, win, 0);
+            gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                              g_pieces[p].w, g_pieces[p].h);
+        }
+        gfx_reset_clip();
+    }
     return 0;
+}
+
+static int menu_set_flags_walk(ui_mi_store_t *items, int n, uint16_t item_id, uint16_t flags)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        if (items[i].id == item_id && !(items[i].flags & UI_MI_SEPARATOR)) {
+            items[i].flags = (uint16_t)(flags & (UI_MI_DISABLED | UI_MI_CHECKED));
+            return 1;
+        }
+        if (items[i].sub && items[i].nsub > 0) {
+            if (menu_set_flags_walk(items[i].sub, items[i].nsub, item_id, flags))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+int ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    ui_win_menus_t *store;
+    int i;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    store = win_menus(w);
+    if (!store)
+        return -1;
+    for (i = 0; i < (int)store->nmenus; i++) {
+        if (menu_set_flags_walk(store->menus[i].items, store->menus[i].nitems, item_id, flags))
+            return 0;
+    }
+    if (store->ctx_n > 0) {
+        if (menu_set_flags_walk(store->ctx, store->ctx_n, item_id, flags))
+            return 0;
+    }
+    return -1;
 }
 
 int ui_win_menu_show(int win, int visible)

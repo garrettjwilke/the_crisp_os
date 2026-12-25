@@ -29,12 +29,20 @@ static int g_drag_over = -1;
 static int g_dock_w;
 static int g_dock_h;
 static int g_dock_x;
+static int g_cw;
+static int g_ch;
+static int g_font_h;
+static int g_last_cursor = -1;
+static uint8_t g_pin_avail[CRISP_DOCK_MAX];
 static int g_run_sig;
 
 static int font_h(void)
 {
-    int h = gfx_font_height();
-    return h > 0 ? h : 8;
+    if (g_font_h <= 0) {
+        int h = gfx_font_height();
+        g_font_h = h > 0 ? h : 8;
+    }
+    return g_font_h;
 }
 
 static int label_h(void)
@@ -155,11 +163,10 @@ static int pin_has_name(char pins[][CRISP_APP_PATH], int n, const char *name)
     return 0;
 }
 
-static void add_ent(const char *path, int pinned)
+static void add_ent(const char *path, int pinned, int avail_cached)
 {
     dock_ent_t *e;
     const char *nm;
-    struct stat st;
 
     if (g_nents >= (int)(sizeof(g_ents) / sizeof(g_ents[0])))
         return;
@@ -171,7 +178,20 @@ static void add_ent(const char *path, int pinned)
     strncpy(e->path, path, sizeof(e->path) - 1);
     strncpy(e->name, nm, sizeof(e->name) - 1);
     e->pinned = pinned ? 1 : 0;
-    e->avail = (stat(path, &st) == 0) ? 1 : 0;
+    if (avail_cached >= 0) {
+        e->avail = (uint8_t)avail_cached;
+    } else {
+        struct stat st;
+        e->avail = (stat(path, &st) == 0) ? 1 : 0;
+    }
+}
+
+static void refresh_pin_avail(void)
+{
+    int i;
+    struct stat st;
+    for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++)
+        g_pin_avail[i] = (stat(g_pins[i], &st) == 0) ? 1 : 0;
 }
 
 static void load_pins_once(void)
@@ -186,6 +206,7 @@ static void load_pins_once(void)
         g_npins = 3;
         crisp_dock_save(g_pins, g_npins);
     }
+    refresh_pin_avail();
     g_pins_loaded = 1;
 }
 
@@ -207,7 +228,7 @@ static void dock_sync(void)
     load_pins_once();
     g_nents = 0;
     for (i = 0; i < np; i++)
-        add_ent(pins[i], 1);
+        add_ent(pins[i], 1, g_edit ? -1 : (int)g_pin_avail[i]);
 
     n = ui_session_list(wins, 16);
     if (n < 0)
@@ -223,7 +244,7 @@ static void dock_sync(void)
             if (g_edit)
                 continue;
             snprintf(path, sizeof(path), "/bin/%s", wins[i].app);
-            add_ent(path, 0);
+            add_ent(path, 0, 1);
             slot = find_ent_name(wins[i].app);
         }
         if (slot < 0)
@@ -315,10 +336,13 @@ void dock_place(void)
     } else {
         g_dock = ui_win_create(&d);
     }
+    g_cw = w - 2;
+    g_ch = h - 2;
 }
 
 void dock_create(void)
 {
+    g_font_h = 0;
     load_pins_once();
     dock_rebuild();
     dock_place();
@@ -326,10 +350,9 @@ void dock_create(void)
 
 static void content_size(int *cw, int *ch)
 {
-    gfx_rect_t c;
-    if (g_dock > 0 && ui_win_content(g_dock, &c) == 0 && c.w > 0 && c.h > 0) {
-        *cw = c.w;
-        *ch = c.h;
+    if (g_cw > 0 && g_ch > 0) {
+        *cw = g_cw;
+        *ch = g_ch;
         return;
     }
     *cw = dock_width();
@@ -498,11 +521,42 @@ static void invalidate_dock(void)
         ui_win_invalidate(g_dock, 0);
 }
 
+static void invalidate_label_text(void)
+{
+    gfx_rect_t lab, btn, lr;
+    if (g_dock <= 0)
+        return;
+    label_rect(&lab);
+    edit_btn_rect(&btn);
+    lr.x = (int16_t)(lab.x + 1);
+    lr.y = (int16_t)(lab.y + 1);
+    lr.w = (int16_t)(btn.x - lab.x - 2);
+    lr.h = (int16_t)(lab.h - 2);
+    if (lr.w > 0 && lr.h > 0)
+        ui_win_invalidate(g_dock, &lr);
+}
+
 static void set_hot(int h)
 {
-    if (h == g_hot)
+    int old = g_hot;
+    if (h == old)
         return;
     g_hot = h;
+    if (g_dock <= 0)
+        return;
+    if (!g_edit) {
+        gfx_rect_t r;
+        if (old >= 0 && old < g_nents && old != g_held) {
+            slot_rect(old, &r);
+            ui_win_xor_rect(g_dock, &r);
+        }
+        if (h >= 0 && h < g_nents && h != g_held) {
+            slot_rect(h, &r);
+            ui_win_xor_rect(g_dock, &r);
+        }
+        invalidate_label_text();
+        return;
+    }
     invalidate_dock();
 }
 
@@ -512,8 +566,7 @@ void dock_clear_hot(void)
         return;
     if (g_hot < 0 && g_held < 0)
         return;
-    g_hot = -1;
-    invalidate_dock();
+    set_hot(-1);
 }
 
 void dock_draw(void)
@@ -533,6 +586,8 @@ void dock_draw(void)
     }
     cw = c.w;
     ch = c.h;
+    g_cw = cw;
+    g_ch = ch;
     do {
         gfx_rect_t fill = { 0, 0, (int16_t)cw, (int16_t)ch };
         gfx_fill_rect(&fill, GFX_PAT_WHITE);
@@ -714,6 +769,7 @@ static void edit_exit(int save)
         g_npins = g_nedit;
         for (i = 0; i < g_npins; i++)
             strncpy(g_pins[i], g_edit_pins[i], CRISP_APP_PATH - 1);
+        refresh_pin_avail();
         crisp_dock_save(g_pins, g_npins);
     }
     g_edit = 0;
@@ -900,8 +956,12 @@ void dock_event(const ui_event_t *ev)
         hit = -1;
 
     if (ev->type == UI_EV_MOUSE_MOVE) {
+        int cur = hit >= 0 ? UI_CURSOR_HAND : UI_CURSOR_ARROW;
         set_hot(hit);
-        ui_set_cursor(hit >= 0 ? UI_CURSOR_HAND : UI_CURSOR_ARROW);
+        if (cur != g_last_cursor) {
+            g_last_cursor = cur;
+            ui_set_cursor(cur);
+        }
         return;
     }
     if (ev->type == UI_EV_MOUSE_DOWN) {

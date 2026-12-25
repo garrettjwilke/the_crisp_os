@@ -1482,6 +1482,9 @@ fcpy_done:
 
 | void fb_bitblt_asm(const fb_bitblt_req_t *req)
 | 1-bit rectangle blit with arbitrary src/dst x and COPY/OR/XOR/AND/BIC.
+| void fb_bitblt_asm(const fb_bitblt_req_t *req)
+| 1-bit rectangle blit with arbitrary src/dst x and COPY/OR/XOR/AND/BIC.
+| Precomputes head/tail masks and bit shift once before the row loop.
 | Request layout (see crisp.h):
 |   0 dst, 4 src, 8 dst_stride, 10 src_stride,
 |   12 dx, 14 dy, 16 sx, 18 sy, 20 w, 22 h, 24 mode
@@ -1489,158 +1492,720 @@ fcpy_done:
 fb_bitblt_asm:
 	movem.l	%d2-%d7/%a2-%a5,-(%sp)
 	movea.l	44(%sp),%a5		| req
-	movea.l	(%a5),%a2		| dst row
-	movea.l	4(%a5),%a3		| src row
+	movea.l	(%a5),%a2		| dst base
+	movea.l	4(%a5),%a3		| src base
 	moveq	#0,%d6
 	move.w	8(%a5),%d6		| dst_stride
 	moveq	#0,%d7
-	move.w	10(%a5),%d7
-	movea.l	%d7,%a4			| src_stride
-	move.w	14(%a5),%d0		| dy
-	mulu.w	%d6,%d0
-	adda.l	%d0,%a2
-	move.w	18(%a5),%d0		| sy
-	mulu.w	%d7,%d0
-	adda.l	%d0,%a3
+	move.w	10(%a5),%d7		| src_stride
+	movea.l	%d7,%a4			| save src_stride in a4
 	move.w	22(%a5),%d5		| h
 	ble	bblt_done
-	tst.w	20(%a5)
+	move.w	20(%a5),%d1		| w
 	ble	bblt_done
 
-bblt_row:
+	move.w	14(%a5),%d0		| dy
+	mulu.w	%d6,%d0
+	adda.l	%d0,%a2			| dst row 0
+	move.w	18(%a5),%d0		| sy
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a3			| src row 0
+
+	| Compute bx0, nbytes = bx1 - bx0 + 1, head_mask, tail_mask
 	move.w	12(%a5),%d0		| dx
+	move.w	%d0,%d2
+	lsr.w	#3,%d2			| bx0
+	adda.w	%d2,%a2			| &dst_row0[bx0]
+
+	move.w	%d0,%d3
+	add.w	%d1,%d3			| x1 = dx + w
+	move.w	%d3,%d4
+	subq.w	#1,%d4
+	lsr.w	#3,%d4			| bx1
+	sub.w	%d2,%d4			| span = bx1 - bx0 (>= 0)
+
+	moveq	#-1,%d2
 	move.w	%d0,%d1
-	add.w	20(%a5),%d1		| dx + w
+	andi.w	#7,%d1
+	lsr.b	%d1,%d2			| d2.b = head_mask
+
+	moveq	#-1,%d7
+	andi.w	#7,%d3
+	beq.s	bblt_tail_ff
+	moveq	#8,%d1
+	sub.w	%d3,%d1
+	lsl.b	%d1,%d7			| d7.b = tail_mask
+bblt_tail_ff:
+	tst.w	%d4
+	bne.s	bblt_masks_ok
+	and.b	%d7,%d2			| single byte: combine head & tail mask
+bblt_masks_ok:
+	| Pack head_mask (low byte) and tail_mask (next byte) into d7.w:
+	| d7 = (tail_mask << 8) | head_mask
+	lsl.w	#8,%d7
+	move.b	%d2,%d7
+
+	| src_x0 = sx - (dx & 7); shift = src_x0 & 7; sbyte0 = src_x0 >> 3 (signed)
+	move.w	%d0,%d1
+	andi.w	#7,%d1
+	move.w	16(%a5),%d2		| sx
+	sub.w	%d1,%d2			| src_x0 (signed)
+	move.w	%d2,%d3
+	andi.w	#7,%d3			| shift (0..7)
+	asr.w	#3,%d2			| sbyte0 (signed)
+
+	| Save local frame on stack (16 bytes):
+	|   0(%sp).w  = span (bx1 - bx0)
+	|   2(%sp).w  = shift (0..7)
+	|   4(%sp).w  = sbyte0 (signed)
+	|   6(%sp).w  = mode
+	|   8(%sp).w  = src_stride
+	|  10(%sp).w  = masks (hi=tail, lo=head)
+	|  12(%sp).l  = dst_stride
+	subq.l	#8,%sp
+	subq.l	#8,%sp
+	move.w	%d4,0(%sp)
+	move.w	%d3,2(%sp)
+	move.w	%d2,4(%sp)
+	move.w	24(%a5),6(%sp)
+	move.w	10(%a5),8(%sp)
+	move.w	%d7,10(%sp)
+	move.l	%d6,12(%sp)
+
+	| Fast path: mode == COPY (0) and shift == 0 and sbyte0 >= 0
+	tst.w	6(%sp)
+	bne	bblt_gen_entry
+	tst.w	%d3
+	bne	bblt_copy_shift
+	tst.w	%d2
+	bmi	bblt_gen_entry
+
+	| --- Aligned COPY fast path (shift == 0, sbyte0 >= 0) ---
+	adda.w	%d2,%a3			| &src_row0[sbyte0]
+	move.w	%d4,%d1			| span
+	move.b	%d7,%d2			| head_mask
+	move.b	%d2,%d3
+	not.b	%d3			| ~head_mask
+	lsr.w	#8,%d7			| d7.b = tail_mask
+	move.b	%d7,%d6
+	not.b	%d6			| ~tail_mask
+	subq.w	#1,%d5			| h - 1 for dbra
+	tst.w	%d1
+	bne.s	bblt_ac_multi
+bblt_ac_single:
+	move.b	(%a3),%d0
+	and.b	%d2,%d0
+	move.b	(%a2),%d4
+	and.b	%d3,%d4
+	or.b	%d4,%d0
+	move.b	%d0,(%a2)
+	adda.l	12(%sp),%a2
+	adda.l	%a4,%a3
+	dbra	%d5,bblt_ac_single
+	bra	bblt_pop_done
+
+bblt_ac_multi:
+	| d1 = span (>= 1). Interior count = span - 1.
+	subq.w	#1,%d1
+bblt_ac_row:
 	movea.l	%a2,%a0
-	move.w	%d0,%d2
-	lsr.w	#3,%d2
-	adda.w	%d2,%a0			| first dest byte
+	movea.l	%a3,%a1
+	| Head byte
+	move.b	(%a1)+,%d0
+	and.b	%d2,%d0
+	move.b	(%a0),%d4
+	and.b	%d3,%d4
+	or.b	%d4,%d0
+	move.b	%d0,(%a0)+
+	| Interior full bytes
+	move.w	%d1,%d4
+	beq.s	bblt_ac_tail
+	subq.w	#1,%d4
+bblt_ac_mid:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d4,bblt_ac_mid
+bblt_ac_tail:
+	move.b	(%a1),%d0
+	and.b	%d7,%d0
+	move.b	(%a0),%d4
+	and.b	%d6,%d4
+	or.b	%d4,%d0
+	move.b	%d0,(%a0)
+	adda.l	12(%sp),%a2
+	adda.l	%a4,%a3
+	dbra	%d5,bblt_ac_row
+	bra	bblt_pop_done
 
-bblt_byte:
-	cmp.w	%d1,%d0
-	bge	bblt_next_row
+	| --- Shifted COPY fast path (mode == 0, shift != 0) ---
+bblt_copy_shift:
+	| Use general path if single-byte, sbyte0 < 0, or last read reaches src_stride
+	tst.w	%d4
+	beq	bblt_gen_entry
+	tst.w	%d2
+	bmi	bblt_gen_entry
+	move.w	%d2,%d0
+	add.w	%d4,%d0
+	addq.w	#1,%d0
+	cmp.w	8(%sp),%d0
+	bge	bblt_gen_entry
 
-	| Mask bits of this dest byte that lie in [dx, dx+w).
-	moveq	#0,%d7
-	move.w	%d0,%d2
-bblt_mk:
-	cmp.w	%d1,%d2
-	bge.s	bblt_mkdone
-	move.w	%d2,%d3
-	andi.w	#7,%d3
-	neg.w	%d3
-	addq.w	#7,%d3			| 7 - (x & 7)
-	bset	%d3,%d7
-	addq.w	#1,%d2
-	move.w	%d2,%d3
-	andi.w	#7,%d3
-	bne.s	bblt_mk
-bblt_mkdone:
+	adda.w	%d2,%a3			| &src_row0[sbyte0]
+	move.w	%d3,%d6			| shift (1..7)
+	move.b	%d7,%d2			| head_mask
+	lsr.w	#8,%d7			| d7.b = tail_mask
+	subq.w	#1,%d5			| h - 1
+bblt_cs_row:
+	movea.l	%a2,%a0
+	movea.l	%a3,%a1
+	| Head byte
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1),%d0
+	lsl.w	%d6,%d0
+	lsr.w	#8,%d0
+	and.b	%d2,%d0
+	move.b	%d2,%d1
+	not.b	%d1
+	and.b	(%a0),%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)+
+	| Interior full bytes (span - 1)
+	move.w	0(%sp),%d4
+	subq.w	#1,%d4
+	beq.s	bblt_cs_tail
+	subq.w	#1,%d4
+bblt_cs_mid:
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1),%d0
+	lsl.w	%d6,%d0
+	lsr.w	#8,%d0
+	move.b	%d0,(%a0)+
+	dbra	%d4,bblt_cs_mid
+bblt_cs_tail:
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1),%d0
+	lsl.w	%d6,%d0
+	lsr.w	#8,%d0
+	and.b	%d7,%d0
+	move.b	%d7,%d1
+	not.b	%d1
+	and.b	(%a0),%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)
+	adda.l	12(%sp),%a2
+	adda.l	%a4,%a3
+	dbra	%d5,bblt_cs_row
+	bra	bblt_pop_done
 
-	| Extract 8 src bits that map onto this dest byte (pixels byte_x..+7).
-	| src_x = sx + (byte_x - dx)
-	move.w	%d0,%d2
-	andi.w	#0xFFF8,%d2		| byte_x
-	sub.w	12(%a5),%d2
-	add.w	16(%a5),%d2		| src_x for dest byte start
+	| --- General path (all modes, edge cases, negative sbyte0) ---
+bblt_gen_entry:
+	move.w	2(%sp),%d6		| shift (0..7)
+	subq.w	#1,%d5			| h - 1
+bblt_gen_row:
+	movea.l	%a2,%a0			| dst ptr
+	move.w	4(%sp),%d2		| cur sbyte (signed)
+	move.w	0(%sp),%d4		| span (bytes remaining after this)
+	moveq	#0,%d1			| byte index = 0
+bblt_gen_byte:
+	| Determine mask in d7.b
+	tst.w	%d1
+	bne.s	bblt_gn_not_head
+	move.b	11(%sp),%d7		| head_mask (low byte of 10(%sp))
+	bra.s	bblt_gn_got_mask
+bblt_gn_not_head:
+	tst.w	%d4
+	bne.s	bblt_gn_full_mask
+	move.b	10(%sp),%d7		| tail_mask (high byte of 10(%sp))
+	bra.s	bblt_gn_got_mask
+bblt_gn_full_mask:
+	moveq	#-1,%d7
+bblt_gn_got_mask:
+	| Extract 8 source bits for this dest byte into d3.b
 	moveq	#0,%d3
 	tst.w	%d2
-	bmi.s	bblt_src_neg
-	move.w	%d5,-(%sp)		| preserve row count
-	move.w	%d2,%d4
-	lsr.w	#3,%d4
-	movea.l	%a3,%a1
-	adda.w	%d4,%a1
-	move.b	(%a1),%d3
+	bmi.s	bblt_gn_hi0
+	cmp.w	8(%sp),%d2
+	bge.s	bblt_gn_hi0
+	move.b	(%a3,%d2.w),%d3
+bblt_gn_hi0:
+	tst.w	%d6
+	beq.s	bblt_gn_got_src
 	lsl.w	#8,%d3
-	move.w	%d2,%d4
-	andi.w	#7,%d4
-	beq.s	bblt_src_shift
-	| Fetch the next source byte only when a needed pixel lands in it.
-	move.w	%d1,%d5
-	subq.w	#1,%d5			| last dest x in the blit
-	move.w	%d0,%d4
-	ori.w	#7,%d4			| last x in this dest byte
-	cmp.w	%d4,%d5
-	ble.s	bblt_src_last
-	move.w	%d4,%d5
-bblt_src_last:
-	move.w	%d0,%d4
-	andi.w	#0xFFF8,%d4
-	sub.w	%d4,%d5
-	add.w	%d2,%d5			| last src x used by this dest byte
-	move.w	%d2,%d4
-	lsr.w	#3,%d4
-	lsr.w	#3,%d5
-	cmp.w	%d4,%d5
-	ble.s	bblt_src_noshift2
-	move.b	1(%a1),%d3
-bblt_src_noshift2:
-	move.w	%d2,%d4
-	andi.w	#7,%d4
-bblt_src_shift:
-	lsl.w	%d4,%d3
+	move.w	%d2,%d0
+	addq.w	#1,%d0
+	bmi.s	bblt_gn_lo0
+	cmp.w	8(%sp),%d0
+	bge.s	bblt_gn_lo0
+	move.b	(%a3,%d0.w),%d3
+bblt_gn_lo0:
+	lsl.w	%d6,%d3
 	lsr.w	#8,%d3
-	move.w	(%sp)+,%d5
-	bra.s	bblt_got_src
-bblt_src_neg:
-	| Dest-byte start is left of the source origin; unused bits stay 0.
-	move.b	(%a3),%d3
-	neg.w	%d2
-	lsr.w	%d2,%d3
-bblt_got_src:
-
-	move.b	(%a0),%d4		| dest byte
-	move.w	24(%a5),%d2		| mode
-	tst.w	%d2
-	beq.s	bblt_copy
-	cmpi.w	#1,%d2
-	beq.s	bblt_or
-	cmpi.w	#2,%d2
-	beq.s	bblt_xor
-	cmpi.w	#3,%d2
-	beq.s	bblt_and
+bblt_gn_got_src:
+	move.b	(%a0),%d0		| dest byte
+	tst.w	6(%sp)
+	beq.s	bblt_gn_copy
+	cmpi.w	#1,6(%sp)
+	beq.s	bblt_gn_or
+	cmpi.w	#2,6(%sp)
+	beq.s	bblt_gn_xor
+	cmpi.w	#3,6(%sp)
+	beq.s	bblt_gn_and
+	| BIC
 	and.b	%d7,%d3
 	not.b	%d3
-	and.b	%d3,%d4
-	bra.s	bblt_store
-bblt_copy:
-	move.b	%d7,%d2
-	not.b	%d2
-	and.b	%d2,%d4
+	and.b	%d3,%d0
+	bra.s	bblt_gn_store
+bblt_gn_copy:
 	and.b	%d7,%d3
-	or.b	%d3,%d4
-	bra.s	bblt_store
-bblt_or:
+	not.b	%d7
+	and.b	%d7,%d0
+	or.b	%d3,%d0
+	bra.s	bblt_gn_store
+bblt_gn_or:
 	and.b	%d7,%d3
-	or.b	%d3,%d4
-	bra.s	bblt_store
-bblt_xor:
+	or.b	%d3,%d0
+	bra.s	bblt_gn_store
+bblt_gn_xor:
 	and.b	%d7,%d3
-	eor.b	%d3,%d4
-	bra.s	bblt_store
-bblt_and:
-	move.b	%d7,%d2
-	not.b	%d2
-	or.b	%d3,%d2
-	and.b	%d2,%d4
-bblt_store:
-	move.b	%d4,(%a0)+
-	| Advance to next dest byte
-	move.w	%d0,%d2
-	andi.w	#7,%d2
-	moveq	#8,%d3
-	sub.w	%d2,%d3
-	add.w	%d3,%d0
-	bra	bblt_byte
+	eor.b	%d3,%d0
+	bra.s	bblt_gn_store
+bblt_gn_and:
+	not.b	%d7
+	or.b	%d7,%d3
+	and.b	%d3,%d0
+bblt_gn_store:
+	move.b	%d0,(%a0)+
+	addq.w	#1,%d2
+	addq.w	#1,%d1
+	subq.w	#1,%d4
+	bge	bblt_gen_byte
 
-bblt_next_row:
-	adda.l	%d6,%a2
+	adda.l	12(%sp),%a2
 	adda.l	%a4,%a3
-	subq.w	#1,%d5
-	bne	bblt_row
+	dbra	%d5,bblt_gen_row
 
+bblt_pop_done:
+	addq.l	#8,%sp
+	addq.l	#8,%sp
 bblt_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	rts
+
+| void fb_blit_icon16_asm(uint8_t *dst, uint32_t stride, const uint8_t *bits,
+|                         const uint8_t *mask, uint32_t h, uint32_t shift)
+| Single-pass 16px-wide masked (or solid) icon blitter. Caller has clipped.
+	.globl	fb_blit_icon16_asm
+fb_blit_icon16_asm:
+	movem.l	%d2-%d7/%a2,-(%sp)
+	movea.l	32(%sp),%a0		| dst
+	move.l	36(%sp),%d7		| stride
+	movea.l	40(%sp),%a1		| bits
+	movea.l	44(%sp),%a2		| mask (NULL = solid copy)
+	move.l	48(%sp),%d6		| h
+	ble	ic16_done
+	move.l	52(%sp),%d5		| shift (0..7)
+	subq.w	#1,%d6			| h - 1 for dbra
+
+	tst.w	%d5
+	bne.s	ic16_shifted
+	move.l	%a2,%d0
+	bne.s	ic16_s0_mask
+ic16_s0_copy:
+	move.b	(%a1)+,(%a0)
+	move.b	(%a1)+,1(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic16_s0_copy
+	bra	ic16_done
+ic16_s0_mask:
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,(%a0)
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	1(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,1(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic16_s0_mask
+	bra	ic16_done
+
+ic16_shifted:
+	moveq	#8,%d4
+	sub.w	%d5,%d4			| d4 = 8 - shift (1..7)
+	move.l	%a2,%d0
+	bne.s	ic16_sh_mask
+	| Solid (no mask): precompute ~mask = ~(0xFFFF << d4)
+	move.l	#0x0000FFFF,%d3
+	lsl.l	%d4,%d3
+	not.l	%d3
+ic16_sh_copy:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	move.l	%d3,%d1
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic16_sh_copy
+	bra.s	ic16_done
+
+ic16_sh_mask:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	moveq	#0,%d1
+	move.b	(%a2)+,%d1
+	lsl.w	#8,%d1
+	move.b	(%a2)+,%d1
+	lsl.l	%d4,%d1
+	not.l	%d1
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic16_sh_mask
+ic16_done:
+	movem.l	(%sp)+,%d2-%d7/%a2
+	rts
+
+| void fb_blit_icon32_asm(uint8_t *dst, uint32_t stride, const uint8_t *bits,
+|                         const uint8_t *mask, uint32_t h, uint32_t shift)
+| Single-pass 32px-wide masked (or solid) icon blitter. Caller has clipped.
+	.globl	fb_blit_icon32_asm
+fb_blit_icon32_asm:
+	movem.l	%d2-%d7/%a2,-(%sp)
+	movea.l	32(%sp),%a0		| dst
+	move.l	36(%sp),%d7		| stride
+	movea.l	40(%sp),%a1		| bits
+	movea.l	44(%sp),%a2		| mask (NULL = solid copy)
+	move.l	48(%sp),%d6		| h
+	ble	ic32_done
+	move.l	52(%sp),%d5		| shift (0..7)
+	subq.w	#1,%d6			| h - 1 for dbra
+
+	tst.w	%d5
+	bne.s	ic32_shifted
+	move.l	%a2,%d0
+	bne.s	ic32_s0_mask
+ic32_s0_copy:
+	move.b	(%a1)+,(%a0)
+	move.b	(%a1)+,1(%a0)
+	move.b	(%a1)+,2(%a0)
+	move.b	(%a1)+,3(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic32_s0_copy
+	bra	ic32_done
+ic32_s0_mask:
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,(%a0)
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	1(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,1(%a0)
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	2(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,2(%a0)
+	move.b	(%a2)+,%d0
+	not.b	%d0
+	and.b	3(%a0),%d0
+	or.b	(%a1)+,%d0
+	move.b	%d0,3(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic32_s0_mask
+	bra	ic32_done
+
+ic32_shifted:
+	moveq	#8,%d4
+	sub.w	%d5,%d4			| d4 = 8 - shift (1..7)
+	move.l	%a2,%d0
+	bne.s	ic32_sh_mask
+	move.l	#0x0000FFFF,%d3
+	lsl.l	%d4,%d3
+	not.l	%d3
+ic32_sh_copy:
+	| Left 16px -> dst[0..2]
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	move.l	%d3,%d1
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	| Right 16px -> dst[2..4]
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	move.l	%d3,%d1
+	and.b	%d1,4(%a0)
+	or.b	%d0,4(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,3(%a0)
+	or.b	%d0,3(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic32_sh_copy
+	bra	ic32_done
+
+ic32_sh_mask:
+	| Left 16px -> dst[0..2]
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	moveq	#0,%d1
+	move.b	(%a2)+,%d1
+	lsl.w	#8,%d1
+	move.b	(%a2)+,%d1
+	lsl.l	%d4,%d1
+	not.l	%d1
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	| Right 16px -> dst[2..4]
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	move.b	(%a1)+,%d0
+	lsl.l	%d4,%d0
+	moveq	#0,%d1
+	move.b	(%a2)+,%d1
+	lsl.w	#8,%d1
+	move.b	(%a2)+,%d1
+	lsl.l	%d4,%d1
+	not.l	%d1
+	and.b	%d1,4(%a0)
+	or.b	%d0,4(%a0)
+	lsr.l	#8,%d1
+	lsr.l	#8,%d0
+	and.b	%d1,3(%a0)
+	or.b	%d0,3(%a0)
+	lsr.w	#8,%d1
+	lsr.w	#8,%d0
+	and.b	%d1,2(%a0)
+	or.b	%d0,2(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,ic32_sh_mask
+ic32_done:
+	movem.l	(%sp)+,%d2-%d7/%a2
+	rts
+
+| void fb_xor_frame_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+|                       uint32_t w, uint32_t h)
+| XORs only the 4 1px edges of (x, y, w, h) in a single call. Caller clipped.
+	.globl	fb_xor_frame_asm
+fb_xor_frame_asm:
+	movem.l	%d2-%d7/%a2,-(%sp)
+	movea.l	32(%sp),%a2		| base
+	move.l	36(%sp),%d7		| stride
+	move.l	40(%sp),%d5		| x
+	move.l	44(%sp),%d6		| y
+	move.l	48(%sp),%d3		| w
+	move.l	52(%sp),%d4		| h
+	tst.l	%d3
+	ble	xfr_done
+	tst.l	%d4
+	ble	xfr_done
+
+	move.w	%d6,%d0
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a2			| row y
+
+	| Top edge
+	movea.l	%a2,%a0
+	move.l	%d5,%d0
+	move.l	%d3,%d1
+	bsr	invr_span
+	cmpi.l	#1,%d4
+	ble.s	xfr_done
+
+	| Bottom edge
+	move.l	%d4,%d0
+	subq.l	#1,%d0
+	mulu.w	%d7,%d0
+	lea	(%a2,%d0.l),%a0
+	move.l	%d5,%d0
+	move.l	%d3,%d1
+	bsr	invr_span
+	cmpi.l	#2,%d4
+	ble.s	xfr_done
+
+	| Left and right vertical edges (h - 2 rows)
+	subq.l	#2,%d4
+	subq.w	#1,%d4			| dbra count
+	adda.l	%d7,%a2			| row y + 1
+
+	move.l	%d5,%d0
+	lsr.l	#3,%d0
+	lea	(%a2,%d0.l),%a0		| left ptr
+	move.w	%d5,%d0
+	andi.w	#7,%d0
+	moveq	#7,%d2
+	sub.w	%d0,%d2
+	moveq	#0,%d1
+	bset	%d2,%d1			| left bit mask
+
+	cmpi.l	#1,%d3
+	ble.s	xfr_v1
+	move.l	%d5,%d0
+	add.l	%d3,%d0
+	subq.l	#1,%d0			| rx = x + w - 1
+	move.l	%d0,%d2
+	lsr.l	#3,%d2
+	lea	(%a2,%d2.l),%a1		| right ptr
+	andi.w	#7,%d0
+	moveq	#7,%d2
+	sub.w	%d0,%d2
+	moveq	#0,%d0
+	bset	%d2,%d0			| right bit mask
+xfr_v2:
+	eor.b	%d1,(%a0)
+	eor.b	%d0,(%a1)
+	adda.l	%d7,%a0
+	adda.l	%d7,%a1
+	dbra	%d4,xfr_v2
+	bra.s	xfr_done
+xfr_v1:
+	eor.b	%d1,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d4,xfr_v1
+xfr_done:
+	movem.l	(%sp)+,%d2-%d7/%a2
+	rts
+
+| void fb_restore_frame_asm(uint8_t *dst_fb, const uint8_t *src_back,
+|                           uint32_t stride, uint32_t x, uint32_t y,
+|                           uint32_t w, uint32_t h)
+| Restores ONLY the 4 1px edges of (x, y, w, h) from clean backbuffer to live fb.
+	.globl	fb_restore_frame_asm
+fb_restore_frame_asm:
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)
+	movea.l	44(%sp),%a2		| dst_fb
+	movea.l	48(%sp),%a3		| src_back
+	move.l	52(%sp),%d7		| stride
+	move.l	56(%sp),%d5		| x
+	move.l	60(%sp),%d6		| y
+	move.l	64(%sp),%d3		| w
+	move.l	68(%sp),%d4		| h
+	tst.l	%d3
+	ble	rfr_done
+	tst.l	%d4
+	ble	rfr_done
+
+	move.w	%d6,%d0
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a2
+	adda.l	%d0,%a3
+
+	move.l	%d5,%d0
+	lsr.l	#3,%d0			| bx0
+	move.l	%d5,%d1
+	add.l	%d3,%d1
+	subq.l	#1,%d1
+	lsr.l	#3,%d1			| bx1
+	move.l	%d1,%d2
+	sub.l	%d0,%d2			| span = bx1 - bx0
+	adda.l	%d0,%a2
+	adda.l	%d0,%a3
+
+	| Top row bytes [bx0..bx1]
+	movea.l	%a2,%a0
+	movea.l	%a3,%a1
+	move.w	%d2,%d0
+rfr_top:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d0,rfr_top
+	cmpi.l	#1,%d4
+	ble.s	rfr_done
+
+	| Bottom row bytes [bx0..bx1]
+	move.l	%d4,%d0
+	subq.l	#1,%d0
+	mulu.w	%d7,%d0
+	lea	(%a2,%d0.l),%a0
+	lea	(%a3,%d0.l),%a1
+	move.w	%d2,%d0
+rfr_bot:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d0,rfr_bot
+	cmpi.l	#2,%d4
+	ble.s	rfr_done
+
+	| Left and right vertical edge bytes (h - 2 rows)
+	subq.l	#2,%d4
+	subq.w	#1,%d4
+	adda.l	%d7,%a2
+	adda.l	%d7,%a3
+	tst.w	%d2
+	beq.s	rfr_v1
+	lea	(%a2,%d2.w),%a4
+	lea	(%a3,%d2.w),%a5
+rfr_v2:
+	move.b	(%a3),(%a2)
+	move.b	(%a5),(%a4)
+	adda.l	%d7,%a2
+	adda.l	%d7,%a3
+	adda.l	%d7,%a4
+	adda.l	%d7,%a5
+	dbra	%d4,rfr_v2
+	bra.s	rfr_done
+rfr_v1:
+	move.b	(%a3),(%a2)
+	adda.l	%d7,%a2
+	adda.l	%d7,%a3
+	dbra	%d4,rfr_v1
+rfr_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a5
 	rts
 

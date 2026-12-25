@@ -29,11 +29,13 @@ static const ui_sidebar_item_t g_places[] = {
 
 typedef struct {
     char name[28];
+    char label[28];
     uint16_t mode;
     uint32_t size;
 } file_ent_t;
 
 static int g_win;
+static int g_menus_init;
 static ui_metrics_t g_m;
 static ui_sidebar_t g_sb;
 static file_ent_t g_ents[FILES_MAX];
@@ -126,6 +128,8 @@ static void set_status(const char *s)
     g_status[sizeof(g_status) - 1] = '\0';
 }
 
+static void fit_icon_label(char *out, size_t cap, const char *name, int max_w);
+
 static void load_dir(void)
 {
     DIR *d;
@@ -144,6 +148,8 @@ static void load_dir(void)
             continue;
         strncpy(g_ents[g_nents].name, ent->d_name, sizeof(g_ents[0].name) - 1);
         g_ents[g_nents].name[sizeof(g_ents[0].name) - 1] = '\0';
+        fit_icon_label(g_ents[g_nents].label, sizeof(g_ents[0].label),
+                       g_ents[g_nents].name, 74);
         g_ents[g_nents].mode = ent->d_mode;
         g_ents[g_nents].size = ent->d_size;
         g_nents++;
@@ -301,8 +307,50 @@ static void refresh_menus(void)
 {
     g_view_items[0].flags = g_icon_view ? UI_MI_CHECKED : 0;
     g_view_items[1].flags = g_icon_view ? 0 : UI_MI_CHECKED;
-    if (g_win > 0)
-        ui_win_set_menu(g_win, g_menus, 3, 0);
+    if (g_win > 0) {
+        if (!g_menus_init) {
+            ui_win_set_menu(g_win, g_menus, 3, 0);
+            g_menus_init = 1;
+        } else {
+            ui_win_menu_set_item_flags(g_win, CMD_VIEW_ICONS, g_view_items[0].flags);
+            ui_win_menu_set_item_flags(g_win, CMD_VIEW_LIST, g_view_items[1].flags);
+        }
+    }
+}
+
+static int entry_rect(const gfx_rect_t *list, int idx, gfx_rect_t *out)
+{
+    int rel = idx - g_top;
+    if (idx < 0 || idx >= g_nents || rel < 0)
+        return 0;
+    if (g_icon_view) {
+        int cols = icon_cols(list);
+        int col = rel % cols;
+        int row = rel / cols;
+        out->x = (int16_t)(list->x + col * ICON_CELL_W);
+        out->y = (int16_t)(list->y + row * ICON_CELL_H);
+        out->w = ICON_CELL_W;
+        out->h = ICON_CELL_H;
+        return out->y < list->y + list->h;
+    }
+    out->x = list->x;
+    out->y = (int16_t)(list->y + rel * 18);
+    out->w = list->w;
+    out->h = 18;
+    return out->y < list->y + list->h;
+}
+
+static void select_entry(const gfx_rect_t *list, int new_sel)
+{
+    int old = g_sel;
+    gfx_rect_t r;
+    if (old == new_sel)
+        return;
+    g_sel = new_sel;
+    if (old >= 0 && entry_rect(list, old, &r))
+        ui_win_invalidate(g_win, &r);
+    if (new_sel >= 0 && entry_rect(list, new_sel, &r))
+        ui_win_invalidate(g_win, &r);
 }
 
 static void draw(void)
@@ -338,15 +386,13 @@ static void draw(void)
                 int col = i % cols;
                 int row = i / cols;
                 int cx = list.x + col * ICON_CELL_W + ICON_CELL_W / 2;
-                char lab[28];
                 y = list.y + row * ICON_CELL_H;
                 gfx_draw_icon_size(cx - 16, y + 2, icon_for(&g_ents[ri]), GFX_ICON_LARGE);
                 if (ri == g_sel) {
                     gfx_rect_t ir = { (int16_t)(cx - 16), (int16_t)(y + 2), 32, 32 };
                     gfx_invert_rect(&ir);
                 }
-                fit_icon_label(lab, sizeof(lab), g_ents[ri].name, ICON_CELL_W - 6);
-                gfx_draw_icon_label(cx, y + 36, lab, ri == g_sel);
+                gfx_draw_icon_label(cx, y + 36, g_ents[ri].label, ri == g_sel);
             }
         } else {
             rows = list.h / 18;
@@ -612,10 +658,9 @@ int main(int argc, char **argv)
             } else {
                 hit = hit_entry(&list, ev.x, ev.y);
                 if (hit >= 0)
-                    g_sel = hit;
+                    select_entry(&list, hit);
                 else if (ev.x >= list.x && ev.y >= list.y)
-                    g_sel = -1;
-                ui_win_invalidate(g_win, 0);
+                    select_entry(&list, -1);
             }
         }
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {

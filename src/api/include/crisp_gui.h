@@ -302,6 +302,9 @@ static inline gfx_rect_t gfx_rect_split_right(gfx_rect_t *rem, int w, int gap)
     return out;
 }
 
+int      ui_win_xor_rect(int win, const gfx_rect_t *r);
+int      ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags);
+
 int      ipc_send(uint16_t dest_pid, const ipc_msg_t *msg);
 int      ipc_recv(ipc_msg_t *out, int wait);
 void     crisp_lock_acquire(volatile uint8_t *lock);

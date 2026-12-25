@@ -27,6 +27,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_set_geom((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
     case API_UI_WIN_INVALIDATE:
         return ui_win_invalidate((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
+    case API_UI_WIN_XOR_RECT:
+        return ui_win_xor_rect((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
     case API_UI_WIN_SET_FLAGS:
         return ui_win_set_flags((int)a1, a2);
     case API_UI_WIN_SET_TITLE:
@@ -119,6 +121,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
                                (int)a3, a4);
     case API_UI_WIN_MENU_SHOW:
         return ui_win_menu_show((int)a1, (int)a2);
+    case API_UI_WIN_MENU_FLAGS:
+        return ui_win_menu_set_item_flags((int)a1, (uint16_t)a2, (uint16_t)a3);
     case API_UI_WIN_SET_CTX:
         return ui_win_set_context_menu((int)a1,
                                        (const ui_menu_item_t *)(uintptr_t)a2,

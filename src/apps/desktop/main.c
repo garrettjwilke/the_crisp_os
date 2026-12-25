@@ -320,8 +320,10 @@ int main(int argc, char **argv)
                 dock_refresh_running();
                 ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
             } else if (ev.key == DESK_TIMER_CLOCK) {
-                if (g_prefs.clock && g_desk > 0)
-                    ui_win_invalidate(g_desk, 0);
+                if (g_prefs.clock && g_desk > 0) {
+                    gfx_rect_t cr = { 4, 6, 56, 16 };
+                    ui_win_invalidate(g_desk, &cr);
+                }
                 ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
             }
             continue;
@@ -333,7 +335,6 @@ int main(int argc, char **argv)
             continue;
         }
         if (ev.type == UI_EV_REDRAW) {
-            dock_refresh_running();
             draw_all();
             continue;
         }
