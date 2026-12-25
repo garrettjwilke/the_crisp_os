@@ -236,10 +236,10 @@ static void handle_menu(uint16_t id)
 static void view_rect(const gfx_rect_t *c, gfx_rect_t *view)
 {
     *view = *c;
-    view->x = (int16_t)(c->x + 2);
-    view->y = (int16_t)(c->y + 2);
-    view->w = (int16_t)(c->w - 4);
-    view->h = (int16_t)(c->h - 4);
+    view->x = (int16_t)(c->x + 1);
+    view->y = (int16_t)(c->y + 1);
+    view->w = (int16_t)(c->w - 2);
+    view->h = (int16_t)(c->h - 2);
 }
 
 static void draw(void)
@@ -302,6 +302,9 @@ int main(int argc, char **argv)
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
+    d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
+              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_RESIZABLE |
+              UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
     d.x = (int16_t)(wa.x + 28);
     d.y = (int16_t)(wa.y + 18);
     d.w = 360;
