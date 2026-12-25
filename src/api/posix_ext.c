@@ -155,6 +155,11 @@ time_t time(time_t *t)
     return now;
 }
 
+int crisp_set_time(time_t t)
+{
+    return (int)sys_call1(SYS_SETTIME, (uint32_t)t);
+}
+
 int gettimeofday(struct timeval *tv, void *tz)
 {
     (void)tz;
@@ -218,6 +223,28 @@ static struct tm *time_to_tm(const time_t *tp)
 
 struct tm *gmtime(const time_t *t) { return time_to_tm(t); }
 struct tm *localtime(const time_t *t) { return time_to_tm(t); }
+
+time_t mktime(struct tm *tm)
+{
+    static const int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int year, mon, days = 0;
+    if (!tm)
+        return (time_t)-1;
+    year = tm->tm_year + 1900;
+    for (int y = 1970; y < year; y++)
+        days += is_leap(y) ? 366 : 365;
+    for (int y = year; y < 1970; y++)
+        days -= is_leap(y) ? 366 : 365;
+    mon = tm->tm_mon;
+    if (mon < 0)
+        mon = 0;
+    if (mon > 11)
+        mon = 11;
+    for (int m = 0; m < mon; m++)
+        days += mdays[m] + ((m == 1 && is_leap(year)) ? 1 : 0);
+    days += tm->tm_mday - 1;
+    return (time_t)days * 86400 + tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec;
+}
 
 size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
 {

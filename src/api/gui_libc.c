@@ -240,6 +240,11 @@ int ui_win_resize(int win, int w, int h)
     return (int)api_call3(API_UI_WIN_RESIZE, (uint32_t)win, (uint32_t)w, (uint32_t)h);
 }
 
+int ui_win_set_geom(int win, const gfx_rect_t *r)
+{
+    return (int)api_call2(API_UI_WIN_SET_GEOM, (uint32_t)win, (uint32_t)(uintptr_t)r);
+}
+
 int ui_win_invalidate(int win, const gfx_rect_t *r)
 {
     return (int)api_call2(API_UI_WIN_INVALIDATE, (uint32_t)win, (uint32_t)(uintptr_t)r);
@@ -320,9 +325,45 @@ int ui_win_list(int *ids, int max)
     return (int)api_call2(API_UI_WIN_LIST, (uint32_t)(uintptr_t)ids, (uint32_t)max);
 }
 
+int ui_session_list(ui_win_info_t *out, int max)
+{
+    return (int)api_call2(API_UI_SESSION_LIST, (uint32_t)(uintptr_t)out, (uint32_t)max);
+}
+
+int ui_win_info(int win, ui_win_info_t *out)
+{
+    return (int)api_call2(API_UI_WIN_INFO, (uint32_t)win, (uint32_t)(uintptr_t)out);
+}
+
+int ui_is_owner(void)
+{
+    return (int)api_call0(API_UI_IS_OWNER);
+}
+
+int ui_mouse_set_speed(int speed)
+{
+    return (int)api_call1(API_MOUSE_SET_SPEED, (uint32_t)speed);
+}
+
+int ui_mouse_get_speed(void)
+{
+    return (int)api_call0(API_MOUSE_GET_SPEED);
+}
+
 int ui_app_launch(const char *path)
 {
     return (int)api_call1(API_UI_APP_LAUNCH, (uint32_t)(uintptr_t)path);
+}
+
+int ui_app_launch_arg(const char *path, const char *arg)
+{
+    return (int)api_call2(API_UI_APP_LAUNCH_ARG, (uint32_t)(uintptr_t)path,
+                          (uint32_t)(uintptr_t)arg);
+}
+
+int ui_app_open_arg(char *out, int cap)
+{
+    return (int)api_call2(API_UI_APP_OPEN_ARG, (uint32_t)(uintptr_t)out, (uint32_t)cap);
 }
 
 int ui_app_focus(uint16_t pid)
@@ -760,6 +801,12 @@ int gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size)
 {
     return (int)api_call4(API_GFX_DRAW_ICON_SZ, (uint32_t)x, (uint32_t)y,
                           (uint32_t)(uintptr_t)set, (uint32_t)size);
+}
+
+int gfx_draw_icon_label(int cx, int y, const char *s, int selected)
+{
+    return (int)api_call4(API_GFX_ICON_LABEL, (uint32_t)cx, (uint32_t)y,
+                          (uint32_t)(uintptr_t)s, (uint32_t)selected);
 }
 
 int ui_set_theme_pats(const ui_theme_pats_t *pats)

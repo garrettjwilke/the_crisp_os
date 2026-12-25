@@ -213,6 +213,7 @@ void via_irq_handler(void);
 uint32_t via_get_ticks(void);
 uint32_t via_get_seconds(void);
 uint32_t rtc_unix_time(void);
+void     rtc_set_unix_time(uint32_t unix_time);
 bool     via_consume_vbl(void);
 
 /* SCC serial (kernel/drivers/scc.c) */

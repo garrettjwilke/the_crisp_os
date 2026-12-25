@@ -1701,17 +1701,18 @@ int main(int argc, char **argv)
     gfx_rect_t c;
     int i;
 
-    (void)argc;
-    (void)argv;
-
     if (ui_init() != 0)
         return 1;
     ui_get_metrics(&g_m);
 
-    /* Second instance attaches to the live session and runs as a client. */
+    /* Lab > Spawn Client starts a second process with --client. */
     {
-        int ids[4];
-        if (ui_win_list(ids, 4) < 0) {
+        int want_client = 0;
+        for (i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--client") == 0)
+                want_client = 1;
+        }
+        if (want_client) {
             ui_win_desc_t cd;
             int client;
             memset(&cd, 0, sizeof(cd));
@@ -1789,6 +1790,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ui_win_set_menu(g_main, g_lab_menus, 1, UI_MENU_FIXED);
+    ui_win_set_icon(g_main, &g_icon_gui_lab);
     ui_hotkey_register(' ', UI_MOD_CMD);
 
     for (i = 1; i < argc; i++) {
@@ -1852,10 +1854,11 @@ int main(int argc, char **argv)
                     break;
                 close_win_id((int)ev.win);
             } else if (ev.key == CMD_SPAWN) {
-                char *cargv[2];
+                char *cargv[3];
                 cargv[0] = "crisp-gui-lab";
-                cargv[1] = 0;
-                if (crisp_spawn("/bin/crisp-gui-lab", 1, cargv, 0) >= 0)
+                cargv[1] = "--client";
+                cargv[2] = 0;
+                if (crisp_spawn("/bin/crisp-gui-lab", 2, cargv, 0) >= 0)
                     set_status("Spawned GUI client");
                 else
                     set_status("Spawn client failed");

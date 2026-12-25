@@ -71,6 +71,7 @@
 #define SYS_PROCLIST    63
 #define SYS_MOUNTLIST   64
 #define SYS_FTRUNCATE   65
+#define SYS_SETTIME     66
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16

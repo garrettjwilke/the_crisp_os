@@ -1,0 +1,354 @@
+/*
+ * /bin/desktop — the crisp desktop shell
+ *
+ * Owns the GUI session, paints the wallpaper, hosts the dock and
+ * Cmd-Space launcher, and returns to the text console on quit.
+ */
+#include "desktop.h"
+#include <crisp_user.h>
+#include <crisp_gui.h>
+#include <crisp_xdg.h>
+#include <gen_icons.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+
+int g_desk;
+int g_dock;
+int g_launch;
+int g_quit;
+crisp_desk_prefs_t g_prefs;
+ui_metrics_t g_m;
+gfx_info_t g_fb;
+
+static uint32_t g_prefs_mtime;
+static int g_dsel = -1;
+
+enum { DI_DISK = 0, DI_HOME, DI_TRASH, DI_COUNT };
+
+static const char *desk_icon_name(int i)
+{
+    if (i == DI_HOME)
+        return "Home";
+    if (i == DI_TRASH)
+        return "Trash";
+    return "Disk";
+}
+
+static const gfx_icon_set_t *desk_icon_set(int i)
+{
+    if (i == DI_HOME)
+        return &g_icon_folder;
+    if (i == DI_TRASH)
+        return &g_icon_trash;
+    return &g_icon_disk;
+}
+
+static void desk_icon_geom(int i, const gfx_rect_t *c, gfx_rect_t *icon,
+                           int *cx, int *ly)
+{
+    int dock = dock_height() + 10;
+    int iy;
+
+    icon->x = (int16_t)(c->w - 48);
+    icon->w = 32;
+    icon->h = 32;
+    if (i == DI_DISK)
+        iy = 16;
+    else if (i == DI_HOME)
+        iy = 72;
+    else {
+        iy = c->h - dock - 50;
+        if (iy < 128)
+            iy = 128;
+    }
+    icon->y = (int16_t)iy;
+    *cx = c->w - 32;
+    *ly = iy + 34;
+}
+
+static int desk_icon_hit(int i, const gfx_rect_t *c, int x, int y)
+{
+    gfx_rect_t icon;
+    int cx, ly, lw;
+    const char *name = desk_icon_name(i);
+
+    desk_icon_geom(i, c, &icon, &cx, &ly);
+    if (x >= icon.x && x < icon.x + icon.w && y >= icon.y && y < icon.y + icon.h)
+        return 1;
+    lw = gfx_measure_text(name);
+    if (x >= cx - lw / 2 - 4 && x < cx + lw / 2 + 4 &&
+        y >= ly && y < ly + gfx_font_height() + 2)
+        return 1;
+    return 0;
+}
+
+static int desk_hit_icon(int x, int y)
+{
+    gfx_rect_t c;
+    int i;
+
+    if (ui_win_content(g_desk, &c) != 0)
+        return -1;
+    for (i = 0; i < DI_COUNT; i++) {
+        if (desk_icon_hit(i, &c, x, y))
+            return i;
+    }
+    return -1;
+}
+
+static void desk_invalidate_icon(int i)
+{
+    gfx_rect_t c, icon, r;
+    int cx, ly;
+
+    if (i < 0 || g_desk <= 0)
+        return;
+    if (ui_win_content(g_desk, &c) != 0)
+        return;
+    desk_icon_geom(i, &c, &icon, &cx, &ly);
+    r.x = (int16_t)(icon.x - 8);
+    r.y = icon.y;
+    r.w = 48;
+    r.h = (int16_t)(34 + gfx_font_height() + 4);
+    ui_win_invalidate(g_desk, &r);
+}
+
+static void desk_select(int i)
+{
+    int was = g_dsel;
+    if (was == i)
+        return;
+    g_dsel = i;
+    desk_invalidate_icon(was);
+    desk_invalidate_icon(i);
+}
+
+static void desk_open_files(const char *arg)
+{
+    ui_app_launch_arg("/bin/files", arg);
+    crisp_launch_uses_bump("files");
+}
+
+static void desk_open_icon(int i)
+{
+    char home[96];
+
+    if (i == DI_DISK)
+        desk_open_files("/");
+    else if (i == DI_HOME) {
+        crisp_xdg_home(home, sizeof(home));
+        desk_open_files(home);
+    } else if (i == DI_TRASH)
+        desk_open_files("--trash");
+}
+
+static uint32_t prefs_mtime(void)
+{
+    char path[128];
+    struct stat st;
+    if (crisp_config_app_path("desktop", "prefs", path, sizeof(path)) != 0)
+        return 0;
+    if (stat(path, &st) != 0)
+        return 0;
+    return st.st_mtime;
+}
+
+void desk_launch_path(const char *path, const char *name)
+{
+    if (!path || !path[0])
+        return;
+    ui_app_launch(path);
+    if (name && name[0])
+        crisp_launch_uses_bump(name);
+}
+
+void desk_prefs_reload(int apply_theme)
+{
+    int old_icon = g_prefs.dock_icon;
+    crisp_desk_prefs_load(&g_prefs);
+    if (apply_theme)
+        crisp_desk_prefs_apply(&g_prefs);
+    g_prefs_mtime = prefs_mtime();
+    if (g_dock > 0 && old_icon != g_prefs.dock_icon) {
+        ui_win_destroy(g_dock);
+        g_dock = 0;
+        dock_create();
+    }
+    if (g_desk > 0)
+        ui_win_invalidate(g_desk, 0);
+    if (g_dock > 0)
+        ui_win_invalidate(g_dock, 0);
+}
+
+void desk_draw(void)
+{
+    gfx_rect_t c;
+    char clock[16];
+    time_t now;
+    struct tm *tm;
+
+    if (g_desk <= 0)
+        return;
+    if (ui_win_begin_draw(g_desk) != 0)
+        return;
+    if (ui_win_content(g_desk, &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_rect_t fill = { 0, 0, c.w, c.h };
+        gfx_fill_rect(&fill, (uint32_t)g_prefs.wallpaper);
+        {
+            int i;
+            for (i = 0; i < DI_COUNT; i++) {
+                gfx_rect_t icon;
+                int cx, ly;
+                desk_icon_geom(i, &c, &icon, &cx, &ly);
+                gfx_draw_icon_size(icon.x, icon.y, desk_icon_set(i), GFX_ICON_LARGE);
+                if (i == g_dsel)
+                    gfx_invert_rect(&icon);
+                gfx_draw_icon_label(cx, ly, desk_icon_name(i), i == g_dsel);
+            }
+        }
+        if (g_prefs.clock) {
+            now = time(NULL);
+            tm = localtime(&now);
+            if (tm && strftime(clock, sizeof(clock), "%H:%M", tm) > 0)
+                gfx_draw_icon_label(8 + gfx_measure_text(clock) / 2, 8, clock, 0);
+        }
+    } while (ui_win_more_draw(g_desk));
+    ui_win_end_draw();
+}
+
+void desk_event(const ui_event_t *ev)
+{
+    int hit;
+
+    if (!ev || ev->win != (uint16_t)g_desk)
+        return;
+    if (ev->type == UI_EV_MOUSE_MOVE) {
+        dock_clear_hot();
+        return;
+    }
+    if (ev->type != UI_EV_MOUSE_DOWN && ev->type != UI_EV_DOUBLE_CLICK)
+        return;
+    hit = desk_hit_icon(ev->x, ev->y);
+    if (ev->type == UI_EV_MOUSE_DOWN) {
+        desk_select(hit);
+        return;
+    }
+    if (hit >= 0) {
+        desk_select(hit);
+        desk_open_icon(hit);
+    }
+}
+
+static void draw_all(void)
+{
+    int ids[16];
+    int n, i;
+
+    n = ui_win_order(ids, 16);
+    if (n < 0)
+        n = 0;
+    for (i = 0; i < n; i++) {
+        if (ids[i] == g_desk)
+            desk_draw();
+        else if (ids[i] == g_dock)
+            dock_draw();
+        else if (ids[i] == g_launch)
+            launch_draw();
+    }
+}
+
+int main(int argc, char **argv)
+{
+    ui_win_desc_t d;
+    ui_event_t ev;
+
+    if (argc > 1 && argv[1] && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        puts("desktop - the crisp desktop shell");
+        puts("  desktop          start the desktop");
+        puts("  Cmd-Space        app launcher");
+        puts("  Cmd-Q            quit to the text console");
+        puts("  Disk/Home/Trash  click to select, double-click to open");
+        return 0;
+    }
+
+    if (ui_init() != 0)
+        return 1;
+    if (!ui_is_owner()) {
+        ui_shutdown();
+        puts("desktop: another GUI session is already running");
+        return 1;
+    }
+
+    ui_get_metrics(&g_m);
+    gfx_get_info(&g_fb);
+    desk_prefs_reload(1);
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_DESKTOP;
+    g_desk = ui_win_create(&d);
+    if (g_desk < 0) {
+        ui_shutdown();
+        return 1;
+    }
+    dock_create();
+    ui_hotkey_register(' ', UI_MOD_CMD);
+    ui_hotkey_register('q', UI_MOD_CMD);
+    ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
+    ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
+
+    while (!g_quit) {
+        if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_HOTKEY) {
+            if (ev.key == ' ' || ev.key == 0)
+                launch_toggle();
+            else if (ev.key == 'q' || ev.key == 'Q')
+                g_quit = 1;
+            continue;
+        }
+        if (ev.type == UI_EV_TIMER && ev.win == (uint16_t)g_desk) {
+            if (ev.key == DESK_TIMER_PREFS) {
+                uint32_t mt = prefs_mtime();
+                if (mt != g_prefs_mtime)
+                    desk_prefs_reload(1);
+                dock_refresh_running();
+                ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
+            } else if (ev.key == DESK_TIMER_CLOCK) {
+                if (g_prefs.clock && g_desk > 0)
+                    ui_win_invalidate(g_desk, 0);
+                ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
+            }
+            continue;
+        }
+        if (launch_is_open()) {
+            launch_event(&ev);
+            if (ev.type == UI_EV_REDRAW)
+                draw_all();
+            continue;
+        }
+        if (ev.type == UI_EV_REDRAW) {
+            dock_refresh_running();
+            draw_all();
+            continue;
+        }
+        if (ev.win == (uint16_t)g_dock) {
+            dock_event(&ev);
+            continue;
+        }
+        if (ev.win == (uint16_t)g_desk)
+            desk_event(&ev);
+        if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
+            (ev.key == 'q' || ev.key == 'Q'))
+            g_quit = 1;
+    }
+
+    launch_close();
+    ui_shutdown();
+    return 0;
+}

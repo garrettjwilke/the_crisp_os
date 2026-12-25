@@ -26,9 +26,11 @@ struct timeval {
 };
 
 time_t time(time_t *t);
+int    crisp_set_time(time_t t);
 int    gettimeofday(struct timeval *tv, void *tz);
 struct tm *localtime(const time_t *t);
 struct tm *gmtime(const time_t *t);
+time_t mktime(struct tm *tm);
 size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm);
 
 #endif

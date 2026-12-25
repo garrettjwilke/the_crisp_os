@@ -23,6 +23,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_move((int)a1, (int)a2, (int)a3);
     case API_UI_WIN_RESIZE:
         return ui_win_resize((int)a1, (int)a2, (int)a3);
+    case API_UI_WIN_SET_GEOM:
+        return ui_win_set_geom((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
     case API_UI_WIN_INVALIDATE:
         return ui_win_invalidate((int)a1, (const gfx_rect_t *)(uintptr_t)a2);
     case API_UI_WIN_SET_FLAGS:
@@ -56,8 +58,19 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_order((int *)(uintptr_t)a1, (int)a2);
     case API_UI_WIN_LIST:
         return ui_win_list((int *)(uintptr_t)a1, (int)a2);
+    case API_UI_SESSION_LIST:
+        return ui_session_list((ui_win_info_t *)(uintptr_t)a1, (int)a2);
+    case API_UI_WIN_INFO:
+        return ui_win_info((int)a1, (ui_win_info_t *)(uintptr_t)a2);
+    case API_UI_IS_OWNER:
+        return ui_is_owner();
     case API_UI_APP_LAUNCH:
         return ui_app_launch((const char *)(uintptr_t)a1);
+    case API_UI_APP_LAUNCH_ARG:
+        return ui_app_launch_arg((const char *)(uintptr_t)a1,
+                                 (const char *)(uintptr_t)a2);
+    case API_UI_APP_OPEN_ARG:
+        return ui_app_open_arg((char *)(uintptr_t)a1, (int)a2);
     case API_UI_APP_FOCUS:
         return ui_app_focus((uint16_t)a1);
     case API_UI_GET_WORK_AREA:
@@ -386,6 +399,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_GFX_DRAW_ICON_SZ:
         return gfx_draw_icon_size((int)a1, (int)a2,
                                   (const gfx_icon_set_t *)(uintptr_t)a3, (int)a4);
+    case API_GFX_ICON_LABEL:
+        return gfx_draw_icon_label((int)a1, (int)a2, (const char *)(uintptr_t)a3, (int)a4);
     case API_UI_SET_THEME_PATS:
         return ui_set_theme_pats((const ui_theme_pats_t *)(uintptr_t)a1);
     case API_UI_GET_THEME_PATS:
@@ -435,6 +450,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_MOUSE_GET:
         mouse_get((mouse_state_t *)(uintptr_t)a1);
         return 0;
+    case API_MOUSE_SET_SPEED:
+        return mouse_set_speed((int)a1);
+    case API_MOUSE_GET_SPEED:
+        return mouse_get_speed();
 
     default:
         return -1;

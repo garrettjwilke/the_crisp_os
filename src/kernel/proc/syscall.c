@@ -423,6 +423,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_TIME:
         return (int32_t)rtc_unix_time();
 
+    case SYS_SETTIME:
+        rtc_set_unix_time(a1);
+        return 0;
+
     case SYS_ISATTY: {
         proc_fd_t *f = fd_get(cur, (int)a1);
         return (f && f->kind == FD_TTY) ? 1 : 0;

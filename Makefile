@@ -309,25 +309,36 @@ $(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gu
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/desktop_libc.o: src/api/desktop_libc.c src/api/include/crisp_desktop.h $(GEN_DIR)/gen_icons.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
 $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/kernel/include/crisp_api.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
-$(OBJROOT)/bin/%: src/apps/%/main.c $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+.SECONDEXPANSION:
+$(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
-	$(CC) $(APP_CFLAGS) -c $< -o $(OBJROOT)/src/apps/$*/main.o
+	@set -e; \
+	objs=""; \
+	for s in src/apps/$*/*.c; do \
+		o=$(OBJROOT)/src/apps/$*/$$(basename $$s .c).o; \
+		$(CC) $(APP_CFLAGS) -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
-		$(OBJROOT)/src/api/crt0.o $(OBJROOT)/src/apps/$*/main.o $(LIBCRISP) $(LIBGCC) \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
 		-o $(OBJROOT)/src/apps/$*/$*.elf
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings,$*),32768,8192)
 
 # ---- Third-party ports (ports/<name>/) ----
 
@@ -346,7 +357,8 @@ $(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LI
 			( cd $(OBJROOT)/ports/$*/src && patch -p1 < "$(abspath $$p)" ); \
 		done; \
 	fi
-	@objs=""; \
+	@set -e; \
+	objs=""; \
 	srcs=$$(awk -F= '/^SRCS[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); print}' ports/$*/port.mk); \
 	for s in $$srcs; do \
 		base=$$(basename $$s .c); \

@@ -25,10 +25,38 @@ static int16_t  g_posted_x;
 static int16_t  g_posted_y;
 static uint16_t g_buttons;
 static uint16_t g_prev_buttons;
+static uint32_t g_event_tick;
+
+#define MOUSE_EDGE_Q 8
+typedef struct {
+    int16_t  x;
+    int16_t  y;
+    uint16_t buttons;
+    uint32_t tick;
+} mouse_edge_t;
+static mouse_edge_t g_edge_q[MOUSE_EDGE_Q];
+static uint8_t      g_edge_n;
 static uint8_t  g_plus_x;
 static uint8_t  g_plus_y;
 static uint16_t g_fb_w = MAC_FB_WIDTH;
 static uint16_t g_fb_h = MAC_FB_HEIGHT;
+static int      g_speed = 1; /* 0=slow, 1=normal, 2=fast, 3=faster */
+
+static int scale_delta(int d)
+{
+    if (g_speed <= 0) {
+        if (d > 1)
+            return d / 2;
+        if (d < -1)
+            return d / 2;
+        return d;
+    }
+    if (g_speed == 1)
+        return d;
+    if (g_speed == 2)
+        return d + d / 2;
+    return d * 2;
+}
 
 static void clamp_pos(void)
 {
@@ -115,6 +143,8 @@ static void poll_plus(void)
 
     plus_decode(&g_plus_x, xbits, &dx);
     plus_decode(&g_plus_y, ybits, &dy);
+    dx = scale_delta(dx);
+    dy = scale_delta(dy);
     /* Snow: positive host Y is up; screen Y grows downward */
     g_x = (int16_t)(g_x + dx);
     g_y = (int16_t)(g_y - dy);
@@ -144,8 +174,8 @@ void mouse_adb_report(const uint8_t *data, int len)
         g_buttons &= (uint16_t)~1U;
     else
         g_buttons |= 1U;
-    dy = signed7(data[0]);
-    dx = signed7(data[1]);
+    dy = scale_delta(signed7(data[0]));
+    dx = scale_delta(signed7(data[1]));
     g_x = (int16_t)(g_x + dx);
     g_y = (int16_t)(g_y + dy);
     clamp_pos();
@@ -166,6 +196,8 @@ void mouse_init(bool use_adb)
     g_posted_y = g_y;
     g_buttons = 0;
     g_prev_buttons = 0;
+    g_edge_n = 0;
+    g_event_tick = 0;
     /* Snow Absolute mode waits for RawMouse == (15, 15) before enabling
      * coordinate injection. Seed it if low memory was cleared. */
     if (*(volatile uint16_t *)ADDR_RAWMOUSE_Y == 0 &&
@@ -214,8 +246,44 @@ void mouse_poll_tick(void)
             poll_plus();
         poll_snow_absolute();
 
+        /* Keep every button down/up while a draw holds the GUI lock.
+         * The old path only remembered the latest state, so a double-click
+         * that landed during the first click's redraw collapsed to nothing. */
+        {
+            uint16_t seen = g_edge_n ? g_edge_q[g_edge_n - 1].buttons : g_prev_buttons;
+            if (g_buttons != seen) {
+                if (g_edge_n < MOUSE_EDGE_Q) {
+                    g_edge_q[g_edge_n].x = g_x;
+                    g_edge_q[g_edge_n].y = g_y;
+                    g_edge_q[g_edge_n].buttons = g_buttons;
+                    g_edge_q[g_edge_n].tick = via_get_ticks();
+                    g_edge_n++;
+                } else {
+                    g_edge_q[MOUSE_EDGE_Q - 1].x = g_x;
+                    g_edge_q[MOUSE_EDGE_Q - 1].y = g_y;
+                    g_edge_q[MOUSE_EDGE_Q - 1].buttons = g_buttons;
+                    g_edge_q[MOUSE_EDGE_Q - 1].tick = via_get_ticks();
+                }
+            }
+        }
+
         if (ui_gui_defer_mouse())
             break;
+
+        while (g_edge_n > 0) {
+            mouse_edge_t edge = g_edge_q[0];
+            uint8_t i;
+            int moved = (edge.x != g_posted_x || edge.y != g_posted_y);
+
+            for (i = 1; i < g_edge_n; i++)
+                g_edge_q[i - 1] = g_edge_q[i];
+            g_edge_n--;
+            g_event_tick = edge.tick;
+            ui_on_mouse(edge.x, edge.y, edge.buttons, moved, 1);
+            g_posted_x = edge.x;
+            g_posted_y = edge.y;
+            g_prev_buttons = edge.buttons;
+        }
 
         while (g_x != g_posted_x || g_y != g_posted_y ||
                g_buttons != g_prev_buttons) {
@@ -225,6 +293,7 @@ void mouse_poll_tick(void)
             int moved = (x != g_posted_x || y != g_posted_y);
             int changed = (buttons != g_prev_buttons);
 
+            g_event_tick = via_get_ticks();
             ui_on_mouse(x, y, buttons, moved, changed);
             g_posted_x = x;
             g_posted_y = y;
@@ -246,3 +315,20 @@ void mouse_get(mouse_state_t *out)
 int16_t mouse_x(void) { return g_x; }
 int16_t mouse_y(void) { return g_y; }
 uint16_t mouse_buttons(void) { return g_buttons; }
+uint32_t mouse_event_ticks(void)
+{
+    return g_event_tick ? g_event_tick : via_get_ticks();
+}
+
+int mouse_set_speed(int speed)
+{
+    if (speed < 0 || speed > 3)
+        return -1;
+    g_speed = speed;
+    return 0;
+}
+
+int mouse_get_speed(void)
+{
+    return g_speed;
+}

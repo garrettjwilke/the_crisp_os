@@ -1,0 +1,57 @@
+/* /bin/desktop — shared state for the crisp desktop shell */
+#ifndef THE_CRISP_DESKTOP_APP_H
+#define THE_CRISP_DESKTOP_APP_H
+
+#include <crisp_gui.h>
+#include <crisp_desktop.h>
+#include <stdint.h>
+
+#define DESK_TIMER_PREFS  1
+#define DESK_TIMER_CLOCK  2
+#define DESK_TIMER_CARET  3
+
+#define LAUNCH_ROWS 7
+#define LAUNCH_QMAX 40
+
+typedef struct {
+    char     path[CRISP_APP_PATH];
+    char     name[CRISP_APP_NAME];
+    uint16_t pid;
+    uint8_t  pinned;
+    uint8_t  running;
+    uint8_t  minimized;
+    uint8_t  focused;
+    uint8_t  avail;
+} dock_ent_t;
+
+extern int g_desk;
+extern int g_dock;
+extern int g_launch;
+extern int g_quit;
+extern crisp_desk_prefs_t g_prefs;
+extern ui_metrics_t g_m;
+extern gfx_info_t g_fb;
+
+void desk_prefs_reload(int apply_theme);
+void desk_draw(void);
+void desk_event(const ui_event_t *ev);
+
+void dock_create(void);
+void dock_place(void);
+void dock_rebuild(void);
+void dock_refresh_running(void);
+void dock_draw(void);
+void dock_event(const ui_event_t *ev);
+void dock_clear_hot(void);
+int  dock_height(void);
+int  dock_width(void);
+
+void launch_toggle(void);
+void launch_close(void);
+void launch_draw(void);
+void launch_event(const ui_event_t *ev);
+int  launch_is_open(void);
+
+void desk_launch_path(const char *path, const char *name);
+
+#endif

@@ -88,3 +88,10 @@ uint32_t rtc_unix_time(void)
 {
     return g_boot_unix + g_seconds;
 }
+
+void rtc_set_unix_time(uint32_t unix_time)
+{
+    g_boot_unix = unix_time - g_seconds;
+    /* Classic Mac Time global: seconds since 1904-01-01 */
+    MMIO32(0x020CUL) = unix_time + 2082844800UL;
+}

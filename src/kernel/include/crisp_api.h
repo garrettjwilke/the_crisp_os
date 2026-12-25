@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  8
+#define CRISP_API_VERSION  12
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -153,6 +153,15 @@
 #define API_UI_DND_GET_EX     138
 #define API_UI_OUTLINE_SHOW   139
 #define API_UI_OUTLINE_HIDE   140
+#define API_UI_SESSION_LIST   141
+#define API_UI_WIN_INFO       142
+#define API_UI_IS_OWNER       143
+#define API_MOUSE_SET_SPEED   144
+#define API_MOUSE_GET_SPEED   145
+#define API_GFX_ICON_LABEL    146
+#define API_UI_APP_LAUNCH_ARG 147
+#define API_UI_APP_OPEN_ARG   148
+#define API_UI_WIN_SET_GEOM   149
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -307,6 +316,7 @@
 #define UI_EV_DRAG_OVER    18
 #define UI_EV_DRAG_LEAVE   19
 #define UI_EV_DROP         20
+#define UI_EV_OPEN         21
 
 #define UI_KEY_TAB     9
 #define UI_KEY_ESC     27
@@ -461,6 +471,23 @@ typedef struct {
     uint16_t buttons;
     uint16_t mods;
 } ui_event_t;
+
+#define UI_WIN_INFO_TITLE 32
+#define UI_WIN_INFO_APP   16
+
+/* Owner-only snapshot of one session window, including minimized windows. */
+typedef struct {
+    uint16_t id;
+    uint16_t pid;
+    uint16_t type;
+    uint16_t flags;
+    uint8_t  minimized;
+    uint8_t  focused;
+    uint8_t  shaded;
+    uint8_t  pad;
+    char     title[UI_WIN_INFO_TITLE];
+    char     app[UI_WIN_INFO_APP];
+} ui_win_info_t;
 
 typedef struct {
     uint32_t type;

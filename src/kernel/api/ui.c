@@ -133,6 +133,8 @@ typedef struct {
 } ui_client_t;
 
 static ui_client_t g_cli[PROC_MAX];
+#define UI_OPEN_ARG_MAX 96
+static char       g_open_arg[PROC_MAX][UI_OPEN_ARG_MAX];
 static bool       g_active;
 static uint16_t   g_owner;
 static uint16_t   g_gui_lock_pid;
@@ -1900,6 +1902,7 @@ void ui_kernel_init(void)
     g_menu_hover = -1;
     g_order_n = 0;
     kmemset(g_cli, 0, sizeof(g_cli));
+    kmemset(g_open_arg, 0, sizeof(g_open_arg));
     g_active = false;
     g_owner = 0;
     g_gui_lock_pid = 0;
@@ -2050,7 +2053,16 @@ static void win_clamp_size(const ui_win_t *w, int *pw, int *ph)
         if (w->min_h <= 0) min_h = 16;
     }
 
-    ui_get_work_area(&wa);
+    if (w->type == UI_WIN_PANEL || w->type == UI_WIN_DESKTOP ||
+        w->type == UI_WIN_FULLSCREEN) {
+        fb_info_t *fb = gfx_fb();
+        wa.x = 0;
+        wa.y = 0;
+        wa.w = (int16_t)fb->width;
+        wa.h = (int16_t)fb->height;
+    } else {
+        ui_get_work_area(&wa);
+    }
     if (max_w <= 0 || max_w > wa.w) max_w = wa.w;
     if (max_h <= 0 || max_h > wa.h) max_h = wa.h;
 
@@ -2350,6 +2362,34 @@ int ui_win_resize(int win, int new_w, int new_h)
     ev.y = c.h;
     ev_push(&ev);
     post_redraw();
+    return 0;
+}
+
+int ui_win_set_geom(int win, const gfx_rect_t *r)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    int nw, nh;
+
+    if (!w || !cur || w->pid != cur->pid || !r)
+        return -1;
+    nw = r->w;
+    nh = r->h;
+    win_clamp_size(w, &nw, &nh);
+    /* Shrink first so a move toward the bottom/right is not clamped
+     * against the old, larger size. Grow after the move for the same reason. */
+    if (nw < w->w || nh < w->h) {
+        if (ui_win_resize(win, nw, nh) != 0)
+            return -1;
+        if (ui_win_move(win, r->x, r->y) != 0)
+            return -1;
+    } else {
+        if (ui_win_move(win, r->x, r->y) != 0)
+            return -1;
+        if (ui_win_resize(win, nw, nh) != 0)
+            return -1;
+    }
+    win_clamp_pos(w, r->x, r->y);
     return 0;
 }
 
@@ -2960,14 +3000,98 @@ int ui_win_list(int *ids, int max)
     return n;
 }
 
-int ui_app_launch(const char *path)
+static int ui_client_attached(uint16_t pid)
+{
+    ui_client_t *c = ui_client_pid(pid);
+    return c && c->attached;
+}
+
+static int session_skip_type(uint16_t type)
+{
+    return type == UI_WIN_DESKTOP || type == UI_WIN_PANEL ||
+           type == UI_WIN_POPUP || type == UI_WIN_TOOLTIP ||
+           type == UI_WIN_TOAST || type == UI_WIN_OVERLAY;
+}
+
+static void fill_win_info(int win, ui_win_t *w, ui_win_info_t *out)
+{
+    int i;
+    kmemset(out, 0, sizeof(*out));
+    out->id = (uint16_t)win;
+    out->pid = w->pid;
+    out->type = w->type;
+    out->flags = (uint16_t)w->flags;
+    out->minimized = w->minimized;
+    out->shaded = w->shaded;
+    out->focused = (g_active_win == win) ? 1 : 0;
+    kstrncpy(out->title, w->title, UI_WIN_INFO_TITLE - 1);
+    out->title[UI_WIN_INFO_TITLE - 1] = '\0';
+    for (i = 0; i < PROC_MAX; i++) {
+        proc_t *p = proc_get(i);
+        if (p && p->state != PROC_UNUSED && p->pid == w->pid) {
+            kstrncpy(out->app, p->name, UI_WIN_INFO_APP - 1);
+            out->app[UI_WIN_INFO_APP - 1] = '\0';
+            break;
+        }
+    }
+}
+
+int ui_is_owner(void)
 {
     proc_t *cur = proc_current();
-    char *argv[2];
+    if (!cur || !g_active)
+        return 0;
+    return cur->pid == g_owner ? 1 : 0;
+}
+
+int ui_win_info(int win, ui_win_info_t *out)
+{
+    proc_t *cur = proc_current();
+    ui_win_t *w = win_get(win);
+
+    if (!cur || !out || !w || cur->pid != g_owner)
+        return -1;
+    fill_win_info(win, w, out);
+    return 0;
+}
+
+int ui_session_list(ui_win_info_t *out, int max)
+{
+    proc_t *cur = proc_current();
+    int i;
+    int n = 0;
+
+    if (!cur || !out || max <= 0 || cur->pid != g_owner)
+        return -1;
+    for (i = 0; i < UI_WIN_MAX && n < max; i++) {
+        ui_win_t *w = &g_wins[i];
+        if (!w->used || session_skip_type(w->type))
+            continue;
+        fill_win_info(i + 1, w, &out[n]);
+        n++;
+    }
+    return n;
+}
+
+static int win_of_pid(uint16_t pid)
+{
+    int i;
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        if (g_wins[i].used && g_wins[i].pid == pid)
+            return i + 1;
+    }
+    return 0;
+}
+
+int ui_app_launch_arg(const char *path, const char *arg)
+{
+    proc_t *cur = proc_current();
+    char *argv[3];
     int pid;
     int i;
+    int argc;
 
-    if (!path || !cur || cur->pid != g_owner)
+    if (!path || !cur || !g_active || !ui_client_attached(cur->pid))
         return -1;
     {
         const char *bn = kstrrchr(path, '/');
@@ -2976,17 +3100,58 @@ int ui_app_launch(const char *path)
             proc_t *p = proc_get(i);
             if (p && p->state != PROC_UNUSED && p->state != PROC_ZOMBIE &&
                 kstrcmp(p->name, bn) == 0) {
+                if (arg && arg[0]) {
+                    int slot = ui_slot_of_pid(p->pid);
+                    ui_event_t ev;
+                    if (slot >= 0) {
+                        kstrncpy(g_open_arg[slot], arg, UI_OPEN_ARG_MAX - 1);
+                        g_open_arg[slot][UI_OPEN_ARG_MAX - 1] = '\0';
+                    }
+                    kmemset(&ev, 0, sizeof(ev));
+                    ev.type = UI_EV_OPEN;
+                    ev.win = (uint16_t)win_of_pid(p->pid);
+                    ev_push_client(ui_client_pid(p->pid), &ev);
+                }
                 ui_app_focus(p->pid);
                 return (int)p->pid;
             }
         }
     }
     argv[0] = (char *)path;
-    argv[1] = NULL;
-    pid = proc_spawn(path, 1, argv, false);
+    argc = 1;
+    if (arg && arg[0]) {
+        argv[1] = (char *)arg;
+        argv[2] = NULL;
+        argc = 2;
+    } else {
+        argv[1] = NULL;
+    }
+    pid = proc_spawn(path, argc, argv, false);
     if (pid > 0)
         ui_raise_gui_prio((uint16_t)pid);
     return pid;
+}
+
+int ui_app_launch(const char *path)
+{
+    return ui_app_launch_arg(path, NULL);
+}
+
+int ui_app_open_arg(char *out, int cap)
+{
+    proc_t *cur = proc_current();
+    int slot;
+
+    if (!out || cap <= 0 || !cur)
+        return -1;
+    out[0] = '\0';
+    slot = ui_slot_of_pid(cur->pid);
+    if (slot < 0 || !g_open_arg[slot][0])
+        return 0;
+    kstrncpy(out, g_open_arg[slot], (size_t)cap - 1U);
+    out[cap - 1] = '\0';
+    g_open_arg[slot][0] = '\0';
+    return (int)kstrlen(out);
 }
 
 int ui_app_focus(uint16_t pid)
@@ -2995,7 +3160,9 @@ int ui_app_focus(uint16_t pid)
     int i;
     int found = 0;
 
-    if (!cur || (cur->pid != g_owner && cur->pid != pid))
+    if (!cur || !g_active)
+        return -1;
+    if (cur->pid != pid && !ui_client_attached(cur->pid))
         return -1;
     for (i = (int)g_order_n - 1; i >= 0; i--) {
         ui_win_t *w = &g_wins[g_order[i]];
@@ -3331,19 +3498,31 @@ void ui_post_key(uint16_t key)
         uint16_t k = key;
         if (k >= 'A' && k <= 'Z')
             k = (uint16_t)(k - 'A' + 'a');
-        for (i = 0; i < UI_HOTKEY_MAX; i++) {
-            uint16_t hk = g_hotkeys[i].key;
-            if (!g_hotkeys[i].used)
-                continue;
-            if (hk >= 'A' && hk <= 'Z')
-                hk = (uint16_t)(hk - 'A' + 'a');
-            if (hk == k && g_hotkeys[i].mods == (mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT))) {
+        {
+            int hit = -1;
+            for (i = 0; i < UI_HOTKEY_MAX; i++) {
+                uint16_t hk = g_hotkeys[i].key;
+                if (!g_hotkeys[i].used)
+                    continue;
+                if (hk >= 'A' && hk <= 'Z')
+                    hk = (uint16_t)(hk - 'A' + 'a');
+                if (hk == k && g_hotkeys[i].mods == (mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT))) {
+                    if (hit < 0 || g_hotkeys[i].pid == g_owner)
+                        hit = i;
+                    if (g_hotkeys[i].pid == g_owner)
+                        break;
+                }
+            }
+            if (hit >= 0) {
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_HOTKEY;
                 ev.win = (uint16_t)g_active_win;
                 ev.key = key;
                 ev.mods = mods;
-                ev_push(&ev);
+                /* Deliver to the process that registered the hotkey, not the
+                 * focused window. Prefer the GUI owner when it registered
+                 * the same chord, so Cmd-Space still opens the desktop launcher. */
+                ev_push_client(ui_client_pid(g_hotkeys[hit].pid), &ev);
                 return;
             }
         }
@@ -4330,14 +4509,14 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         int midx = menu_strip_index_at(w, win, x, y);
                         menu_open_dropdown(win, midx);
                     } else if ((w->flags & UI_WF_MOVABLE) && hit_title(w, x, y)) {
-                        uint32_t now = via_get_ticks();
+                        uint32_t now = mouse_event_ticks();
                         int dx = x - g_last_title_x;
                         int dy = y - g_last_title_y;
                         if (dx < 0) dx = -dx;
                         if (dy < 0) dy = -dy;
                         if (!(w->flags & UI_WF_MODAL) &&
                             g_last_title_win == win &&
-                            (now - g_last_title_tick) <= 24U &&
+                            (now - g_last_title_tick) <= 30U &&
                             dx <= 6 && dy <= 6 &&
                             g_title_dblclick != UI_DBLCLICK_NONE) {
                             g_last_title_win = 0;
@@ -4360,7 +4539,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                             g_drag_h = w->h;
                         }
                     } else {
-                        uint32_t now = via_get_ticks();
+                        uint32_t now = mouse_event_ticks();
                         int dx, dy;
                         g_implicit_cap = win;
                         to_content_coords(win, x, y, &lx, &ly);
@@ -4393,7 +4572,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                             if (dx < 0) dx = -dx;
                             if (dy < 0) dy = -dy;
                             if (g_last_click_win == win &&
-                                (now - g_last_click_tick) <= 24U &&
+                                (now - g_last_click_tick) <= 30U &&
                                 dx <= 6 && dy <= 6) {
                                 kmemset(&ev, 0, sizeof(ev));
                                 ev.type = UI_EV_DOUBLE_CLICK;
@@ -4681,6 +4860,12 @@ void ui_proc_exit(uint16_t pid)
     if (ui_dnd_active())
         ui_dnd_end();
 
+    {
+        int slot = ui_slot_of_pid(pid);
+        if (slot >= 0)
+            g_open_arg[slot][0] = '\0';
+    }
+
     if (g_owner != pid) {
         c = ui_client_pid(pid);
         if (!c || !c->attached)
@@ -4822,9 +5007,17 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         kmemset(store->menus, 0, sizeof(store->menus));
         store->nmenus = 0;
     }
-    store->nmenus = (uint8_t)nmenus;
-    store->flags = (uint8_t)flags;
-    store->visible = (flags & UI_MENU_FIXED) ? 1 : 0;
+    {
+        uint8_t keep_visible = store->visible;
+        store->nmenus = (uint8_t)nmenus;
+        store->flags = (uint8_t)flags;
+        if (flags & UI_MENU_FIXED)
+            store->visible = 1;
+        else if (keep_visible)
+            store->visible = 1;
+        else
+            store->visible = 0;
+    }
 
     for (i = 0; i < nmenus; i++) {
         int nitems = menus[i].nitems;

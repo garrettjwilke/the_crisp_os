@@ -850,6 +850,20 @@ int gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size)
     return gfx_draw_icon(x, y, ic);
 }
 
+int gfx_draw_icon_label(int cx, int y, const char *s, int selected)
+{
+    int w, h, x;
+
+    if (!s)
+        return -1;
+    w = gfx_measure_text(s);
+    h = gfx_font_height();
+    x = cx - w / 2;
+    gfx_fill_rect(x - 2, y, w + 4, h + 1, selected ? GFX_PAT_BLACK : GFX_PAT_WHITE);
+    gfx_draw_text(x, y, s, selected ? 1 : 0);
+    return 0;
+}
+
 static int     g_ol_x;
 static int     g_ol_y;
 static int     g_ol_w;

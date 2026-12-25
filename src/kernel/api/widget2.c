@@ -60,7 +60,7 @@ void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
     if (sb->flags & UI_W_COLLAPSED)
         return;
 
-    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_LTGRAY);
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
     gfx_frame_rect(r->x, r->y, r->w, r->h);
 
     sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
