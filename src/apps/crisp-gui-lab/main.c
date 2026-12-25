@@ -25,14 +25,16 @@ enum {
     WT_FULLSCREEN,
     WT_FONTS,
     WT_RICHTEXT,
+    WT_CONTROLS,
     WT_SYS_MODAL,
     WT_COUNT
 };
 
-#define LAUNCHER_COUNT 11
+#define LAUNCHER_COUNT 12
 
 #define TIMER_TOAST_HIDE   1
 #define TIMER_TOOLTIP_HIDE 2
+#define TIMER_CARET_BLINK  3
 
 enum {
     CMD_NEW = 1,
@@ -62,6 +64,7 @@ static const char *g_labels[WT_COUNT] = {
     "Fullscreen",
     "Fonts",
     "Rich Text",
+    "Controls",
     "Sys Modal"
 };
 
@@ -77,6 +80,38 @@ static rt_doc_t g_rt_doc;
 static rt_line_t g_rt_lines[256];
 static int g_rt_selecting;
 static int g_rt_ready;
+static ui_focus_t g_ctrl_focus;
+static char g_ctrl_text[64] = "the crisp OS";
+static ui_textfield_t g_ctrl_tf;
+static ui_checkbox_t g_ctrl_cb1 = { "Enable sound", 1, 0, 0 };
+static ui_checkbox_t g_ctrl_cb2 = { "Auto-save docs", 0, 0, 0 };
+static ui_checkbox_t g_ctrl_cb3 = { "Disabled option", 1, 0, UI_W_DISABLED };
+static int16_t g_ctrl_radio_val = 0;
+static ui_radio_t g_ctrl_rb[3] = {
+    { "Light theme", 0, 0, 0, 0 },
+    { "Dark theme",  1, 0, 0, 0 },
+    { "Auto theme",  2, 0, 0, 0 }
+};
+static const char *const g_ctrl_dd_items[] = {
+    "Geneva 9", "Chicago 12", "Monaco 9", "Terminus 6x12"
+};
+static ui_dropdown_t g_ctrl_dd = { g_ctrl_dd_items, 4, 0, 0, 0, 0 };
+static const char *const g_ctrl_list_items[] = {
+    "10% - Bootloader",
+    "20% - Kernel MM",
+    "30% - Scheduler",
+    "40% - VFS & SCSI",
+    "50% - Networking",
+    "60% - Graphics ASM",
+    "70% - Window Mgr",
+    "80% - Fonts & RT",
+    "90% - Core Widgets",
+    "100% - Desktop!"
+};
+static ui_list_t g_ctrl_list;
+static ui_progress_t g_ctrl_pb;
+static char g_ctrl_pb_lbl[16];
+static int g_ctrl_ready;
 static int g_pressed_btn = -1;
 static int g_modal_pressed = -1;    /* 0 = OK, 1 = Cancel */
 static int g_sysmodal_pressed = -1; /* 0 = OK, 1 = Cancel */
@@ -838,6 +873,132 @@ static void draw_richtext_window(void)
     ui_win_end_draw();
 }
 
+static void ctrl_init(void)
+{
+    if (g_ctrl_ready)
+        return;
+    g_ctrl_focus.focused = 0;
+    g_ctrl_focus.count = 8; /* 0:tf, 1:dd, 2..3:cb1..2, 4..6:rb0..2, 7:list */
+
+    memset(&g_ctrl_tf, 0, sizeof(g_ctrl_tf));
+    g_ctrl_tf.buf = g_ctrl_text;
+    g_ctrl_tf.cap = sizeof(g_ctrl_text);
+    g_ctrl_tf.len = (uint16_t)strlen(g_ctrl_text);
+    g_ctrl_tf.cursor = g_ctrl_tf.len;
+    g_ctrl_tf.placeholder = "Type text here...";
+    g_ctrl_tf.caret_on = 1;
+
+    memset(&g_ctrl_list, 0, sizeof(g_ctrl_list));
+    g_ctrl_list.items = g_ctrl_list_items;
+    g_ctrl_list.count = 10;
+    g_ctrl_list.selected = 8;
+    g_ctrl_list.row_h = 14;
+    g_ctrl_list.sb.step = 1;
+
+    g_ctrl_pb.max = 100;
+    g_ctrl_pb.value = 90;
+    snprintf(g_ctrl_pb_lbl, sizeof(g_ctrl_pb_lbl), "90%%");
+    g_ctrl_pb.label = g_ctrl_pb_lbl;
+    g_ctrl_ready = 1;
+}
+
+static void ctrl_sync_focus(void)
+{
+    int f = g_ctrl_focus.focused;
+    g_ctrl_tf.flags   = (f == 0) ? UI_W_FOCUSED : 0;
+    g_ctrl_dd.flags   = (f == 1) ? UI_W_FOCUSED : 0;
+    g_ctrl_cb1.flags  = (f == 2) ? UI_W_FOCUSED : 0;
+    g_ctrl_cb2.flags  = (f == 3) ? UI_W_FOCUSED : 0;
+    g_ctrl_rb[0].flags = (f == 4) ? UI_W_FOCUSED : 0;
+    g_ctrl_rb[1].flags = (f == 5) ? UI_W_FOCUSED : 0;
+    g_ctrl_rb[2].flags = (f == 6) ? UI_W_FOCUSED : 0;
+    g_ctrl_list.flags = (f == 7) ? UI_W_FOCUSED : 0;
+}
+
+typedef struct {
+    gfx_rect_t tf;
+    gfx_rect_t dd;
+    gfx_rect_t cb1, cb2, cb3;
+    gfx_rect_t rb[3];
+    gfx_rect_t list;
+    gfx_rect_t pb;
+} ctrl_rects_t;
+
+static void ctrl_layout(const gfx_rect_t *c, ctrl_rects_t *out)
+{
+    gfx_rect_t rem = *c;
+    gfx_rect_t left, right;
+    int i;
+
+    gfx_rect_split_top(&rem, g_m.header_font_h + 6, 4);
+    left = gfx_rect_split_left(&rem, 176, 12);
+    right = rem;
+
+    /* Left column */
+    gfx_rect_split_top(&left, 13, 2); /* "Name:" label */
+    out->tf = gfx_rect_split_top(&left, 18, 6);
+    gfx_rect_split_top(&left, 13, 2); /* "Font:" label */
+    out->dd = gfx_rect_split_top(&left, 18, 8);
+    out->cb1 = gfx_rect_split_top(&left, 15, 3);
+    out->cb2 = gfx_rect_split_top(&left, 15, 3);
+    out->cb3 = gfx_rect_split_top(&left, 15, 8);
+    for (i = 0; i < 3; i++)
+        out->rb[i] = gfx_rect_split_top(&left, 15, 3);
+
+    /* Right column */
+    gfx_rect_split_top(&right, 13, 2); /* "Milestones:" label */
+    out->pb = gfx_rect_split_bottom(&right, 18, 8);
+    out->list = right;
+}
+
+static void draw_controls_window(void)
+{
+    gfx_rect_t c;
+    ctrl_rects_t cr;
+    int i;
+
+    if (g_wins[WT_CONTROLS] <= 0)
+        return;
+    ctrl_init();
+    ctrl_sync_focus();
+    if (ui_win_begin_draw(g_wins[WT_CONTROLS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_CONTROLS], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    ctrl_layout(&c, &cr);
+    g_ctrl_pb.value = (g_ctrl_list.selected + 1) * 10;
+    snprintf(g_ctrl_pb_lbl, sizeof(g_ctrl_pb_lbl), "%ld%%", (long)g_ctrl_pb.value);
+
+    do {
+        gfx_draw_header(0, 0, "Core Widgets (Tab to focus)");
+        gfx_separator(0, g_m.header_font_h + 3, c.w, GFX_SEP_GRAY);
+
+        gfx_draw_text(cr.tf.x, cr.tf.y - 14, "Input:");
+        ui_w_textfield_draw(&cr.tf, &g_ctrl_tf);
+
+        gfx_draw_text(cr.dd.x, cr.dd.y - 14, "Dropdown:");
+        ui_w_dropdown_draw(&cr.dd, &g_ctrl_dd);
+
+        ui_w_checkbox_draw(&cr.cb1, &g_ctrl_cb1);
+        ui_w_checkbox_draw(&cr.cb2, &g_ctrl_cb2);
+        ui_w_checkbox_draw(&cr.cb3, &g_ctrl_cb3);
+
+        for (i = 0; i < 3; i++)
+            ui_w_radio_draw(&cr.rb[i], &g_ctrl_rb[i], g_ctrl_radio_val);
+
+        gfx_draw_text(cr.list.x, cr.list.y - 14, "Scrollable List:");
+        ui_w_list_draw(&cr.list, &g_ctrl_list);
+        ui_w_progress_draw(&cr.pb, &g_ctrl_pb);
+
+        /* Draw open dropdown popup on top of sibling widgets */
+        ui_w_dropdown_draw_popup(&cr.dd, &g_ctrl_dd);
+    } while (ui_win_more_draw(g_wins[WT_CONTROLS]));
+    ui_win_end_draw();
+}
+
 static void draw_all(void)
 {
     int ids[16];
@@ -857,6 +1018,7 @@ static void draw_all(void)
         else if (ids[i] == g_wins[WT_FULLSCREEN]) draw_fullscreen_window();
         else if (ids[i] == g_wins[WT_FONTS])      draw_fonts_window();
         else if (ids[i] == g_wins[WT_RICHTEXT])   draw_richtext_window();
+        else if (ids[i] == g_wins[WT_CONTROLS])   draw_controls_window();
         else if (ids[i] == g_wins[WT_SYS_MODAL])  draw_sys_modal_window();
     }
 }
@@ -945,6 +1107,13 @@ static void open_test_window(int wt)
         memset(&g_rt_sb, 0, sizeof(g_rt_sb));
         g_rt_sb.step = 16;
         break;
+    case WT_CONTROLS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 44; d.y = 28; d.w = 408; d.h = 258;
+        d.min_w = 340; d.min_h = 240;
+        d.title = "Core Widgets";
+        ctrl_init();
+        break;
     case WT_SYS_MODAL:
         d.type = UI_WIN_SYS_MODAL;
         d.w = 260; d.h = 132;
@@ -962,6 +1131,8 @@ static void open_test_window(int wt)
             ui_timer_set(g_wins[wt], TIMER_TOAST_HIDE, 4000);
         else if (wt == WT_TOOLTIP)
             ui_timer_set(g_wins[wt], TIMER_TOOLTIP_HIDE, 3000);
+        else if (wt == WT_CONTROLS)
+            ui_timer_set(g_wins[wt], TIMER_CARET_BLINK, 500);
         else if (wt == WT_DOC) {
             ui_win_set_menu(g_wins[wt], g_doc_menus, 2, 0);
             ui_win_set_context_menu(g_wins[wt], g_ctx_items, 3);
@@ -1016,6 +1187,8 @@ int main(int argc, char **argv)
             open_test_window(WT_FONTS);
         else if (strcmp(argv[i], "--richtext") == 0)
             open_test_window(WT_RICHTEXT);
+        else if (strcmp(argv[i], "--controls") == 0)
+            open_test_window(WT_CONTROLS);
     }
 
     for (;;) {
@@ -1034,6 +1207,15 @@ int main(int argc, char **argv)
                 close_win_id(g_wins[WT_TOAST]);
             else if (ev.key == TIMER_TOOLTIP_HIDE && g_wins[WT_TOOLTIP] > 0)
                 close_win_id(g_wins[WT_TOOLTIP]);
+            else if (ev.key == TIMER_CARET_BLINK && g_wins[WT_CONTROLS] > 0) {
+                ui_timer_set(g_wins[WT_CONTROLS], TIMER_CARET_BLINK, 500);
+                if (g_ctrl_focus.focused == 0 && ui_win_content(g_wins[WT_CONTROLS], &c) == 0) {
+                    ctrl_rects_t cr;
+                    g_ctrl_tf.caret_on = g_ctrl_tf.caret_on ? 0 : 1;
+                    ctrl_layout(&c, &cr);
+                    ui_win_invalidate(g_wins[WT_CONTROLS], &cr.tf);
+                }
+            }
             continue;
         }
 
@@ -1068,6 +1250,82 @@ int main(int argc, char **argv)
         if (ev.type == UI_EV_DOUBLE_CLICK) {
             set_status("Double-click");
             continue;
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_CONTROLS] &&
+            (ev.type == UI_EV_KEY || ev.type == UI_EV_MOUSE_DOWN ||
+             ev.type == UI_EV_MOUSE_MOVE || ev.type == UI_EV_MOUSE_UP ||
+             ev.type == UI_EV_DOUBLE_CLICK) &&
+            ui_win_content(g_wins[WT_CONTROLS], &c) == 0) {
+            ctrl_rects_t cr;
+            int handled = 0;
+
+            ctrl_layout(&c, &cr);
+            ctrl_sync_focus();
+
+            /* Open dropdown gets first dibs on events */
+            if (g_ctrl_dd.open) {
+                if (ui_w_dropdown_event(&cr.dd, &g_ctrl_dd, &ev)) {
+                    ui_win_invalidate(g_wins[WT_CONTROLS], 0);
+                    continue;
+                }
+            }
+
+            if (ev.type == UI_EV_KEY && ui_focus_handle_key(&g_ctrl_focus, &ev)) {
+                g_ctrl_tf.caret_on = 1;
+                ctrl_sync_focus();
+                ui_win_invalidate(g_wins[WT_CONTROLS], 0);
+                continue;
+            }
+
+            /* Click focuses the clicked control */
+            if (ev.type == UI_EV_MOUSE_DOWN) {
+                int new_f = g_ctrl_focus.focused;
+                if (gfx_rect_contains(&cr.tf, ev.x, ev.y)) new_f = 0;
+                else if (gfx_rect_contains(&cr.dd, ev.x, ev.y)) new_f = 1;
+                else if (gfx_rect_contains(&cr.cb1, ev.x, ev.y)) new_f = 2;
+                else if (gfx_rect_contains(&cr.cb2, ev.x, ev.y)) new_f = 3;
+                else if (gfx_rect_contains(&cr.rb[0], ev.x, ev.y)) new_f = 4;
+                else if (gfx_rect_contains(&cr.rb[1], ev.x, ev.y)) new_f = 5;
+                else if (gfx_rect_contains(&cr.rb[2], ev.x, ev.y)) new_f = 6;
+                else if (gfx_rect_contains(&cr.list, ev.x, ev.y)) new_f = 7;
+                if (new_f != g_ctrl_focus.focused) {
+                    g_ctrl_focus.focused = (int16_t)new_f;
+                    ctrl_sync_focus();
+                    ui_win_invalidate(g_wins[WT_CONTROLS], 0);
+                }
+            }
+
+            if (ui_w_textfield_event(&cr.tf, &g_ctrl_tf, &ev)) {
+                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.tf);
+                handled = 1;
+            } else if (ui_w_dropdown_event(&cr.dd, &g_ctrl_dd, &ev)) {
+                ui_win_invalidate(g_wins[WT_CONTROLS], 0);
+                handled = 1;
+            } else if (ui_w_checkbox_event(&cr.cb1, &g_ctrl_cb1, &ev)) {
+                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.cb1);
+                handled = 1;
+            } else if (ui_w_checkbox_event(&cr.cb2, &g_ctrl_cb2, &ev)) {
+                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.cb2);
+                handled = 1;
+            } else if (ui_w_list_event(&cr.list, &g_ctrl_list, &ev)) {
+                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.list);
+                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.pb);
+                handled = 1;
+            } else {
+                for (i = 0; i < 3; i++) {
+                    if (ui_w_radio_event(&cr.rb[i], &g_ctrl_rb[i], &g_ctrl_radio_val, &ev)) {
+                        ui_win_invalidate(g_wins[WT_CONTROLS], 0);
+                        handled = 1;
+                        break;
+                    }
+                }
+            }
+            if (handled)
+                continue;
+            /* Don't let 'q' quit the app while typing in the focused text field */
+            if (ev.type == UI_EV_KEY && g_ctrl_focus.focused == 0 && ev.key != UI_KEY_ESC)
+                continue;
         }
 
         if (ev.type == UI_EV_KEY) {
