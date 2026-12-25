@@ -87,6 +87,19 @@
 #define API_RT_HIT_TEST       72
 #define API_UI_WIN_BEGIN_SCR  73
 #define API_RT_SELECT_UPDATE  74
+#define API_UI_W_FOCUS_RING   75
+#define API_UI_W_CHECKBOX_DR  76
+#define API_UI_W_CHECKBOX_EV  77
+#define API_UI_W_RADIO_DR     78
+#define API_UI_W_RADIO_EV     79
+#define API_UI_W_TEXT_DR      80
+#define API_UI_W_TEXT_EV      81
+#define API_UI_W_LIST_DR      82
+#define API_UI_W_LIST_EV      83
+#define API_UI_W_PROGRESS_DR  84
+#define API_UI_W_DROPDOWN_DR  85
+#define API_UI_W_DROPDOWN_POP 86
+#define API_UI_W_DROPDOWN_EV  87
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -215,9 +228,25 @@
 #define UI_EV_MENU         14
 #define UI_EV_CONTEXT      15
 
+#define UI_KEY_TAB     9
 #define UI_KEY_ESC     27
 #define UI_KEY_ENTER   13
 #define UI_KEY_BACK    8
+#define UI_KEY_LEFT    0x101
+#define UI_KEY_RIGHT   0x102
+#define UI_KEY_DOWN    0x103
+#define UI_KEY_UP      0x104
+#define UI_KEY_HOME    0x105
+#define UI_KEY_END     0x106
+#define UI_KEY_DEL     0x107
+#define UI_KEY_PGUP    0x108
+#define UI_KEY_PGDN    0x109
+
+/* Shared widget state flags */
+#define UI_W_FOCUSED   (1U << 0)
+#define UI_W_DISABLED  (1U << 1)
+#define UI_W_PRESSED   (1U << 2)
+#define UI_W_DEFAULT   (1U << 3)
 
 #define UI_MOD_SHIFT   0x0001
 #define UI_MOD_CTRL    0x0002
@@ -425,5 +454,64 @@ typedef struct {
     int32_t           new_start;
     int32_t           new_end;
 } rt_sel_req_t;
+
+/* Phase 5A retained-lite widget structs (app-owned, zero kernel heap) */
+typedef struct {
+    int16_t focused;   /* -1 = none, 0..count-1 */
+    int16_t count;
+} ui_focus_t;
+
+typedef struct {
+    const char *label;
+    uint8_t     checked;
+    uint8_t     pressed;
+    uint16_t    flags;
+} ui_checkbox_t;
+
+typedef struct {
+    const char *label;
+    int16_t     value;
+    uint8_t     pressed;
+    uint8_t     pad;
+    uint16_t    flags;
+} ui_radio_t;
+
+typedef struct {
+    char       *buf;
+    uint16_t    cap;       /* buffer capacity including NUL */
+    uint16_t    len;
+    uint16_t    cursor;
+    uint16_t    scroll_x;
+    const char *placeholder;
+    uint16_t    flags;
+    uint8_t     caret_on;
+    uint8_t     pad;
+} ui_textfield_t;
+
+typedef struct {
+    const char *const *items;
+    int16_t            count;
+    int16_t            selected;
+    int16_t            row_h;    /* 0 = default (14px) */
+    uint16_t           flags;
+    ui_scrollbar_t     sb;
+} ui_list_t;
+
+typedef struct {
+    int32_t     value;
+    int32_t     max;
+    const char *label;
+    uint16_t    flags;
+    uint16_t    pad;
+} ui_progress_t;
+
+typedef struct {
+    const char *const *items;
+    int16_t            count;
+    int16_t            selected;
+    uint8_t            open;
+    uint8_t            pressed;
+    uint16_t           flags;
+} ui_dropdown_t;
 
 #endif /* THE_CRISP_API_H */

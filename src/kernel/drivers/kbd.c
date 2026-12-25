@@ -104,12 +104,6 @@ static void gui_push(uint16_t key, int up)
     g_gui_head = next;
 }
 
-static void gui_push_str(const char *s)
-{
-    while (*s)
-        gui_push((uint16_t)(uint8_t)*s++, 0);
-}
-
 static char mac_to_ascii(uint8_t keycode)
 {
     char c;
@@ -129,23 +123,19 @@ static void emit_gui_key(uint8_t keycode, int up)
     char c;
 
     if (keycode >= 0x3B && keycode <= 0x3E) {
-        static const char arrow_ch[4] = { 'D', 'C', 'B', 'A' }; /* L, R, D, U */
-        if (up) {
-            gui_push((uint16_t)arrow_ch[keycode - 0x3B], 1);
-            return;
-        }
-        gui_push(0x1B, 0);
-        gui_push('[', 0);
-        gui_push((uint16_t)arrow_ch[keycode - 0x3B], 0);
+        static const uint16_t arrow_key[4] = {
+            UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_DOWN, UI_KEY_UP
+        };
+        gui_push(arrow_key[keycode - 0x3B], up);
         return;
     }
 
     switch (keycode) {
-    case 0x73: if (!up) gui_push_str("\x1b[H");  else gui_push('H', 1); return;
-    case 0x77: if (!up) gui_push_str("\x1b[F");  else gui_push('F', 1); return;
-    case 0x75: if (!up) gui_push_str("\x1b[3~"); else gui_push('~', 1); return;
-    case 0x74: if (!up) gui_push_str("\x1b[5~"); else gui_push('~', 1); return;
-    case 0x79: if (!up) gui_push_str("\x1b[6~"); else gui_push('~', 1); return;
+    case 0x73: gui_push(UI_KEY_HOME, up); return;
+    case 0x77: gui_push(UI_KEY_END,  up); return;
+    case 0x75: gui_push(UI_KEY_DEL,  up); return;
+    case 0x74: gui_push(UI_KEY_PGUP, up); return;
+    case 0x79: gui_push(UI_KEY_PGDN, up); return;
     case 0x41: c = '.';  break;
     case 0x43: c = '*';  break;
     case 0x45: c = '+';  break;

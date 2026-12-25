@@ -205,6 +205,58 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_RT_SELECT_UPDATE:
         rt_select_update((const rt_sel_req_t *)(uintptr_t)a1);
         return 0;
+    case API_UI_W_FOCUS_RING:
+        ui_w_focus_ring((const gfx_rect_t *)(uintptr_t)a1);
+        return 0;
+    case API_UI_W_CHECKBOX_DR:
+        ui_w_checkbox_draw((const gfx_rect_t *)(uintptr_t)a1,
+                           (const ui_checkbox_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_CHECKBOX_EV:
+        return ui_w_checkbox_event((const gfx_rect_t *)(uintptr_t)a1,
+                                   (ui_checkbox_t *)(uintptr_t)a2,
+                                   (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_RADIO_DR:
+        ui_w_radio_draw((const gfx_rect_t *)(uintptr_t)a1,
+                        (const ui_radio_t *)(uintptr_t)a2, (int16_t)a3);
+        return 0;
+    case API_UI_W_RADIO_EV:
+        return ui_w_radio_event((const gfx_rect_t *)(uintptr_t)a1,
+                                (ui_radio_t *)(uintptr_t)a2,
+                                (int16_t *)(uintptr_t)a3,
+                                (const ui_event_t *)(uintptr_t)a4);
+    case API_UI_W_TEXT_DR:
+        ui_w_textfield_draw((const gfx_rect_t *)(uintptr_t)a1,
+                            (const ui_textfield_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TEXT_EV:
+        return ui_w_textfield_event((const gfx_rect_t *)(uintptr_t)a1,
+                                    (ui_textfield_t *)(uintptr_t)a2,
+                                    (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_LIST_DR:
+        ui_w_list_draw((const gfx_rect_t *)(uintptr_t)a1,
+                       (ui_list_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_LIST_EV:
+        return ui_w_list_event((const gfx_rect_t *)(uintptr_t)a1,
+                               (ui_list_t *)(uintptr_t)a2,
+                               (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_PROGRESS_DR:
+        ui_w_progress_draw((const gfx_rect_t *)(uintptr_t)a1,
+                           (const ui_progress_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_DROPDOWN_DR:
+        ui_w_dropdown_draw((const gfx_rect_t *)(uintptr_t)a1,
+                           (const ui_dropdown_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_DROPDOWN_POP:
+        ui_w_dropdown_draw_popup((const gfx_rect_t *)(uintptr_t)a1,
+                                 (const ui_dropdown_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_DROPDOWN_EV:
+        return ui_w_dropdown_event((const gfx_rect_t *)(uintptr_t)a1,
+                                   (ui_dropdown_t *)(uintptr_t)a2,
+                                   (const ui_event_t *)(uintptr_t)a3);
 
     case API_IPC_SEND:
         return ipc_send((uint16_t)a1, (const ipc_msg_t *)(uintptr_t)a2);

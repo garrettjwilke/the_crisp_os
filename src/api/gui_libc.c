@@ -372,6 +372,84 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
                           (uint32_t)(uintptr_t)sb, (uint32_t)(uintptr_t)ev);
 }
 
+int ui_w_focus_ring(const gfx_rect_t *r)
+{
+    return (int)api_call1(API_UI_W_FOCUS_RING, (uint32_t)(uintptr_t)r);
+}
+
+int ui_w_checkbox_draw(const gfx_rect_t *r, const ui_checkbox_t *cb)
+{
+    return (int)api_call2(API_UI_W_CHECKBOX_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)cb);
+}
+
+int ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_CHECKBOX_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)cb, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_radio_draw(const gfx_rect_t *r, const ui_radio_t *rb, int16_t group_val)
+{
+    return (int)api_call3(API_UI_W_RADIO_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)rb, (uint32_t)(int32_t)group_val);
+}
+
+int ui_w_radio_event(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, const ui_event_t *ev)
+{
+    return (int)api_call4(API_UI_W_RADIO_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)rb, (uint32_t)(uintptr_t)group_val,
+                          (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
+{
+    return (int)api_call2(API_UI_W_TEXT_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tf);
+}
+
+int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TEXT_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tf, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_list_draw(const gfx_rect_t *r, ui_list_t *list)
+{
+    return (int)api_call2(API_UI_W_LIST_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)list);
+}
+
+int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_LIST_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)list, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_progress_draw(const gfx_rect_t *r, const ui_progress_t *pb)
+{
+    return (int)api_call2(API_UI_W_PROGRESS_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)pb);
+}
+
+int ui_w_dropdown_draw(const gfx_rect_t *r, const ui_dropdown_t *dd)
+{
+    return (int)api_call2(API_UI_W_DROPDOWN_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)dd);
+}
+
+int ui_w_dropdown_draw_popup(const gfx_rect_t *r, const ui_dropdown_t *dd)
+{
+    return (int)api_call2(API_UI_W_DROPDOWN_POP, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)dd);
+}
+
+int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_DROPDOWN_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)dd, (uint32_t)(uintptr_t)ev);
+}
+
 int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
 {
     return (int)api_call4(API_UI_WIN_SET_MENU, (uint32_t)win,
