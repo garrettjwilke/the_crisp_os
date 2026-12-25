@@ -244,7 +244,7 @@ static void view_rect(const gfx_rect_t *c, gfx_rect_t *view)
 
 static void draw(void)
 {
-    gfx_rect_t c, view, fill;
+    gfx_rect_t c, view;
 
     if (ui_win_begin_draw(g_win) != 0)
         return;
@@ -254,10 +254,23 @@ static void draw(void)
     }
     view_rect(&c, &view);
     do {
-        fill = c;
-        gfx_fill_rect(&fill, GFX_PAT_WHITE);
         ui_w_textview_draw(&view, &g_tv);
     } while (ui_win_more_draw(g_win));
+    ui_win_end_draw();
+}
+
+static void draw_fast(void)
+{
+    gfx_rect_t c, view;
+
+    if (ui_win_begin_scroll(g_win) != 0) {
+        draw();
+        return;
+    }
+    if (ui_win_content(g_win, &c) == 0) {
+        view_rect(&c, &view);
+        ui_w_textview_draw(&view, &g_tv);
+    }
     ui_win_end_draw();
 }
 
@@ -339,7 +352,7 @@ int main(int argc, char **argv)
             if (ui_w_textview_event(&view, &g_tv, &ev)) {
                 if (g_tv.len != before_len)
                     mark_dirty();
-                draw();
+                draw_fast();
                 continue;
             }
         }

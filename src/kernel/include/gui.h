@@ -86,6 +86,7 @@ int      ui_win_raise(int win);
 int      ui_win_front(void);
 int      ui_win_begin_draw(int win);
 int      ui_win_begin_scroll(int win);
+int      ui_in_preserve_draw(void);
 int      ui_win_more_draw(int win);
 void     ui_win_end_draw(void);
 int      ui_win_order(int *ids, int max);

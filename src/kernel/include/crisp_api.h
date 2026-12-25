@@ -760,7 +760,8 @@ typedef struct {
     uint8_t  esc_n;
     int16_t  esc_p[4];
     uint16_t flags;
-    uint16_t pad;
+    uint8_t  scroll_lines;
+    uint8_t  drawn_cursor_on;
     uint8_t  drawn;
     uint8_t  full_dirty;
     uint8_t  dirty_r0;

@@ -2630,10 +2630,14 @@ int ui_win_set_title(int win, const char *title)
     proc_t *cur = proc_current();
     if (!w || !cur || w->pid != cur->pid)
         return -1;
+    ui_gui_lock();
     w->title[0] = '\0';
     if (title)
         kstrncpy(w->title, title, UI_TITLE_MAX);
     redraw_title_only(win);
+    if (g_frame_depth == 0)
+        gfx_flush_present();
+    ui_gui_unlock();
     return 0;
 }
 
@@ -2925,14 +2929,18 @@ int ui_win_begin_draw(int win)
         return 0;
     }
 
-    /* Direct partial draw outside UI_EV_REDRAW: clip to visible content */
+    /* Direct full content draw outside UI_EV_REDRAW: always cover the full
+     * visible content (or full window if chrome is dirty) so stale partial
+     * damage never clips out newly typed content. */
     if (w->chrome_dirty) {
         gfx_rect_t wr;
         win_damage_rect(w, &wr);
         w->dirty = wr;
         w->dirty_on = 1;
+        g_piece_n = build_visible_pieces(win, &w->dirty);
+    } else {
+        g_piece_n = build_visible_pieces(win, &sr);
     }
-    g_piece_n = build_visible_pieces(win, w->dirty_on ? &w->dirty : &sr);
     g_piece_i = 0;
     g_draw_win = win;
     if (g_piece_n <= 0 || !apply_draw_piece(win)) {
@@ -2983,6 +2991,11 @@ int ui_win_begin_scroll(int win)
     }
     gfx_dirty_begin();
     return 0;
+}
+
+int ui_in_preserve_draw(void)
+{
+    return g_draw_preserve;
 }
 
 int ui_win_more_draw(int win)

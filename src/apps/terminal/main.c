@@ -160,22 +160,44 @@ static void draw(void)
     ui_win_end_draw();
 }
 
+static void draw_fast(void)
+{
+    gfx_rect_t c;
+
+    if (!g_term.drawn || g_term.full_dirty || ui_win_begin_scroll(g_win) != 0) {
+        draw();
+        return;
+    }
+    if (ui_win_content(g_win, &c) == 0) {
+        apply_winsize(&c);
+        pump_master();
+        ui_w_term_draw(&c, &g_term);
+    }
+    ui_win_end_draw();
+}
+
 int main(int argc, char **argv)
 {
     ui_win_desc_t d;
+    ui_metrics_t m;
     ui_event_t ev;
     gfx_rect_t wa, c;
     int st;
+    int xoff;
 
     if (crisp_maybe_help(argc, argv, "terminal"))
         return 0;
     if (ui_init() != 0)
         return 1;
     ui_get_work_area(&wa);
+    ui_get_metrics(&m);
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
-    d.x = (int16_t)(wa.x + 16);
+    xoff = (int)m.border + (int)m.content_margin;
+    d.x = (int16_t)(wa.x + 16 - (xoff & 7));
+    if (d.x < wa.x + 8)
+        d.x = (int16_t)(d.x + 8);
     d.y = (int16_t)(wa.y + 16);
     d.w = 400;
     d.h = 220;
@@ -203,7 +225,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (pump_master() > 0)
-        draw();
+        draw_fast();
 
     for (;;) {
         int wr = ui_wait_event_timeout(&ev, 50);
@@ -214,7 +236,7 @@ int main(int argc, char **argv)
         }
         if (wr <= 0) {
             if (pumped > 0)
-                draw();
+                draw_fast();
             continue;
         }
         if (ev.type == UI_EV_CLOSE)
@@ -230,7 +252,7 @@ int main(int argc, char **argv)
                 pumped += pump_master();
             }
             if (pumped > 0)
-                draw();
+                draw_fast();
             continue;
         }
         if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
@@ -243,15 +265,17 @@ int main(int argc, char **argv)
             (ev.win == (uint16_t)g_win || ev.win == 0)) {
             char seq[8];
             int n = ui_w_term_key(&g_term, ev.key, ev.mods, seq, (int)sizeof(seq));
-            if (n > 0)
+            if (n > 0) {
                 write(g_master, seq, (size_t)n);
-            yield();
-            if (pump_master() > 0 || n > 0)
-                draw();
+                yield();
+            }
+            pumped += pump_master();
+            if (pumped > 0)
+                draw_fast();
             continue;
         }
         if (pumped > 0)
-            draw();
+            draw_fast();
     }
 
     if (g_shell > 0)
