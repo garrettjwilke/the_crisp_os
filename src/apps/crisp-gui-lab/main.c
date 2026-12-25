@@ -1057,15 +1057,26 @@ int main(int argc, char **argv)
                         open_test_window(WT_FONTS);
                         set_status("Link: opened Font Browser");
                     } else if (hit.link_id == 2) {
-                        g_rt_doc.sel_start = -1;
-                        g_rt_doc.sel_end = -1;
-                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                        if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
+                            rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos, -1, -1);
+                            ui_win_end_draw();
+                        } else {
+                            g_rt_doc.sel_start = -1;
+                            g_rt_doc.sel_end = -1;
+                            ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                        }
                         set_status("Link: cleared selection");
                     } else {
-                        g_rt_doc.sel_start = hit.char_index;
-                        g_rt_doc.sel_end = hit.char_index;
+                        if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
+                            rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos,
+                                             hit.char_index, hit.char_index);
+                            ui_win_end_draw();
+                        } else {
+                            g_rt_doc.sel_start = hit.char_index;
+                            g_rt_doc.sel_end = hit.char_index;
+                            ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                        }
                         g_rt_selecting = 1;
-                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
                     }
                 }
                 continue;
@@ -1074,8 +1085,14 @@ int main(int argc, char **argv)
                 rt_hit_t hit;
                 if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0 &&
                     hit.char_index != g_rt_doc.sel_end) {
-                    g_rt_doc.sel_end = hit.char_index;
-                    ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                    if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
+                        rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos,
+                                         g_rt_doc.sel_start, hit.char_index);
+                        ui_win_end_draw();
+                    } else {
+                        g_rt_doc.sel_end = hit.char_index;
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                    }
                 }
                 continue;
             }

@@ -295,65 +295,85 @@ static int find_first_visible_line(const rt_doc_t *doc, int32_t scroll_y)
     return lo;
 }
 
-static void draw_span_segment(int x, int y, int font_id, uint32_t style,
-                              const char *text, int len,
-                              int32_t seg_char_start,
-                              int32_t sel_lo, int32_t sel_hi)
+/* Invert the exact bounding rectangles for character range [range_lo, range_hi)
+ * using 68k ASM fb_invert_rect_asm (via gfx_invert_rect). */
+static void rt_invert_range(const rt_doc_t *doc, const gfx_rect_t *view,
+                            int32_t scroll_y, int32_t range_lo, int32_t range_hi)
 {
-    gfx_text_req_t req;
-    int32_t seg_end = seg_char_start + len;
+    int i;
+    int first;
+    int32_t view_bot;
 
-    if (len <= 0)
+    if (!doc || !view || doc->line_count == 0 || range_hi <= range_lo)
         return;
 
-    /* No selection overlap: single draw */
-    if (sel_lo < 0 || sel_hi <= sel_lo || seg_end <= sel_lo || seg_char_start >= sel_hi) {
-        req.x = (int16_t)x;
-        req.y = (int16_t)y;
-        req.font_id = (int16_t)font_id;
-        req.len = (int16_t)len;
-        req.style = style;
-        req.text = text;
-        gfx_draw_text_ex(&req);
-        return;
-    }
+    view_bot = scroll_y + (int32_t)view->h;
+    first = find_first_visible_line(doc, scroll_y);
 
-    /* Split into up to 3 runs: before, selected (inverted), after */
-    {
-        int32_t a = sel_lo > seg_char_start ? sel_lo - seg_char_start : 0;
-        int32_t b = sel_hi < seg_end ? sel_hi - seg_char_start : len;
-        int cx = x;
+    for (i = first; i < (int)doc->line_count; i++) {
+        const rt_line_t *ln = &doc->lines[i];
+        const rt_block_t *blk;
+        int32_t next_char;
+        int sy;
+        int x;
+        int sel_x0 = -1;
+        int sel_x1 = -1;
+        uint16_t s;
+        int32_t cpos;
 
-        if (a > 0) {
-            req.x = (int16_t)cx;
-            req.y = (int16_t)y;
-            req.font_id = (int16_t)font_id;
-            req.len = (int16_t)a;
-            req.style = style;
-            req.text = text;
-            gfx_draw_text_ex(&req);
-            cx += rt_measure_run(font_id, style, text, (int)a);
+        if (ln->y >= view_bot)
+            break;
+        if (ln->char_start >= range_hi)
+            break;
+
+        /* Skip lines completely before range_lo */
+        if (i + 1 < (int)doc->line_count) {
+            next_char = doc->lines[i + 1].char_start;
+            if (next_char <= range_lo)
+                continue;
         }
-        if (b > a) {
-            uint32_t sel_st = style ^ GFX_TEXT_INVERT;
-            req.x = (int16_t)cx;
-            req.y = (int16_t)y;
-            req.font_id = (int16_t)font_id;
-            req.len = (int16_t)(b - a);
-            req.style = sel_st;
-            req.text = text + a;
-            gfx_draw_text_ex(&req);
-            cx += rt_measure_run(font_id, sel_st, text + a, (int)(b - a));
+
+        blk = &doc->blocks[ln->block_idx];
+        if (blk->kind == RT_BLK_HR)
+            continue;
+
+        sy = (int)view->y + (int)(ln->y - scroll_y);
+        x = (int)view->x + rt_block_left_pad(blk);
+        cpos = ln->char_start;
+
+        for (s = ln->start_span; s <= ln->end_span && s < doc->span_count; s++) {
+            const rt_span_t *sp = &doc->spans[s];
+            uint16_t a = (s == ln->start_span) ? ln->start_off : 0;
+            uint16_t b_end = (s == ln->end_span) ? ln->end_off : sp->len;
+            int fid;
+            uint32_t st;
+            const crisp_font_t *f;
+            uint16_t j;
+
+            if (b_end > sp->len)
+                b_end = sp->len;
+            if (b_end <= a)
+                continue;
+
+            fid = rt_span_font(blk, sp);
+            st = rt_span_style(blk, sp, doc->hover_link);
+            f = font_acquire(fid, gfx_get_font());
+
+            for (j = a; j < b_end; j++) {
+                unsigned char ch = (unsigned char)sp->text[j];
+                int cw = (ch == '\n') ? 0 : rt_char_width(f, ch, st);
+                if (cpos >= range_lo && cpos < range_hi && cw > 0) {
+                    if (sel_x0 < 0)
+                        sel_x0 = x;
+                    sel_x1 = x + cw;
+                }
+                x += cw;
+                cpos++;
+            }
         }
-        if (b < len) {
-            req.x = (int16_t)cx;
-            req.y = (int16_t)y;
-            req.font_id = (int16_t)font_id;
-            req.len = (int16_t)(len - b);
-            req.style = style;
-            req.text = text + b;
-            gfx_draw_text_ex(&req);
-        }
+
+        if (sel_x0 >= 0 && sel_x1 > sel_x0)
+            gfx_invert_rect(sel_x0, sy, sel_x1 - sel_x0, (int)ln->h);
     }
 }
 
@@ -390,7 +410,6 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
         int sy;
         int x;
         uint16_t s;
-        int32_t cpos;
         int is_first_in_blk;
         int is_last_in_blk;
 
@@ -432,25 +451,23 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
         }
 
         x = (int)view->x + rt_block_left_pad(blk);
-        cpos = ln->char_start;
 
         for (s = ln->start_span; s <= ln->end_span && s < doc->span_count; s++) {
             const rt_span_t *sp = &doc->spans[s];
             uint16_t a = (s == ln->start_span) ? ln->start_off : 0;
             uint16_t b_end = (s == ln->end_span) ? ln->end_off : sp->len;
-            int seg_len;
             int draw_len;
             int fid;
             uint32_t st;
             const crisp_font_t *f;
             int gy;
+            gfx_text_req_t treq;
 
             if (b_end > sp->len)
                 b_end = sp->len;
             if (b_end <= a)
                 continue;
-            seg_len = (int)(b_end - a);
-            draw_len = seg_len;
+            draw_len = (int)(b_end - a);
             if (draw_len > 0 && sp->text[a + draw_len - 1] == '\n')
                 draw_len--;
 
@@ -460,11 +477,60 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
             gy = sy + (int)ln->ascent - (int)f->ascent;
 
             if (draw_len > 0) {
-                draw_span_segment(x, gy, fid, st, sp->text + a, draw_len,
-                                  cpos, sel_lo, sel_hi);
+                treq.x = (int16_t)x;
+                treq.y = (int16_t)gy;
+                treq.font_id = (int16_t)fid;
+                treq.len = (int16_t)draw_len;
+                treq.style = st;
+                treq.text = sp->text + a;
+                gfx_draw_text_ex(&treq);
                 x += rt_measure_run(fid, st, sp->text + a, draw_len);
             }
-            cpos += seg_len;
+        }
+    }
+
+    if (sel_lo >= 0 && sel_hi > sel_lo)
+        rt_invert_range(doc, view, scroll_y, sel_lo, sel_hi);
+
+    gfx_pop_clip();
+}
+
+void rt_select_update(const rt_sel_req_t *req)
+{
+    rt_doc_t *doc;
+    int32_t old_s, old_e, new_s, new_e;
+
+    if (!req || !req->doc || !req->view || req->doc->line_count == 0)
+        return;
+    doc = req->doc;
+    old_s = doc->sel_start;
+    old_e = doc->sel_end;
+    new_s = req->new_start;
+    new_e = req->new_end;
+
+    doc->sel_start = new_s;
+    doc->sel_end = new_e;
+
+    if (gfx_push_clip(req->view) != 0)
+        return;
+
+    /* Fast path: anchor unchanged -> symmetric diff is [min(old_e,new_e), max(old_e,new_e)) */
+    if (old_s >= 0 && old_s == new_s && old_e >= 0 && new_e >= 0) {
+        if (old_e != new_e) {
+            int32_t lo = old_e < new_e ? old_e : new_e;
+            int32_t hi = old_e < new_e ? new_e : old_e;
+            rt_invert_range(doc, req->view, req->scroll_y, lo, hi);
+        }
+    } else {
+        if (old_s >= 0 && old_e >= 0 && old_s != old_e) {
+            int32_t lo = old_s < old_e ? old_s : old_e;
+            int32_t hi = old_s < old_e ? old_e : old_s;
+            rt_invert_range(doc, req->view, req->scroll_y, lo, hi);
+        }
+        if (new_s >= 0 && new_e >= 0 && new_s != new_e) {
+            int32_t lo = new_s < new_e ? new_s : new_e;
+            int32_t hi = new_s < new_e ? new_e : new_s;
+            rt_invert_range(doc, req->view, req->scroll_y, lo, hi);
         }
     }
 

@@ -193,6 +193,9 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return 0;
     case API_RT_HIT_TEST:
         return rt_hit_test((const rt_hit_req_t *)(uintptr_t)a1);
+    case API_RT_SELECT_UPDATE:
+        rt_select_update((const rt_sel_req_t *)(uintptr_t)a1);
+        return 0;
 
     case API_IPC_SEND:
         return ipc_send((uint16_t)a1, (const ipc_msg_t *)(uintptr_t)a2);

@@ -51,6 +51,7 @@ int      rt_layout(rt_doc_t *doc, int width);
 void     rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);
 void     rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y);
 int      rt_hit_test(const rt_hit_req_t *req);
+void     rt_select_update(const rt_sel_req_t *req);
 fb_info_t *gfx_fb(void);
 
 void     ui_kernel_init(void);

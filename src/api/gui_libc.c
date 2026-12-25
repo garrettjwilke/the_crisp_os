@@ -140,6 +140,18 @@ int rt_hit_test(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
     return (int)api_call1(API_RT_HIT_TEST, (uint32_t)(uintptr_t)&req);
 }
 
+int rt_select_update(rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
+                     int32_t new_start, int32_t new_end)
+{
+    rt_sel_req_t req;
+    req.doc = doc;
+    req.view = view;
+    req.scroll_y = scroll_y;
+    req.new_start = new_start;
+    req.new_end = new_end;
+    return (int)api_call1(API_RT_SELECT_UPDATE, (uint32_t)(uintptr_t)&req);
+}
+
 int gfx_set_clip(const gfx_rect_t *r)
 {
     return (int)api_call1(API_GFX_SET_CLIP, (uint32_t)(uintptr_t)r);

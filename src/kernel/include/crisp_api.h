@@ -83,6 +83,7 @@
 #define API_RT_SCROLL         68
 #define API_RT_HIT_TEST       69
 #define API_UI_WIN_BEGIN_SCR  70
+#define API_RT_SELECT_UPDATE  71
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -376,5 +377,13 @@ typedef struct {
     int16_t           y;
     rt_hit_t         *out;
 } rt_hit_req_t;
+
+typedef struct {
+    rt_doc_t         *doc;
+    const gfx_rect_t *view;
+    int32_t           scroll_y;
+    int32_t           new_start;
+    int32_t           new_end;
+} rt_sel_req_t;
 
 #endif /* THE_CRISP_API_H */

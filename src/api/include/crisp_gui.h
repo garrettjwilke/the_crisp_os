@@ -42,6 +42,8 @@ int      rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);
 int      rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y);
 int      rt_hit_test(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
                      int x, int y, rt_hit_t *out);
+int      rt_select_update(rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
+                          int32_t new_start, int32_t new_end);
 int      gfx_set_clip(const gfx_rect_t *r);
 int      gfx_reset_clip(void);
 int      gfx_push_clip(const gfx_rect_t *r);
