@@ -1,0 +1,3 @@
+[submodule "ports/kilo/upstream"]
+	path = ports/kilo/upstream
+	url = https://github.com/garrettjwilke/kilo.git

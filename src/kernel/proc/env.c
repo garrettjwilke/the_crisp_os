@@ -1,21 +1,33 @@
 /*
- * the crisp kernel — POSIX environment variable table
+ * the crisp kernel — POSIX environment variable table (per process)
  */
 #include "crisp.h"
 #include "env.h"
+#include "proc.h"
 #include "kstring.h"
 
-typedef struct {
-    bool used;
-    char key[ENV_KEY_MAX];
-    char val[ENV_VAL_MAX];
-} env_var_t;
+static env_var_t *env_table(void)
+{
+    proc_t *p = proc_current();
+    if (p)
+        return p->env;
+    proc_t *k = proc_get(0);
+    return k ? k->env : NULL;
+}
 
-static env_var_t g_env[ENV_MAX_VARS];
+void env_copy(env_var_t *dst, const env_var_t *src)
+{
+    if (!dst || !src)
+        return;
+    kmemcpy(dst, src, sizeof(env_var_t) * ENV_MAX_VARS);
+}
 
 void env_init(void)
 {
-    kmemset(g_env, 0, sizeof(g_env));
+    proc_t *p = proc_get(0);
+    if (!p)
+        return;
+    kmemset(p->env, 0, sizeof(p->env));
     env_set("PATH",         "/bin:/usr/bin:/mnt/bin");
     env_set("HOME",         "/");
     env_set("SHELL",        "/bin/sh");
@@ -27,7 +39,8 @@ void env_init(void)
 
 const char *env_get(const char *key)
 {
-    if (!key || !key[0])
+    env_var_t *g_env = env_table();
+    if (!g_env || !key || !key[0])
         return NULL;
     for (int i = 0; i < ENV_MAX_VARS; i++) {
         if (g_env[i].used && kstrcmp(g_env[i].key, key) == 0)
@@ -38,7 +51,8 @@ const char *env_get(const char *key)
 
 int env_set(const char *key, const char *val)
 {
-    if (!key || !key[0] || !val)
+    env_var_t *g_env = env_table();
+    if (!g_env || !key || !key[0] || !val)
         return -1;
     int free_slot = -1;
     for (int i = 0; i < ENV_MAX_VARS; i++) {
@@ -62,7 +76,8 @@ int env_set(const char *key, const char *val)
 
 int env_unset(const char *key)
 {
-    if (!key)
+    env_var_t *g_env = env_table();
+    if (!g_env || !key)
         return -1;
     for (int i = 0; i < ENV_MAX_VARS; i++) {
         if (g_env[i].used && kstrcmp(g_env[i].key, key) == 0) {
@@ -75,6 +90,9 @@ int env_unset(const char *key)
 
 int env_at(int index, char *key_out, size_t kcap, char *val_out, size_t vcap)
 {
+    env_var_t *g_env = env_table();
+    if (!g_env)
+        return -1;
     int seen = 0;
     for (int i = 0; i < ENV_MAX_VARS; i++) {
         if (!g_env[i].used)

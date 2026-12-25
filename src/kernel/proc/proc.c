@@ -7,6 +7,7 @@
 #include "crisp.h"
 #include "proc.h"
 #include "syscall.h"
+#include "env.h"
 #include "kalloc.h"
 #include "radius.h"
 #include "vfs.h"
@@ -37,8 +38,11 @@ void proc_init(void)
     g_procs[0].state    = PROC_RUNNING;
     g_procs[0].priority = PRIO_NORMAL;
     g_procs[0].quantum  = PROC_QUANTUM;
-    kstrcpy(g_procs[0].name, "shell");
+    kstrcpy(g_procs[0].name, "init");
+    kstrcpy(g_procs[0].cwd, "/");
+    fd_init_proc(&g_procs[0]);
     g_current = &g_procs[0];
+    tty_init();
 }
 
 proc_t *proc_current(void) { return g_current; }
@@ -109,19 +113,7 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
         fb_console_set_cursor(false);
         kputs("^C\n");
         fb_console_set_cursor(true);
-        for (int i = 1; i < PROC_MAX; i++) {
-            if (g_procs[i].state != PROC_UNUSED && g_procs[i].pid == victim) {
-                g_procs[i].exit_code = 130;
-                g_procs[i].state = PROC_ZOMBIE;
-                for (int j = 0; j < PROC_MAX; j++) {
-                    if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == victim) {
-                        g_procs[j].wait_pid = 0;
-                        g_procs[j].state = PROC_RUNNABLE;
-                    }
-                }
-                break;
-            }
-        }
+        proc_deliver_signal(victim, SIGINT);
         return proc_yield_sched(cur_sp);
     }
 
@@ -158,6 +150,18 @@ void proc_sleep_ticks(uint32_t ticks)
     }
 }
 
+/* Drop I/O as soon as a process exits so pipe readers see EOF.
+ * Reap still calls this; fd_close_all is idempotent. */
+static void proc_release_io(proc_t *p)
+{
+    if (!p)
+        return;
+    fd_close_all(p);
+    sock_close_pid(p->pid);
+    ui_proc_exit(p->pid);
+    ipc_proc_exit(p->pid);
+}
+
 static void proc_reap(proc_t *p)
 {
     if (p->stack_base) {
@@ -165,9 +169,7 @@ static void proc_reap(proc_t *p)
             kprintf("proc: stack overflow detected in PID %u (%s)!\n", p->pid, p->name);
     }
 
-    sock_close_pid(p->pid);
-    ui_proc_exit(p->pid);
-    ipc_proc_exit(p->pid);
+    proc_release_io(p);
 
     /* Reclaim ALL allocations owned by this PID (image, stack, leaked mallocs!) */
     kalloc_free_pid(p->pid);
@@ -191,6 +193,7 @@ void proc_exit(int code)
         return;
 
     cur->exit_code = code;
+    proc_release_io(cur);
     cur->state = PROC_ZOMBIE;
 
     /* Wake any parent blocked in proc_spawn(..., wait=true) for this PID */
@@ -218,6 +221,7 @@ int proc_kill(uint16_t pid)
                 return 0;
             }
             g_procs[i].exit_code = 137;
+            proc_release_io(&g_procs[i]);
             bool has_waiter = false;
             for (int j = 0; j < PROC_MAX; j++) {
                 if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == pid) {
@@ -370,6 +374,15 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     slot->argc       = argc;
     slot->argv       = argv_copy ? argv_copy : argv;
     slot->flags      = hdr.flags; /* 1 = GUI app; ui_init() takes the screen */
+    if (g_current) {
+        kstrcpy(slot->cwd, g_current->cwd[0] ? g_current->cwd : "/");
+        env_copy(slot->env, g_current->env);
+        fd_inherit(slot, g_current);
+        kmemcpy(slot->sig_handler, g_current->sig_handler, sizeof(slot->sig_handler));
+    } else {
+        kstrcpy(slot->cwd, "/");
+        fd_init_proc(slot);
+    }
 
     const char *bn = kstrrchr(path, '/');
     bn = bn ? (bn + 1) : path;
@@ -400,15 +413,21 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     if (!wait)
         return (int)pid;
 
-    /* Block parent cleanly (0% CPU) until child exits and wakes us */
+    /* Block parent cleanly (0% CPU) until child exits and wakes us.
+     * Disable preemption around the check/sleep so a fast child cannot
+     * exit and miss the wakeup. */
     uint16_t prev_fg = g_fg_pid;
     g_fg_pid = pid;
     g_sigint_pending = false;
+    preempt_disable();
     while (slot->state != PROC_ZOMBIE) {
         g_current->wait_pid = pid;
         g_current->state = PROC_SLEEPING;
+        preempt_enable();
         proc_yield();
+        preempt_disable();
     }
+    preempt_enable();
     g_fg_pid = prev_fg;
     g_current->wait_pid = 0;
     g_current->state = PROC_RUNNING;
@@ -416,4 +435,82 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     int rc = slot->exit_code;
     proc_reap(slot);
     return rc;
+}
+
+int proc_deliver_signal(uint16_t pid, int sig)
+{
+    if (sig <= 0 || sig >= PROC_SIG_MAX)
+        return -1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state == PROC_UNUSED || g_procs[i].pid != pid)
+            continue;
+        void (*h)(int) = g_procs[i].sig_handler[sig];
+        if (h == SIG_IGN)
+            return 0;
+        if (h != SIG_DFL) {
+            g_procs[i].sig_pending |= (uint16_t)(1U << sig);
+            if (g_procs[i].state == PROC_SLEEPING && g_procs[i].wait_pid == 0)
+                g_procs[i].state = PROC_RUNNABLE;
+            return 0;
+        }
+        /* Default action: terminate */
+        if (g_procs[i].pid == 0)
+            return -1;
+        g_procs[i].exit_code = 128 + sig;
+        proc_release_io(&g_procs[i]);
+        g_procs[i].state = PROC_ZOMBIE;
+        for (int j = 0; j < PROC_MAX; j++) {
+            if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == pid) {
+                g_procs[j].wait_pid = 0;
+                g_procs[j].state = PROC_RUNNABLE;
+            }
+        }
+        return 0;
+    }
+    return -1;
+}
+
+int proc_waitpid(int pid, int *status)
+{
+    proc_t *self = g_current;
+    if (!self)
+        return -1;
+
+    for (;;) {
+        proc_t *found = NULL;
+        for (int i = 1; i < PROC_MAX; i++) {
+            if (g_procs[i].state == PROC_UNUSED)
+                continue;
+            if (g_procs[i].ppid != self->pid)
+                continue;
+            if (pid > 0 && g_procs[i].pid != (uint16_t)pid)
+                continue;
+            if (g_procs[i].state == PROC_ZOMBIE) {
+                found = &g_procs[i];
+                break;
+            }
+            found = &g_procs[i];
+        }
+        if (!found)
+            return -1;
+        if (found->state == PROC_ZOMBIE) {
+            int rc = found->exit_code;
+            uint16_t cpid = found->pid;
+            if (status)
+                *status = rc;
+            proc_reap(found);
+            return (int)cpid;
+        }
+        preempt_disable();
+        if (found->state == PROC_ZOMBIE) {
+            preempt_enable();
+            continue;
+        }
+        self->wait_pid = found->pid;
+        self->state = PROC_SLEEPING;
+        preempt_enable();
+        proc_yield();
+        self->wait_pid = 0;
+        self->state = PROC_RUNNING;
+    }
 }

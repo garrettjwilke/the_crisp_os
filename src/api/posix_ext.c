@@ -1,0 +1,466 @@
+/*
+ * the crisp OS — extra POSIX libc helpers for porting
+ */
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <termios.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <getopt.h>
+#include <crisp_help.h>
+#include "syscall.h"
+
+extern int32_t sys_call0(uint32_t num);
+extern int32_t sys_call1(uint32_t num, uint32_t a1);
+extern int32_t sys_call2(uint32_t num, uint32_t a1, uint32_t a2);
+extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
+
+char *optarg = NULL;
+int   optind = 1;
+int   opterr = 1;
+int   optopt = 0;
+static int g_optpos = 1;
+
+int dup(int fd)
+{
+    return sys_call1(SYS_DUP, (uint32_t)fd);
+}
+
+int dup2(int oldfd, int newfd)
+{
+    return sys_call2(SYS_DUP2, (uint32_t)oldfd, (uint32_t)newfd);
+}
+
+int rmdir(const char *pathname)
+{
+    return sys_call1(SYS_RMDIR, (uint32_t)(uintptr_t)pathname);
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+    return sys_call2(SYS_RENAME, (uint32_t)(uintptr_t)oldpath, (uint32_t)(uintptr_t)newpath);
+}
+
+int symlink(const char *target, const char *linkpath)
+{
+    return sys_call2(SYS_SYMLINK, (uint32_t)(uintptr_t)target, (uint32_t)(uintptr_t)linkpath);
+}
+
+int readlink(const char *path, char *buf, size_t cap)
+{
+    return sys_call3(SYS_READLINK, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)buf, (uint32_t)cap);
+}
+
+int chmod(const char *pathname, uint32_t mode)
+{
+    return sys_call2(SYS_CHMOD, (uint32_t)(uintptr_t)pathname, mode);
+}
+
+int statfs(const char *path, struct statfs *out)
+{
+    return sys_call2(SYS_STATFS, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)out);
+}
+
+int mount(const char *dev, const char *mountpoint, const char *fstype)
+{
+    return sys_call3(SYS_MOUNT, (uint32_t)(uintptr_t)dev,
+                     (uint32_t)(uintptr_t)mountpoint, (uint32_t)(uintptr_t)fstype);
+}
+
+int umount(const char *mountpoint)
+{
+    return sys_call1(SYS_UMOUNT, (uint32_t)(uintptr_t)mountpoint);
+}
+
+int isatty(int fd)
+{
+    return sys_call1(SYS_ISATTY, (uint32_t)fd) == 1;
+}
+
+int ftruncate(int fd, off_t length)
+{
+    if (length < 0)
+        return -1;
+    return sys_call2(SYS_FTRUNCATE, (uint32_t)fd, (uint32_t)length);
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+    (void)options;
+    return (pid_t)sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status);
+}
+
+pid_t wait(int *status)
+{
+    return waitpid(-1, status, 0);
+}
+
+sighandler_t signal(int sig, sighandler_t handler)
+{
+    int32_t prev = sys_call2(SYS_SIGNAL, (uint32_t)sig, (uint32_t)(uintptr_t)handler);
+    if (prev < 0)
+        return SIG_DFL;
+    return (sighandler_t)(uintptr_t)prev;
+}
+
+int kill(int pid, int sig)
+{
+    return sys_call2(SYS_KILL, (uint32_t)pid, (uint32_t)sig);
+}
+
+int raise(int sig)
+{
+    return kill((int)getpid(), sig);
+}
+
+int tcgetattr(int fd, struct termios *t)
+{
+    (void)fd;
+    return ioctl(0, TCGETS, t);
+}
+
+int tcsetattr(int fd, int actions, const struct termios *t)
+{
+    (void)fd;
+    (void)actions;
+    return ioctl(0, TCSETS, t);
+}
+
+void cfmakeraw(struct termios *t)
+{
+    if (!t)
+        return;
+    t->c_iflag &= ~(ICRNL | IXON);
+    t->c_oflag &= ~OPOST;
+    t->c_lflag &= ~(ECHO | ICANON | ISIG);
+    t->c_cc[VMIN] = 1;
+    t->c_cc[VTIME] = 0;
+}
+
+time_t time(time_t *t)
+{
+    time_t now = (time_t)sys_call0(SYS_TIME);
+    if (t)
+        *t = now;
+    return now;
+}
+
+int gettimeofday(struct timeval *tv, void *tz)
+{
+    (void)tz;
+    if (!tv)
+        return -1;
+    tv->tv_sec = time(NULL);
+    tv->tv_usec = 0;
+    return 0;
+}
+
+static int is_leap(int y)
+{
+    return ((y % 4) == 0 && (y % 100) != 0) || ((y % 400) == 0);
+}
+
+static struct tm g_tm;
+
+static struct tm *time_to_tm(const time_t *tp)
+{
+    if (!tp)
+        return NULL;
+    int32_t t = *tp;
+    int days = t / 86400;
+    int rem = t % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days--;
+    }
+    g_tm.tm_sec = rem % 60;
+    g_tm.tm_min = (rem / 60) % 60;
+    g_tm.tm_hour = rem / 3600;
+    g_tm.tm_wday = (days + 4) % 7; /* 1970-01-01 was Thursday */
+    if (g_tm.tm_wday < 0)
+        g_tm.tm_wday += 7;
+
+    int year = 1970;
+    while (days >= (is_leap(year) ? 366 : 365)) {
+        days -= is_leap(year) ? 366 : 365;
+        year++;
+    }
+    while (days < 0) {
+        year--;
+        days += is_leap(year) ? 366 : 365;
+    }
+    g_tm.tm_year = year - 1900;
+    g_tm.tm_yday = days;
+    static const int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int mon = 0;
+    while (mon < 12) {
+        int dim = mdays[mon] + ((mon == 1 && is_leap(year)) ? 1 : 0);
+        if (days < dim)
+            break;
+        days -= dim;
+        mon++;
+    }
+    g_tm.tm_mon = mon;
+    g_tm.tm_mday = days + 1;
+    g_tm.tm_isdst = 0;
+    return &g_tm;
+}
+
+struct tm *gmtime(const time_t *t) { return time_to_tm(t); }
+struct tm *localtime(const time_t *t) { return time_to_tm(t); }
+
+size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
+{
+    if (!s || max == 0 || !fmt || !tm)
+        return 0;
+    size_t n = 0;
+    for (; *fmt && n + 1 < max; fmt++) {
+        if (*fmt != '%') {
+            s[n++] = *fmt;
+            continue;
+        }
+        fmt++;
+        char tmp[16];
+        const char *out = tmp;
+        switch (*fmt) {
+        case 'Y': snprintf(tmp, sizeof(tmp), "%d", tm->tm_year + 1900); break;
+        case 'm': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1); break;
+        case 'd': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday); break;
+        case 'H': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour); break;
+        case 'M': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min); break;
+        case 'S': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec); break;
+        case '%': tmp[0] = '%'; tmp[1] = 0; break;
+        default: tmp[0] = *fmt; tmp[1] = 0; break;
+        }
+        while (*out && n + 1 < max)
+            s[n++] = *out++;
+    }
+    s[n] = '\0';
+    return n;
+}
+
+unsigned long strtoul(const char *s, char **endptr, int base)
+{
+    return (unsigned long)strtol(s, endptr, base);
+}
+
+char *strtok(char *str, const char *delim)
+{
+    static char *save;
+    if (str)
+        save = str;
+    if (!save)
+        return NULL;
+    while (*save && strchr(delim, *save))
+        save++;
+    if (!*save) {
+        save = NULL;
+        return NULL;
+    }
+    char *tok = save;
+    while (*save && !strchr(delim, *save))
+        save++;
+    if (*save) {
+        *save = '\0';
+        save++;
+    } else {
+        save = NULL;
+    }
+    return tok;
+}
+
+char *strerror(int errnum)
+{
+    switch (errnum) {
+    case 0: return "Success";
+    case EPERM: return "Operation not permitted";
+    case ENOENT: return "No such file or directory";
+    case ESRCH: return "No such process";
+    case EINTR: return "Interrupted system call";
+    case EIO: return "I/O error";
+    case EBADF: return "Bad file descriptor";
+    case ENOMEM: return "Out of memory";
+    case EACCES: return "Permission denied";
+    case EEXIST: return "File exists";
+    case ENOTDIR: return "Not a directory";
+    case EISDIR: return "Is a directory";
+    case EINVAL: return "Invalid argument";
+    case ENOSPC: return "No space left on device";
+    case ENOSYS: return "Function not implemented";
+    default: return "Unknown error";
+    }
+}
+
+static void swap_bytes(char *a, char *b, size_t size)
+{
+    while (size--) {
+        char t = *a;
+        *a++ = *b;
+        *b++ = t;
+    }
+}
+
+void qsort(void *base, size_t nmemb, size_t size,
+           int (*compar)(const void *, const void *))
+{
+    if (!base || !compar || size == 0 || nmemb < 2)
+        return;
+    char *a = (char *)base;
+    for (size_t i = 0; i < nmemb; i++) {
+        for (size_t j = i + 1; j < nmemb; j++) {
+            if (compar(a + i * size, a + j * size) > 0)
+                swap_bytes(a + i * size, a + j * size, size);
+        }
+    }
+}
+
+void *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
+              int (*compar)(const void *, const void *))
+{
+    size_t lo = 0, hi = nmemb;
+    const char *b = (const char *)base;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = compar(key, b + mid * size);
+        if (c == 0)
+            return (void *)(b + mid * size);
+        if (c < 0)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return NULL;
+}
+
+int getopt(int argc, char *const argv[], const char *optstring)
+{
+    optarg = NULL;
+    if (optind >= argc || !argv[optind])
+        return -1;
+    char *arg = argv[optind];
+    if (arg[0] != '-' || arg[1] == '\0')
+        return -1;
+    if (arg[1] == '-' && arg[2] == '\0') {
+        optind++;
+        return -1;
+    }
+    char opt = arg[g_optpos];
+    const char *spec = strchr(optstring, opt);
+    optopt = opt;
+    if (!spec) {
+        if (arg[g_optpos + 1] == '\0') {
+            optind++;
+            g_optpos = 1;
+        } else {
+            g_optpos++;
+        }
+        return '?';
+    }
+    if (spec[1] == ':') {
+        if (arg[g_optpos + 1])
+            optarg = arg + g_optpos + 1;
+        else if (optind + 1 < argc)
+            optarg = argv[++optind];
+        optind++;
+        g_optpos = 1;
+        return opt;
+    }
+    if (arg[g_optpos + 1] == '\0') {
+        optind++;
+        g_optpos = 1;
+    } else {
+        g_optpos++;
+    }
+    return opt;
+}
+
+int sscanf(const char *str, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = 0;
+    while (*fmt && *str) {
+        if (*fmt == ' ') {
+            while (*str == ' ' || *str == '\t')
+                str++;
+            fmt++;
+            continue;
+        }
+        if (*fmt != '%') {
+            if (*str != *fmt)
+                break;
+            str++;
+            fmt++;
+            continue;
+        }
+        fmt++;
+        if (*fmt == 'd' || *fmt == 'i') {
+            int *out = va_arg(ap, int *);
+            char *end = NULL;
+            long v = strtol(str, &end, 10);
+            if (end == str)
+                break;
+            *out = (int)v;
+            str = end;
+            n++;
+        } else if (*fmt == 'u') {
+            unsigned *out = va_arg(ap, unsigned *);
+            char *end = NULL;
+            *out = (unsigned)strtoul(str, &end, 10);
+            if (end == str)
+                break;
+            str = end;
+            n++;
+        } else if (*fmt == 'x') {
+            unsigned *out = va_arg(ap, unsigned *);
+            char *end = NULL;
+            *out = (unsigned)strtoul(str, &end, 16);
+            if (end == str)
+                break;
+            str = end;
+            n++;
+        } else if (*fmt == 's') {
+            char *out = va_arg(ap, char *);
+            while (*str == ' ' || *str == '\t')
+                str++;
+            if (!*str)
+                break;
+            while (*str && *str != ' ' && *str != '\t')
+                *out++ = *str++;
+            *out = '\0';
+            n++;
+        } else if (*fmt == 'c') {
+            char *out = va_arg(ap, char *);
+            *out = *str++;
+            n++;
+        }
+        fmt++;
+    }
+    va_end(ap);
+    return n;
+}
+
+int crisp_maybe_help(int argc, char **argv, const char *cmd)
+{
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            char *help_argv[3];
+            help_argv[0] = "crisp-help";
+            help_argv[1] = (char *)(cmd ? cmd : argv[0]);
+            help_argv[2] = NULL;
+            crisp_spawnp("crisp-help", 2, help_argv, 1);
+            return 1;
+        }
+    }
+    return 0;
+}

@@ -132,7 +132,7 @@ static void emit_mac_key(uint8_t keycode)
             c = 0x1F;
     }
 
-    if (c == 0x03 && proc_has_foreground()) {
+    if (c == 0x03 && proc_has_foreground() && !tty_is_raw()) {
         proc_request_sigint();
         return;
     }
@@ -473,16 +473,32 @@ void kbd_poll_tick(void)
             g_rep_next_tick = now + KBD_REP_RATE;
         }
     }
+
+    /* Foreground jobs may not be reading the keyboard; still catch serial Ctrl-C. */
+    if (proc_has_foreground() && !tty_is_raw()) {
+        int c = scc_getc_poll();
+        if (c == 0x03)
+            proc_request_sigint();
+        else if (c >= 0)
+            ring_push((char)c);
+    }
 }
 
 int kbd_getc_nonblock(void)
 {
+    int c = -1;
     if (g_head != g_tail) {
-        char c = g_ring[g_tail];
+        c = (int)(uint8_t)g_ring[g_tail];
         g_tail = (g_tail + 1U) & (KBD_RING_SIZE - 1U);
-        return (int)(uint8_t)c;
+    } else {
+        c = scc_getc_poll();
     }
-    return scc_getc_poll();
+    /* Serial Ctrl-C does not pass through the ADB key emitter. */
+    if (c == 0x03 && proc_has_foreground() && !tty_is_raw()) {
+        proc_request_sigint();
+        return -1;
+    }
+    return c;
 }
 
 char kbd_getc(void)

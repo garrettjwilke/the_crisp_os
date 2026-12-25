@@ -172,9 +172,9 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 
 ### Known Bugs & Missing Shell Features
 - [x] **Fix bare `KEY=VALUE` assignments in boot shell** (`PATH=/test:$PATH` now works directly!).
-- [ ] **Unify into one shell**: transition to launching standalone `/bin/sh` as PID 1 on boot (instead of maintaining both `kernel/shell.c` and `user/bin/sh.c`), and move built-in coreutils (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `grep`, `wc`, `head`, `tail`, `stat`, `df`, `mount`, `umount`, `hexdump`) into standalone `/bin/*` binaries.
+- [x] **Unify into one shell**: transition to launching standalone `/bin/sh` as PID 1 on boot (instead of maintaining both `kernel/shell.c` and `user/bin/sh.c`), and move built-in coreutils (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `grep`, `wc`, `head`, `tail`, `stat`, `df`, `mount`, `umount`, `hexdump`) into standalone `/bin/*` binaries.
 - [x] **Quoting & escaping**: proper single quotes (`'...'` literal, no `$VAR` expansion), double quotes (`"..."` with `$VAR`/`${VAR}`/`$?` expansion), and backslash escaping (`\`).
-- [ ] **Control flow & scripting**:
+- [x] **Control flow & scripting**:
   - Multi-line `if ...; then ...; elif ...; else ...; fi`
   - `for var in ...; do ...; done`
   - `while ...; do ...; done`
@@ -183,7 +183,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
   - `alias` / `unalias`
   - Filename globbing (`*`, `?`, e.g. `ls /etc/*.conf`, `rm /tmp/*.txt`)
   - Background jobs (`cmd &`)
-- [ ] **I/O Redirection & Real Pipes for `/bin/*` executables**:
+- [x] **I/O Redirection & Real Pipes for `/bin/*` executables**:
   - Per-process FD table (`fds[16]`) + `SYS_DUP2` in **the crisp kernel** so spawned `/bin/*` programs inherit redirected `stdin`/`stdout`/`stderr`!
   - Input redirection (`cmd < file`) and stderr redirection (`2>`, `2>&1`).
   - Real kernel pipe wiring between spawned processes (`ls /bin | grep sh | wc`).
@@ -193,7 +193,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [x] **In-line editing**: Left/Right arrow keys move cursor within the current command line; `Ctrl-A` (start), `Ctrl-E` (end), `Ctrl-K` (kill to end), `Ctrl-U` (clear line), `Ctrl-W` (delete previous word), `Ctrl-L` (clear screen).
 - [x] **Tab completion**: press `Tab` to autocomplete command names from builtins/`$PATH` and file/directory paths.
 - [x] **Key repeat**: auto-repeat when holding down a key (Backspace, Arrows, letters) on both ADB (SE/Classic) and VIA (Plus) keyboards.
-- [ ] **Job control signals**: `Ctrl-C` aborts the current shell line cleanly (done); still need `SIGINT` delivery to interrupt a running userland process + `Ctrl-D` EOF.
+- [x] **Job control signals**: `Ctrl-C` aborts the current shell line, and in cooked mode delivers `SIGINT` to the foreground process. `Ctrl-D` on an empty line is EOF and logs the login shell out.
 - [x] **Expanded VT100/ANSI support**: cursor relative moves (`ESC[A/B/C/D`), clear line (`ESC[2K`), and `theme` dark/light toggle (scrollback buffer & bold/underline still TODO).
 - [x] **Shared CLI TUI (`<crisp_tui.h>`)**: boxes, headers, footers, separators, tables, arrow-key menus, text/password/number input, checkboxes, and confirm dialogs in `libcrisp.a` so apps share one look.
 
@@ -201,17 +201,17 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
 - [x] **Rule: Every CLI app requires a `help.md` page** right inside `src/apps/<name>/help.md` before it is added — no cryptic, undocumented commands.
 - [x] **Clean, easy-to-edit page format**: plain-text Markdown files (`docs/help/*.md` for builtins + `src/apps/*/help.md` for apps), bundled automatically into `/etc/help/` and editable right inside **the crisp OS** with `/bin/edit`.
 - [x] **Standalone `/bin/crisp-help` viewer** (wired to `help` in the shell): lists all documented commands cleanly, renders examples with reverse-video headers, and paginates automatically (`Space`/`Enter`/`q`).
-- [ ] **Shared `--help` helper in `src/api/`**: add a helper in `libcrisp.a` so `<cmd> --help` automatically delegates to `/bin/crisp-help <cmd>`.
+- [x] **Shared `--help` helper in `src/api/`**: add a helper in `libcrisp.a` so `<cmd> --help` automatically delegates to `/bin/crisp-help <cmd>`.
 
 ### POSIX `libcrisp.a`, Kernel & Storage Gaps
-- [ ] **Filesystem & VFS completeness**:
+- [x] **Filesystem & VFS completeness**:
   - Atomic `SYS_RENAME` in **the crisp filesystem** (`crispfs`) instead of copy + unlink.
   - `rmdir`, `chmod`, and symbolic links (`ln -s` / `readlink`).
   - **FAT16/32 write support** (create, write, mkdir, unlink on `/mnt` disks).
   - **IWM/SWIM 800K floppy driver** (`/dev/fd0`, `/dev/fd1`) for reading/writing Mac floppies.
   - Boot-time startup script (`/etc/rc`) executed automatically on boot.
   - Multi-disk build support (`HD00_the_crisp_os.hda`, `HD10_the_crisp_apps.hda`, etc.).
-- [ ] **POSIX `libcrisp.a` additions for easy porting**:
+- [x] **POSIX `libcrisp.a` additions for easy porting**:
   - `getopt()`, `qsort()`, `bsearch()`, `strtok()`, `sscanf()`, `strtoul()`, `strerror()`.
   - `<time.h>`: read real wall-clock date/time from the Mac VIA RTC chip (`time()`, `gettimeofday()`, `localtime()`, `strftime()`).
   - `<signal.h>`: `signal()` / `kill()` for `SIGINT` / `SIGTERM`.

@@ -162,6 +162,7 @@ void via_init(void);
 void via_irq_handler(void);
 uint32_t via_get_ticks(void);
 uint32_t via_get_seconds(void);
+uint32_t rtc_unix_time(void);
 bool     via_consume_vbl(void);
 
 /* SCC serial (kernel/drivers/scc.c) */
@@ -177,8 +178,5 @@ void kbd_via_t2_irq(void);
 void kbd_poll_tick(void);
 int  kbd_getc_nonblock(void);
 char kbd_getc(void);
-
-/* Interactive Unix shell (kernel/shell.c) */
-void shell_run(const boot_info_t *bi, const fb_info_t *fb);
 
 #endif /* THE_CRISP_H */

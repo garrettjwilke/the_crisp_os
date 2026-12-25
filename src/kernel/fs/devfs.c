@@ -7,6 +7,7 @@
 #include "crisp.h"
 #include "vfs.h"
 #include "kstring.h"
+#include "floppy.h"
 
 enum {
     DEV_INO_ROOT = 1,
@@ -14,6 +15,8 @@ enum {
     DEV_INO_ZERO = 3,
     DEV_INO_TTY0 = 4,
     DEV_INO_TTYS0 = 5,
+    DEV_INO_FD0 = 6,
+    DEV_INO_FD1 = 7,
     DEV_INO_BLK_BASE = 16
 };
 
@@ -61,6 +64,20 @@ static int devfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
         st->links = 1;
         return 0;
     }
+    if (kstrcmp(rel, "fd0") == 0 && floppy_present(0)) {
+        st->ino = DEV_INO_FD0;
+        st->mode = S_IFBLK | 0660U;
+        st->links = 1;
+        st->size = 1600U * 512U;
+        return 0;
+    }
+    if (kstrcmp(rel, "fd1") == 0 && floppy_present(1)) {
+        st->ino = DEV_INO_FD1;
+        st->mode = S_IFBLK | 0660U;
+        st->links = 1;
+        st->size = 1600U * 512U;
+        return 0;
+    }
 
     for (int i = 0; i < blk_count(); i++) {
         blk_dev_t *b = blk_get(i);
@@ -92,9 +109,11 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         { "zero",  DEV_INO_ZERO,  S_IFCHR | 0666U },
         { "tty0",  DEV_INO_TTY0,  S_IFCHR | 0620U },
         { "ttyS0", DEV_INO_TTYS0, S_IFCHR | 0620U },
+        { "fd0",   DEV_INO_FD0,   S_IFBLK | 0660U },
+        { "fd1",   DEV_INO_FD1,   S_IFBLK | 0660U },
     };
 
-    if (index < 4) {
+    if (index < 6) {
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
         out->size = 0;
@@ -102,7 +121,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         return 0;
     }
 
-    int bi = (int)(index - 4);
+    int bi = (int)(index - 6);
     blk_dev_t *b = blk_get(bi);
     if (!b)
         return -1;
@@ -137,6 +156,18 @@ static int devfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf
         ((char *)buf)[0] = (char)c;
         return 1;
     }
+    if (ino == DEV_INO_FD0 || ino == DEV_INO_FD1) {
+        if ((offset & 511U) || (len & 511U))
+            return -1;
+        uint8_t *dst = (uint8_t *)buf;
+        uint32_t lba = offset >> 9;
+        uint32_t nsec = len >> 9;
+        for (uint32_t i = 0; i < nsec; i++) {
+            if (floppy_read(ino == DEV_INO_FD1, lba + i, dst + i * 512U) != 0)
+                return -1;
+        }
+        return (int)len;
+    }
     if (ino >= DEV_INO_BLK_BASE) {
         blk_dev_t *b = blk_get((int)(ino - DEV_INO_BLK_BASE));
         if (!b || (offset & 511U) || (len & 511U))
@@ -155,15 +186,25 @@ static int devfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const vo
     if (ino == DEV_INO_NULL || ino == DEV_INO_ZERO)
         return (int)len;
     if (ino == DEV_INO_TTY0) {
-        const char *s = (const char *)buf;
-        for (uint32_t i = 0; i < len; i++)
-            fb_console_putc(s[i]);
+        fb_console_write((const char *)buf, len);
         return (int)len;
     }
     if (ino == DEV_INO_TTYS0) {
         const char *s = (const char *)buf;
         for (uint32_t i = 0; i < len; i++)
             scc_putc(s[i]);
+        return (int)len;
+    }
+    if (ino == DEV_INO_FD0 || ino == DEV_INO_FD1) {
+        if ((offset & 511U) || (len & 511U))
+            return -1;
+        const uint8_t *src = (const uint8_t *)buf;
+        uint32_t lba = offset >> 9;
+        uint32_t nsec = len >> 9;
+        for (uint32_t i = 0; i < nsec; i++) {
+            if (floppy_write(ino == DEV_INO_FD1, lba + i, src + i * 512U) != 0)
+                return -1;
+        }
         return (int)len;
     }
     return -1;
@@ -189,5 +230,10 @@ const fs_ops_t devfs_ops = {
     .create   = NULL,
     .truncate = NULL,
     .unlink   = NULL,
+    .rename   = NULL,
+    .rmdir    = NULL,
+    .chmod    = NULL,
+    .symlink  = NULL,
+    .readlink = NULL,
     .statfs   = devfs_statfs,
 };

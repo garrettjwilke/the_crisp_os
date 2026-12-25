@@ -20,6 +20,8 @@ int  sock_close_fd(int fd);
 int  sock_read_fd(int fd, void *buf, uint32_t len);
 int  sock_write_fd(int fd, const void *buf, uint32_t len);
 void sock_close_pid(uint16_t pid);
+void sock_ref(int fd);
+int  sock_user_fd(int user_fd);
 
 int32_t sys_socket(uint32_t domain, uint32_t type, uint32_t proto);
 int32_t sys_connect(uint32_t fd, uint32_t addr, uint32_t addrlen);

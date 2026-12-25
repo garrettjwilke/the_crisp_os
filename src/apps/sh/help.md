@@ -1,11 +1,11 @@
 # sh
-> Standalone POSIX shell for running scripts and interactive commands.
+> Interactive POSIX shell and script interpreter.
 
-- Start an interactive POSIX shell session:
+- Start an interactive shell:
 `sh`
 
-- Run a shell script file:
-`sh /etc/demo.sh`
+- Run a script:
+`sh /etc/rc`
 
-- Run a one-liner command string:
-`sh -c "echo hello from $OS"`
+- Run a command string:
+`sh -c "ls /bin | grep sh"`

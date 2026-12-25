@@ -7,6 +7,7 @@
 #   src/kernel/       the crisp kernel
 #   src/api/          Shared OS API & POSIX C library (libcrisp.a)
 #   src/apps/<name>/  Standalone OS apps (main.c + help.md, auto-discovered)
+#   ports/<name>/     Third-party ports (upstream submodule + port.mk + help.md)
 
 TOOLCHAIN ?= $(HOME)/build/m68k-gcc-toolchain
 CROSS     := $(TOOLCHAIN)/bin/m68k-elf-
@@ -62,6 +63,7 @@ KERNEL_BIN   := $(OBJROOT)/the_crisp.bin
 DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
+APPS_HDA     := $(BUILD)/HD10_the_crisp_apps.hda
 ROOTFS_IMG   := $(VARIANT_DIR)/rootfs.crispfs
 
 KERNEL_ASM_SRCS := \
@@ -73,11 +75,11 @@ KERNEL_ASM_SRCS := \
 KERNEL_C_SRCS := \
 	src/kernel/main.c \
 	src/kernel/kprintf.c \
-	src/kernel/shell.c \
 	src/kernel/lib/kstring.c \
 	src/kernel/mm/kalloc.c \
 	src/kernel/proc/proc.c \
 	src/kernel/proc/env.c \
+	src/kernel/proc/fd.c \
 	src/kernel/proc/syscall.c \
 	src/kernel/api/dispatch.c \
 	src/kernel/api/rom.c \
@@ -91,6 +93,7 @@ KERNEL_C_SRCS := \
 	src/kernel/drivers/mouse.c \
 	src/kernel/drivers/cursor.c \
 	src/kernel/drivers/scsi.c \
+	src/kernel/drivers/floppy.c \
 	src/kernel/drivers/daynaport.c \
 	src/kernel/drivers/radius.c \
 	src/kernel/fs/vfs.c \
@@ -138,13 +141,19 @@ LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
 GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
-APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(APP_NAMES))
-HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md)
+PORT_MKS    := $(wildcard ports/*/port.mk)
+PORT_CANDIDATES := $(patsubst ports/%/port.mk,%,$(PORT_MKS))
+# Ports are optional: skip a port when its upstream submodule is not checked out.
+PORT_NAMES  := $(foreach p,$(PORT_CANDIDATES),$(if $(wildcard ports/$(p)/upstream/*),$(p)))
+MISSING_PORTS := $(filter-out $(PORT_NAMES),$(PORT_CANDIDATES))
+BIN_NAMES   := $(APP_NAMES) $(PORT_NAMES)
+APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BIN_NAMES))
+HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md) $(wildcard ports/*/help.md)
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all release debug build-arch clean distclean check-toolchain size disasm
+.PHONY: all release debug build-arch clean distclean check-toolchain size disasm emu smoke
 
 # Default 'make' / 'make release' builds the stripped, optimized
 # HD00_the_crisp_os.hda with both 68000 and 68020/Radius kernels + apps.
@@ -153,15 +162,17 @@ all: release
 release: check-toolchain
 	@$(MAKE) DEBUG=0 CPU=68000 build-arch
 	@$(MAKE) DEBUG=0 CPU=68020 build-arch
-	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda $(HOME_HDA) size
+	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda $(HOME_HDA) $(APPS_HDA) size
 
 # Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch HD00.
 debug: check-toolchain
 	@$(MAKE) DEBUG=1 CPU=68000 build-arch
 	@$(MAKE) DEBUG=1 CPU=68020 build-arch
-	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) size
+	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) $(APPS_HDA) size
 
 build-arch: $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(APP_TARGETS)
+	@$(foreach p,$(MISSING_PORTS),echo "skipping port $(p): git submodule update --init ports/$(p)/upstream";)
+
 
 check-toolchain:
 	@./scripts/setup-toolchain.sh --check "$(TOOLCHAIN)"
@@ -232,7 +243,7 @@ $(OBJROOT)/src/api/asm_str.o: src/api/asm_str.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c | $(OBJROOT)
+$(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c src/api/include/stdio.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
@@ -248,7 +259,11 @@ $(OBJROOT)/src/api/gui_libc.o: src/api/gui_libc.c src/api/include/crisp_gui.h sr
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
+$(OBJROOT)/src/api/posix_ext.o: src/api/posix_ext.c | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
@@ -262,19 +277,48 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/ap
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh,$*),32768,8192)
+
+# ---- Third-party ports (ports/<name>/) ----
+
+$(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@if [ ! -d ports/$*/upstream ] || [ -z "$$(ls -A ports/$*/upstream 2>/dev/null)" ]; then \
+		echo "port $*: upstream submodule missing (git submodule update --init ports/$*/upstream)"; \
+		exit 1; \
+	fi
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/ports/$*
+	@rm -rf $(OBJROOT)/ports/$*/src
+	@mkdir -p $(OBJROOT)/ports/$*/src
+	@cp -R ports/$*/upstream/. $(OBJROOT)/ports/$*/src/
+	@if [ -d ports/$*/patches ]; then \
+		for p in ports/$*/patches/*.patch; do \
+			[ -f "$$p" ] || continue; \
+			( cd $(OBJROOT)/ports/$*/src && patch -p1 < "$(abspath $$p)" ); \
+		done; \
+	fi
+	@objs=""; \
+	srcs=$$(awk -F= '/^SRCS[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); print}' ports/$*/port.mk); \
+	for s in $$srcs; do \
+		base=$$(basename $$s .c); \
+		$(CC) $(APP_CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare -Iports/$* -I$(OBJROOT)/ports/$*/src -c $(OBJROOT)/ports/$*/src/$$(basename $$s) -o $(OBJROOT)/ports/$*/$$base.o; \
+		objs="$$objs $(OBJROOT)/ports/$*/$$base.o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/ports/$*/$*.elf
+	python3 scripts/elf2crisp.py $(OBJROOT)/ports/$*/$*.elf $@ --flags 0 --stack 16384
 
 # ---- Unified Disk Images (68000 + 68020/Radius in one HDA) ----
 
 $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
-               $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(APP_NAMES)) \
-               $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(APP_NAMES)) \
+               $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BIN_NAMES)) \
+               $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BIN_NAMES)) \
                $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
 	@for d in $(VARIANT_DIR)/obj_68000/bin $(VARIANT_DIR)/obj_68020/bin; do \
 		for f in $$d/*; do \
 			[ -e "$$f" ] || continue; \
 			keep=0; \
-			for n in $(APP_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
+			for n in $(BIN_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
 			[ $$keep -eq 1 ] || rm -f "$$f"; \
 		done; \
 	done
@@ -284,7 +328,8 @@ $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
 		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
 		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
 		--help-dir docs/help \
-		--apps-dir src/apps
+		--apps-dir src/apps \
+		--ports-dir ports
 
 $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
                          $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
@@ -304,13 +349,26 @@ $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
 	fi
 
+# Optional apps disk (SCSI ID 1 -> /apps). Created only if missing.
+$(APPS_HDA): scripts/mkcrispfs.py | $(BUILD)
+	@if [ ! -f "$(APPS_HDA)" ]; then \
+		python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty; \
+	fi
+
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
 	@echo "--- [the crisp $(if $(filter 1,$(DEBUG)),debug,release) image] ---"
 	@$(SIZE) $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
-	@ls -lh $(DISK_DSK) $(DISK_HDA) $(HOME_HDA)
+	@ls -lh $(DISK_DSK) $(DISK_HDA) $(HOME_HDA) $(APPS_HDA)
 
 disasm: $(KERNEL_ELF)
 	$(OBJDUMP) -d -S $(KERNEL_ELF) | less
+
+# Headless Snow runner. Agents should start with: python3 scripts/crisp-emu.py doctor
+emu:
+	python3 scripts/crisp-emu.py boot
+
+smoke:
+	python3 scripts/crisp-emu.py smoke
 
 # clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
 clean:

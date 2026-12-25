@@ -12,7 +12,7 @@
 #define VFS_MAX_PATH     128
 #define VFS_MAX_NAME     28
 #define VFS_MAX_MOUNTS   6
-#define VFS_MAX_FDS      16
+#define VFS_MAX_FDS      48
 
 /* File types (stored in mode) */
 #define S_IFMT           0xF000U
@@ -26,6 +26,7 @@
 #define S_ISDIR(m)       (((m) & S_IFMT) == S_IFDIR)
 #define S_ISCHR(m)       (((m) & S_IFMT) == S_IFCHR)
 #define S_ISBLK(m)       (((m) & S_IFMT) == S_IFBLK)
+#define S_ISLNK(m)       (((m) & S_IFMT) == S_IFLNK)
 
 /* Open flags */
 #define O_RDONLY         0x0000
@@ -79,6 +80,11 @@ typedef struct fs_ops {
     int (*create)(struct vfs_mount *mnt, const char *rel_path, uint16_t mode, uint32_t *out_ino);
     int (*truncate)(struct vfs_mount *mnt, uint32_t ino, uint32_t new_size);
     int (*unlink)(struct vfs_mount *mnt, const char *rel_path);
+    int (*rename)(struct vfs_mount *mnt, const char *old_rel, const char *new_rel);
+    int (*rmdir)(struct vfs_mount *mnt, const char *rel_path);
+    int (*chmod)(struct vfs_mount *mnt, const char *rel_path, uint16_t mode);
+    int (*symlink)(struct vfs_mount *mnt, const char *target, const char *rel_path);
+    int (*readlink)(struct vfs_mount *mnt, const char *rel_path, char *buf, uint32_t cap);
     int (*statfs)(struct vfs_mount *mnt, vfs_statfs_t *out);
 } fs_ops_t;
 
@@ -108,13 +114,20 @@ int vfs_close(int fd);
 int vfs_read(int fd, void *buf, uint32_t len);
 int vfs_write(int fd, const void *buf, uint32_t len);
 int vfs_lseek(int fd, int32_t offset, int whence);
+int vfs_ftruncate(int fd, uint32_t new_size);
 
 int vfs_stat(const char *path, vfs_stat_t *st);
 int vfs_readdir(const char *path, uint32_t index, vfs_dirent_t *out);
 int vfs_readdir_batch(const char *path, uint32_t start_index, vfs_dirent_t *out, uint32_t max_count);
 int vfs_mkdir(const char *path);
 int vfs_unlink(const char *path);
+int vfs_rename(const char *old_path, const char *new_path);
+int vfs_rmdir(const char *path);
+int vfs_chmod(const char *path, uint16_t mode);
+int vfs_symlink(const char *target, const char *path);
+int vfs_readlink(const char *path, char *buf, uint32_t cap);
 int vfs_statfs(const char *path, vfs_statfs_t *out);
+void vfs_ref(int fd);
 
 /* Built-in filesystem drivers */
 extern const fs_ops_t devfs_ops;

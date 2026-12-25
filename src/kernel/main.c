@@ -11,6 +11,7 @@
 #include "kstring.h"
 #include "netif.h"
 #include "gui.h"
+#include "floppy.h"
 
 /* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
 static void mount_from_etc_mounts(void)
@@ -201,6 +202,7 @@ void kmain(void)
     irq_enable();
 
     scsi_init();
+    floppy_init();
     net_init();
     vfs_init();
 
@@ -218,6 +220,17 @@ void kmain(void)
     /* Initialize user home directory & XDG env (runs /bin/setup on fresh home disk) */
     init_home_and_xdg();
 
+    /* Boot-time startup script */
+    {
+        int rcfd = vfs_open("/etc/rc", O_RDONLY);
+        if (rcfd >= 0) {
+            vfs_close(rcfd);
+            kputs("init:   running /etc/rc\n");
+            char *rc_argv[2] = { "/bin/sh", "/etc/rc" };
+            proc_spawn("/bin/sh", 2, rc_argv, true);
+        }
+    }
+
     int fd = vfs_open("/etc/motd", O_RDONLY);
     if (fd >= 0) {
         char buf[256];
@@ -231,7 +244,18 @@ void kmain(void)
     }
 
     kputs("\nType 'help' for commands (see /etc/mounts for auto-mounts).\n\n");
-    shell_run(bi, &fb);
+
+    /* PID 0 stays idle/init and respawns the login shell. */
+    for (;;) {
+        char *sh_argv[1] = { "/bin/sh" };
+        int rc = proc_spawn("/bin/sh", 1, sh_argv, true);
+        if (rc < 0) {
+            kprintf("init: cannot spawn /bin/sh (%d)\n", rc);
+            proc_sleep_ticks(60);
+        } else {
+            kprintf("init: /bin/sh exited (%d); respawning\n", rc);
+        }
+    }
 }
 
 void __attribute__((noreturn)) mach_reboot(void)

@@ -15,10 +15,16 @@ void   free(void *ptr);
 
 void   exit(int status);
 void   abort(void);
+int    atexit(void (*fn)(void));
 
 int    atoi(const char *s);
 long   strtol(const char *s, char **endptr, int base);
+unsigned long strtoul(const char *s, char **endptr, int base);
 int    abs(int x);
+void   qsort(void *base, size_t nmemb, size_t size,
+             int (*compar)(const void *, const void *));
+void  *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
+               int (*compar)(const void *, const void *));
 
 char  *getenv(const char *name);
 int    setenv(const char *name, const char *value, int overwrite);

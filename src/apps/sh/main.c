@@ -1,12 +1,9 @@
 /*
- * /bin/sh — the crisp OS custom POSIX shell (standalone CRX1 binary)
+ * /bin/sh — the crisp OS POSIX-enough shell
  *
- * Written in pure POSIX C using libcrisp.a:
- *   - Interactive mode (`sh`) and script mode (`sh script.sh`, `sh -c "..."`)
- *   - $VAR / ${VAR} / $? expansion, export, unset, env
- *   - PATH command resolution via crisp_spawnp()
- *   - Command lists (';'), conditionals ('&&', '||'), comments ('#')
- *   - Builtins: cd, pwd, echo, export, unset, env, test / [, true, false, exit
+ * Interactive login shell and script interpreter:
+ * quoting, tilde, globs, pipes, redirection, background jobs,
+ * source/., alias, if/for/while, $(...), history, tab completion.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,18 +11,53 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <dirent.h>
 #include <ctype.h>
+#include <signal.h>
 #include <crisp_tty.h>
 #include "syscall.h"
 
 extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
 
-static int g_last_status = 0;
+#define LINE_MAX  192
+#define MAX_ARGS  24
+#define MAX_PIPE  4
+#define MAX_ALIAS 8
+#define MAX_GLOB  16
 
-static void expand_vars(const char *in, char *out, size_t cap)
+static int g_last_status;
+static char g_alias_n[MAX_ALIAS][16];
+static char g_alias_v[MAX_ALIAS][64];
+static int  g_alias_count;
+
+static int run_script_file(const char *path);
+static int exec_line(const char *raw);
+static int exec_block(char lines[][LINE_MAX], int nlines, int *idx);
+
+static int is_name_char(int c)
+{
+    return isalnum(c) || c == '_';
+}
+
+static const char *alias_lookup(const char *name)
+{
+    for (int i = 0; i < g_alias_count; i++) {
+        if (strcmp(g_alias_n[i], name) == 0)
+            return g_alias_v[i];
+    }
+    return NULL;
+}
+
+static void expand_vars(const char *in, char *out, size_t cap, int dq)
 {
     size_t pos = 0;
     while (*in && pos + 1 < cap) {
+        if (*in == '\\' && in[1] && !dq) {
+            in++;
+            out[pos++] = *in++;
+            continue;
+        }
         if (*in == '$') {
             in++;
             if (*in == '?') {
@@ -36,11 +68,11 @@ static void expand_vars(const char *in, char *out, size_t cap)
                     out[pos++] = *s;
                 continue;
             }
-            char key[32];
+            char key[24];
             size_t n = 0;
             int braced = (*in == '{');
             if (braced) in++;
-            while (*in && n + 1 < sizeof(key) && (isalnum((unsigned char)*in) || *in == '_'))
+            while (*in && n + 1 < sizeof(key) && is_name_char((unsigned char)*in))
                 key[n++] = *in++;
             if (braced && *in == '}') in++;
             key[n] = '\0';
@@ -49,11 +81,178 @@ static void expand_vars(const char *in, char *out, size_t cap)
                 while (*val && pos + 1 < cap)
                     out[pos++] = *val++;
             }
-        } else {
-            out[pos++] = *in++;
+            continue;
         }
+        out[pos++] = *in++;
     }
     out[pos] = '\0';
+}
+
+static int capture_cmd(const char *cmd, char *out, size_t cap)
+{
+    int p[2];
+    if (pipe(p) != 0)
+        return -1;
+    int saved = dup(STDOUT_FILENO);
+    dup2(p[1], STDOUT_FILENO);
+    close(p[1]);
+    char *argv[3];
+    argv[0] = "sh";
+    argv[1] = "-c";
+    argv[2] = (char *)cmd;
+    int pid = crisp_spawn("/bin/sh", 3, argv, 0);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+    size_t n = 0;
+    char c;
+    while (n + 1 < cap && read(p[0], &c, 1) == 1) {
+        if (c == '\n')
+            c = ' ';
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    close(p[0]);
+    if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+    }
+    while (n > 0 && out[n - 1] == ' ')
+        out[--n] = '\0';
+    return 0;
+}
+
+static void expand_subst(const char *in, char *out, size_t cap)
+{
+    size_t pos = 0;
+    while (*in && pos + 1 < cap) {
+        if (in[0] == '$' && in[1] == '(') {
+            in += 2;
+            char inner[LINE_MAX];
+            size_t n = 0;
+            int depth = 1;
+            while (*in && depth && n + 1 < sizeof(inner)) {
+                if (*in == '(') depth++;
+                else if (*in == ')') {
+                    depth--;
+                    if (depth == 0) { in++; break; }
+                }
+                inner[n++] = *in++;
+            }
+            inner[n] = '\0';
+            char got[LINE_MAX];
+            capture_cmd(inner, got, sizeof(got));
+            for (const char *s = got; *s && pos + 1 < cap; s++)
+                out[pos++] = *s;
+            continue;
+        }
+        out[pos++] = *in++;
+    }
+    out[pos] = '\0';
+}
+
+static void expand_tilde(const char *in, char *out, size_t cap)
+{
+    if (in[0] == '~' && (in[1] == '\0' || in[1] == '/')) {
+        const char *home = getenv("HOME");
+        if (!home) home = "/";
+        snprintf(out, cap, "%s%s", home, in + 1);
+        return;
+    }
+    strncpy(out, in, cap - 1);
+    out[cap - 1] = '\0';
+}
+
+static int glob_match(const char *pat, const char *str)
+{
+    while (*pat) {
+        if (*pat == '*') {
+            pat++;
+            if (!*pat) return 1;
+            while (*str) {
+                if (glob_match(pat, str)) return 1;
+                str++;
+            }
+            return glob_match(pat, str);
+        }
+        if (*pat == '?') {
+            if (!*str) return 0;
+            pat++; str++;
+            continue;
+        }
+        if (*pat != *str) return 0;
+        pat++; str++;
+    }
+    return *str == '\0';
+}
+
+static int expand_glob(const char *word, char out[][64], int max)
+{
+    const char *star = strchr(word, '*');
+    const char *q = strchr(word, '?');
+    if (!star && !q) {
+        strncpy(out[0], word, 63);
+        out[0][63] = '\0';
+        return 1;
+    }
+    char dir[128];
+    const char *base = word;
+    const char *slash = strrchr(word, '/');
+    if (slash) {
+        size_t n = (size_t)(slash - word);
+        if (n == 0) { dir[0] = '/'; dir[1] = '\0'; }
+        else {
+            if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+            memcpy(dir, word, n);
+            dir[n] = '\0';
+        }
+        base = slash + 1;
+    } else {
+        strcpy(dir, ".");
+    }
+    DIR *d = opendir(dir);
+    if (!d) {
+        strncpy(out[0], word, 27);
+        out[0][27] = '\0';
+        return 1;
+    }
+    int n = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && n < max) {
+        if (ent->d_name[0] == '.' && base[0] != '.')
+            continue;
+        if (glob_match(base, ent->d_name)) {
+            if (slash) {
+                snprintf(out[n], 64, "%s/%s", dir[0] == '.' && dir[1] == '\0' ? "" : dir, ent->d_name);
+                if (dir[0] == '.' && dir[1] == '\0')
+                    strncpy(out[n], ent->d_name, 63);
+            } else {
+                strncpy(out[n], ent->d_name, 63);
+            }
+            out[n][63] = '\0';
+            n++;
+        }
+    }
+    closedir(d);
+    if (n == 0) {
+        strncpy(out[0], word, 63);
+        out[0][63] = '\0';
+        return 1;
+    }
+    return n;
+}
+
+static int tokenize(char *line, char **argv, int max)
+{
+    int argc = 0;
+    char *p = line;
+    while (*p && argc < max) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = '\0';
+    }
+    return argc;
 }
 
 static int builtin_test(int argc, char **argv)
@@ -86,54 +285,86 @@ static int builtin_test(int argc, char **argv)
     return 1;
 }
 
-static int run_simple(char *cmd)
+static int apply_redir(char **argv, int argc, int *saved0, int *saved1, int *saved2)
 {
-    char *argv[16];
-    int argc = 0;
-    char *p = cmd;
-    while (*p && argc < 16) {
-        while (isspace((unsigned char)*p)) p++;
-        if (!*p) break;
-        if (*p == '"') {
-            p++;
-            argv[argc++] = p;
-            while (*p && *p != '"') p++;
-            if (*p == '"') *p++ = '\0';
+    *saved0 = *saved1 = *saved2 = -1;
+    int outc = 0;
+    char *kept[MAX_ARGS];
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "<") == 0 && i + 1 < argc) {
+            int fd = open(argv[++i], O_RDONLY);
+            if (fd < 0) { printf("sh: cannot open %s\n", argv[i]); return -1; }
+            *saved0 = dup(STDIN_FILENO);
+            dup2(fd, STDIN_FILENO);
+            close(fd);
+        } else if ((strcmp(argv[i], ">") == 0 || strcmp(argv[i], ">>") == 0) && i + 1 < argc) {
+            int app = (argv[i][1] == '>');
+            int fd = open(argv[++i], O_WRONLY | O_CREAT | (app ? O_APPEND : O_TRUNC));
+            if (fd < 0) { printf("sh: cannot create %s\n", argv[i]); return -1; }
+            if (app) lseek(fd, 0, SEEK_END);
+            *saved1 = dup(STDOUT_FILENO);
+            dup2(fd, STDOUT_FILENO);
+            close(fd);
+        } else if (strcmp(argv[i], "2>") == 0 && i + 1 < argc) {
+            int fd = open(argv[++i], O_WRONLY | O_CREAT | O_TRUNC);
+            if (fd < 0) { printf("sh: cannot create %s\n", argv[i]); return -1; }
+            *saved2 = dup(STDERR_FILENO);
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        } else if (strcmp(argv[i], "2>&1") == 0) {
+            *saved2 = dup(STDERR_FILENO);
+            dup2(STDOUT_FILENO, STDERR_FILENO);
         } else {
-            argv[argc++] = p;
-            while (*p && !isspace((unsigned char)*p)) p++;
-            if (*p) *p++ = '\0';
+            kept[outc++] = argv[i];
         }
     }
-    if (argc == 0) return 0;
+    for (int i = 0; i < outc; i++)
+        argv[i] = kept[i];
+    argv[outc] = NULL;
+    return outc;
+}
 
+static void restore_redir(int saved0, int saved1, int saved2)
+{
+    if (saved0 >= 0) { dup2(saved0, STDIN_FILENO); close(saved0); }
+    if (saved1 >= 0) { dup2(saved1, STDOUT_FILENO); close(saved1); }
+    if (saved2 >= 0) { dup2(saved2, STDERR_FILENO); close(saved2); }
+}
+
+static int run_builtin(int argc, char **argv)
+{
     const char *c = argv[0];
-    if (strcmp(c, "exit") == 0) {
+    if (strcmp(c, "exit") == 0)
         exit(argc >= 2 ? atoi(argv[1]) : g_last_status);
-    } else if (strcmp(c, "true") == 0) {
-        return 0;
-    } else if (strcmp(c, "false") == 0) {
-        return 1;
-    } else if (strcmp(c, "pwd") == 0) {
+    if (strcmp(c, "true") == 0) return 0;
+    if (strcmp(c, "false") == 0) return 1;
+    if (strcmp(c, "pwd") == 0) {
         char buf[128];
         if (getcwd(buf, sizeof(buf))) printf("%s\n", buf);
         return 0;
-    } else if (strcmp(c, "cd") == 0) {
+    }
+    if (strcmp(c, "cd") == 0) {
+        char tmp[128];
         const char *dir = (argc >= 2) ? argv[1] : getenv("HOME");
         if (!dir) dir = "/";
-        if (chdir(dir) != 0) {
-            printf("sh: cd: %s: no such directory\n", dir);
+        expand_tilde(dir, tmp, sizeof(tmp));
+        if (chdir(tmp) != 0) {
+            printf("sh: cd: %s: no such directory\n", tmp);
             return 1;
         }
         return 0;
-    } else if (strcmp(c, "echo") == 0) {
-        for (int i = 1; i < argc; i++) {
-            if (i > 1) putchar(' ');
+    }
+    if (strcmp(c, "echo") == 0) {
+        int nl = 1, start = 1;
+        if (argc >= 2 && strcmp(argv[1], "-n") == 0) { nl = 0; start = 2; }
+        for (int i = start; i < argc; i++) {
+            if (i > start) putchar(' ');
             fputs(argv[i], stdout);
         }
-        putchar('\n');
+        if (nl) putchar('\n');
         return 0;
-    } else if (strcmp(c, "export") == 0) {
+    }
+    if (strcmp(c, "export") == 0) {
         for (int i = 1; i < argc; i++) {
             char *eq = strchr(argv[i], '=');
             if (eq) {
@@ -142,119 +373,670 @@ static int run_simple(char *cmd)
             }
         }
         return 0;
-    } else if (strcmp(c, "unset") == 0) {
+    }
+    if (strcmp(c, "unset") == 0) {
         for (int i = 1; i < argc; i++)
             unsetenv(argv[i]);
         return 0;
-    } else if (strcmp(c, "env") == 0) {
+    }
+    if (strcmp(c, "env") == 0) {
         char k[24], v[96];
         for (int i = 0; sys_call3(SYS_ENV_AT, (uint32_t)i, (uint32_t)(uintptr_t)k, (uint32_t)(uintptr_t)v) == 0; i++)
             printf("%s=%s\n", k, v);
         return 0;
-    } else if (strcmp(c, "test") == 0 || strcmp(c, "[") == 0) {
+    }
+    if (strcmp(c, "test") == 0 || strcmp(c, "[") == 0)
         return builtin_test(argc, argv);
+    if (strcmp(c, "help") == 0) {
+        char *hargv[3];
+        hargv[0] = "crisp-help";
+        hargv[1] = (argc >= 2) ? argv[1] : NULL;
+        hargv[2] = NULL;
+        return crisp_spawnp("crisp-help", argc >= 2 ? 2 : 1, hargv, 1);
+    }
+    if (strcmp(c, "source") == 0 || strcmp(c, ".") == 0) {
+        if (argc < 2) { printf("usage: source <file>\n"); return 1; }
+        return run_script_file(argv[1]);
+    }
+    if (strcmp(c, "alias") == 0) {
+        if (argc == 1) {
+            for (int i = 0; i < g_alias_count; i++)
+                printf("alias %s='%s'\n", g_alias_n[i], g_alias_v[i]);
+            return 0;
+        }
+        for (int i = 1; i < argc; i++) {
+            char *eq = strchr(argv[i], '=');
+            if (!eq || g_alias_count >= MAX_ALIAS) continue;
+            *eq = '\0';
+            strncpy(g_alias_n[g_alias_count], argv[i], 15);
+            strncpy(g_alias_v[g_alias_count], eq + 1, 63);
+            g_alias_n[g_alias_count][15] = '\0';
+            g_alias_v[g_alias_count][63] = '\0';
+            g_alias_count++;
+        }
+        return 0;
+    }
+    if (strcmp(c, "unalias") == 0) {
+        if (argc < 2) return 1;
+        for (int i = 0; i < g_alias_count; i++) {
+            if (strcmp(g_alias_n[i], argv[1]) == 0) {
+                for (int j = i + 1; j < g_alias_count; j++) {
+                    strcpy(g_alias_n[j - 1], g_alias_n[j]);
+                    strcpy(g_alias_v[j - 1], g_alias_v[j]);
+                }
+                g_alias_count--;
+                break;
+            }
+        }
+        return 0;
+    }
+    if (strcmp(c, "read") == 0) {
+        char buf[LINE_MAX];
+        if (!fgets(buf, sizeof(buf), stdin)) return 1;
+        size_t n = strlen(buf);
+        while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+        if (argc >= 2) setenv(argv[1], buf, 1);
+        return 0;
+    }
+    return -1;
+}
+
+static int spawn_one(int argc, char **argv, int wait)
+{
+    int rc = run_builtin(argc, argv);
+    if (rc >= 0)
+        return rc;
+    rc = crisp_spawnp(argv[0], argc, argv, wait);
+    if (rc < 0) {
+        printf("sh: %s: not found\n", argv[0]);
+        return wait ? 127 : -1;
+    }
+    return rc;
+}
+
+static int run_pipeline(char *cmd, int background)
+{
+    char *stages[MAX_PIPE];
+    int nstg = 0;
+    char *p = cmd;
+    stages[nstg++] = p;
+    while (*p && nstg < MAX_PIPE) {
+        if (*p == '|' && p[1] != '|') {
+            *p++ = '\0';
+            stages[nstg++] = p;
+            continue;
+        }
+        p++;
     }
 
-    /* Handle bare KEY=VAL assignment */
-    if (argc == 1 && strchr(argv[0], '=')) {
+    int pipes[MAX_PIPE][2];
+    for (int i = 0; i < MAX_PIPE; i++)
+        pipes[i][0] = pipes[i][1] = -1;
+    for (int i = 0; i < nstg - 1; i++) {
+        if (pipe(pipes[i]) != 0) {
+            printf("sh: pipe failed\n");
+            return 1;
+        }
+    }
+
+    int saved0 = dup(STDIN_FILENO);
+    int saved1 = dup(STDOUT_FILENO);
+    int last_rc = 0;
+    int pids[MAX_PIPE];
+    for (int i = 0; i < nstg; i++)
+        pids[i] = -1;
+
+    for (int s = 0; s < nstg; s++) {
+        char *argv[MAX_ARGS];
+        int argc = tokenize(stages[s], argv, MAX_ARGS);
+        if (argc == 0) continue;
+
+        if (s == 0) {
+            const char *al = alias_lookup(argv[0]);
+            if (al) {
+                char rebuilt[LINE_MAX];
+                snprintf(rebuilt, sizeof(rebuilt), "%s", al);
+                for (int i = 1; i < argc; i++) {
+                    size_t n = strlen(rebuilt);
+                    snprintf(rebuilt + n, sizeof(rebuilt) - n, " %s", argv[i]);
+                }
+                dup2(saved0, STDIN_FILENO);
+                dup2(saved1, STDOUT_FILENO);
+                close(saved0); close(saved1);
+                for (int i = 0; i < nstg - 1; i++) { close(pipes[i][0]); close(pipes[i][1]); }
+                return exec_line(rebuilt);
+            }
+        }
+
+        /* Pipes first, then explicit redirects so `>` / `<` override the pipe. */
+        if (s > 0)
+            dup2(pipes[s - 1][0], STDIN_FILENO);
+        else
+            dup2(saved0, STDIN_FILENO);
+        if (s < nstg - 1)
+            dup2(pipes[s][1], STDOUT_FILENO);
+        else
+            dup2(saved1, STDOUT_FILENO);
+
+        int r0, r1, r2;
+        argc = apply_redir(argv, argc, &r0, &r1, &r2);
+        if (argc < 0) {
+            last_rc = 1;
+            break;
+        }
+
+        /* Close raw pipe ends the child must not inherit. A reader that
+         * still holds the write end will never see EOF. */
+        if (s > 0 && pipes[s - 1][0] >= 0) {
+            close(pipes[s - 1][0]);
+            pipes[s - 1][0] = -1;
+        }
+        if (s < nstg - 1 && pipes[s][1] >= 0) {
+            close(pipes[s][1]);
+            pipes[s][1] = -1;
+        }
+        if (s > 0 && pipes[s - 1][1] >= 0) {
+            close(pipes[s - 1][1]);
+            pipes[s - 1][1] = -1;
+        }
+
+        int wait = (!background && s == nstg - 1);
+        int rc = spawn_one(argc, argv, wait);
+        restore_redir(r0, r1, r2);
+        if (!wait && rc > 0)
+            pids[s] = rc;
+        last_rc = wait ? rc : 0;
+    }
+
+    for (int i = 0; i < nstg - 1; i++) {
+        if (pipes[i][0] >= 0) close(pipes[i][0]);
+        if (pipes[i][1] >= 0) close(pipes[i][1]);
+    }
+
+    dup2(saved0, STDIN_FILENO);
+    dup2(saved1, STDOUT_FILENO);
+    close(saved0);
+    close(saved1);
+
+    if (!background) {
+        for (int i = 0; i < nstg - 1; i++) {
+            if (pids[i] > 0) {
+                int st = 0;
+                waitpid(pids[i], &st, 0);
+            }
+        }
+    } else if (pids[nstg - 1] > 0) {
+        printf("[%d]\n", pids[nstg - 1]);
+    } else {
+        /* last stage may have been waited if nstg==1 and wait true; background forces wait false */
+    }
+    return last_rc;
+}
+
+static void quote_split_prepare(const char *in, char *out, size_t cap)
+{
+    /* Expand quotes into a tokenizable line, keeping spaces inside quotes as \x1f */
+    size_t pos = 0;
+    int sq = 0, dq = 0;
+    while (*in && pos + 1 < cap) {
+        char c = *in++;
+        if (!sq && !dq && (c == ' ' || c == '\t')) {
+            out[pos++] = ' ';
+            continue;
+        }
+        if (!dq && c == '\'') { sq = !sq; continue; }
+        if (!sq && c == '"') { dq = !dq; continue; }
+        if (!sq && !dq && c == '\\' && *in) {
+            out[pos++] = *in++;
+            continue;
+        }
+        if ((sq || dq) && (c == ' ' || c == '\t'))
+            out[pos++] = '\x1f';
+        else
+            out[pos++] = c;
+    }
+    out[pos] = '\0';
+}
+
+static void restore_spaces(char *s)
+{
+    for (; *s; s++)
+        if (*s == '\x1f') *s = ' ';
+}
+
+static int run_simple_text(char *line, int background)
+{
+    char subst[LINE_MAX], vars[LINE_MAX], quoted[LINE_MAX];
+    expand_subst(line, subst, sizeof(subst));
+
+    /* Expand vars outside single quotes by a simple scan */
+    {
+        if (!strchr(subst, '\'') && !strchr(subst, '"'))
+            expand_vars(subst, vars, sizeof(vars), 0);
+        else {
+            /* Quoted path: expand $ only in double quotes / unquoted */
+            size_t p = 0;
+            int sq = 0, dq = 0;
+            const char *in = subst;
+            while (*in && p + 1 < sizeof(vars)) {
+                if (!dq && *in == '\'') { sq = !sq; vars[p++] = *in++; continue; }
+                if (!sq && *in == '"') { dq = !dq; vars[p++] = *in++; continue; }
+                if (!sq && *in == '$') {
+                    char one[LINE_MAX];
+                    const char *start = in;
+                    in++;
+                    if (*in == '?') in++;
+                    else {
+                        if (*in == '{') { in++; while (*in && *in != '}') in++; if (*in == '}') in++; }
+                        else while (*in && is_name_char((unsigned char)*in)) in++;
+                    }
+                    size_t n = (size_t)(in - start);
+                    char save = *in;
+                    /* expand_vars needs the $... sequence */
+                    char seq[32];
+                    if (n >= sizeof(seq)) n = sizeof(seq) - 1;
+                    memcpy(seq, start, n);
+                    seq[n] = '\0';
+                    (void)save;
+                    expand_vars(seq, one, sizeof(one), 0);
+                    for (const char *s = one; *s && p + 1 < sizeof(vars); s++)
+                        vars[p++] = *s;
+                    continue;
+                }
+                vars[p++] = *in++;
+            }
+            vars[p] = '\0';
+        }
+    }
+
+    quote_split_prepare(vars, quoted, sizeof(quoted));
+
+    /* Tokenize, tilde, glob */
+    char *rawv[MAX_ARGS];
+    int rawc = tokenize(quoted, rawv, MAX_ARGS);
+    char store[MAX_ARGS][64];
+    char *argv[MAX_ARGS];
+    int argc = 0;
+    for (int i = 0; i < rawc && argc < MAX_ARGS; i++) {
+        restore_spaces(rawv[i]);
+        char til[64];
+        expand_tilde(rawv[i], til, sizeof(til));
+        char gl[MAX_GLOB][64];
+        int gn = expand_glob(til, gl, MAX_GLOB);
+        for (int g = 0; g < gn && argc < MAX_ARGS; g++) {
+            strncpy(store[argc], gl[g], 63);
+            store[argc][63] = '\0';
+            argv[argc] = store[argc];
+            argc++;
+        }
+    }
+    if (argc == 0)
+        return 0;
+
+    if (argc == 1 && strchr(argv[0], '=') && argv[0][0] != '=') {
         char *eq = strchr(argv[0], '=');
         *eq = '\0';
         setenv(argv[0], eq + 1, 1);
         return 0;
     }
 
-    int rc = crisp_spawnp(c, argc, argv, 1);
-    if (rc < 0) {
-        printf("sh: %s: not found\n", c);
-        return 127;
+    /* Rebuild a command string for pipeline splitter using expanded argv */
+    char rebuilt[LINE_MAX];
+    rebuilt[0] = '\0';
+    for (int i = 0; i < argc; i++) {
+        size_t n = strlen(rebuilt);
+        snprintf(rebuilt + n, sizeof(rebuilt) - n, "%s%s", i ? " " : "", argv[i]);
     }
-    return rc;
+    return run_pipeline(rebuilt, background);
 }
 
-static void exec_line(const char *raw)
+static int exec_line(const char *raw)
 {
-    char buf[256];
-    expand_vars(raw, buf, sizeof(buf));
+    char buf[LINE_MAX];
+    strncpy(buf, raw, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
 
-    /* Strip comments */
     char *hash = strchr(buf, '#');
-    if (hash && (hash == buf || isspace((unsigned char)hash[-1])))
+    if (hash && (hash == buf || hash[-1] == ' ' || hash[-1] == '\t'))
         *hash = '\0';
 
-    /* Split on ';', '&&', '||' */
     char *p = buf;
-    int mode = 0; /* 0 = always, 1 = &&, 2 = || */
+    int mode = 0;
     while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
         char *next = p;
         int next_mode = 0;
+        int sq = 0, dq = 0;
         while (*next) {
-            if (*next == ';') {
-                *next++ = '\0';
-                next_mode = 0;
-                break;
-            }
-            if (next[0] == '&' && next[1] == '&') {
-                *next = '\0';
-                next += 2;
-                next_mode = 1;
-                break;
-            }
-            if (next[0] == '|' && next[1] == '|') {
-                *next = '\0';
-                next += 2;
-                next_mode = 2;
-                break;
+            if (!dq && *next == '\'') sq = !sq;
+            else if (!sq && *next == '"') dq = !dq;
+            else if (!sq && !dq) {
+                if (*next == ';') { *next++ = '\0'; next_mode = 0; break; }
+                if (next[0] == '&' && next[1] == '&') { *next = '\0'; next += 2; next_mode = 1; break; }
+                if (next[0] == '|' && next[1] == '|') { *next = '\0'; next += 2; next_mode = 2; break; }
             }
             next++;
         }
-
-        int should_run = (mode == 0) ||
-                         (mode == 1 && g_last_status == 0) ||
-                         (mode == 2 && g_last_status != 0);
-        if (should_run)
-            g_last_status = run_simple(p);
-
+        int should = (mode == 0) || (mode == 1 && g_last_status == 0) || (mode == 2 && g_last_status != 0);
+        if (should) {
+            char *cmd = p;
+            while (*cmd == ' ' || *cmd == '\t') cmd++;
+            size_t n = strlen(cmd);
+            while (n && (cmd[n - 1] == ' ' || cmd[n - 1] == '\t')) cmd[--n] = '\0';
+            int bg = 0;
+            if (n && cmd[n - 1] == '&' && (n == 1 || cmd[n - 2] != '&')) {
+                bg = 1;
+                cmd[--n] = '\0';
+                while (n && (cmd[n - 1] == ' ' || cmd[n - 1] == '\t')) cmd[--n] = '\0';
+            }
+            if (cmd[0])
+                g_last_status = run_simple_text(cmd, bg);
+        }
         mode = next_mode;
         p = next;
+    }
+    return g_last_status;
+}
+
+static int startswith_word(const char *s, const char *w)
+{
+    size_t n = strlen(w);
+    return strncmp(s, w, n) == 0 && (s[n] == '\0' || s[n] == ' ' || s[n] == '\t');
+}
+
+static int exec_block(char lines[][LINE_MAX], int nlines, int *idx)
+{
+    char *line = lines[*idx];
+    while (*line == ' ' || *line == '\t') line++;
+
+    if (startswith_word(line, "if")) {
+        char *cond = line + 2;
+        while (*cond == ' ') cond++;
+        char *thenp = strstr(cond, "; then");
+        if (thenp) *thenp = '\0';
+        int cond_rc = exec_line(cond);
+        int taken = (cond_rc == 0);
+        int ran = 0;
+        (*idx)++;
+        while (*idx < nlines) {
+            char *l = lines[*idx];
+            while (*l == ' ' || *l == '\t') l++;
+            if (startswith_word(l, "fi")) { (*idx)++; break; }
+            if (startswith_word(l, "elif")) {
+                if (taken && !ran) { /* skip until else/fi handled below */ }
+                char *c2 = l + 4;
+                while (*c2 == ' ') c2++;
+                char *t2 = strstr(c2, "; then");
+                if (t2) *t2 = '\0';
+                if (!taken) {
+                    taken = (exec_line(c2) == 0);
+                    ran = 0;
+                } else {
+                    taken = 0;
+                }
+                (*idx)++;
+                continue;
+            }
+            if (startswith_word(l, "else")) {
+                taken = !taken && !ran ? 1 : (ran ? 0 : !taken);
+                if (!ran && taken) { /* else branch */ }
+                (*idx)++;
+                /* After else, taken means run else */
+                continue;
+            }
+            if (taken && !ran) {
+                exec_line(l);
+            }
+            if (taken) ran = 1;
+            (*idx)++;
+        }
+        return g_last_status;
+    }
+
+    if (startswith_word(line, "for")) {
+        char *rest = line + 3;
+        while (*rest == ' ') rest++;
+        char var[16];
+        int vn = 0;
+        while (*rest && *rest != ' ' && vn + 1 < (int)sizeof(var))
+            var[vn++] = *rest++;
+        var[vn] = '\0';
+        while (*rest == ' ') rest++;
+        if (startswith_word(rest, "in")) rest += 2;
+        while (*rest == ' ') rest++;
+        char *dop = strstr(rest, "; do");
+        if (dop) *dop = '\0';
+        char words[LINE_MAX];
+        strncpy(words, rest, sizeof(words) - 1);
+        words[sizeof(words) - 1] = '\0';
+        int body = *idx + 1;
+        int end = body;
+        while (end < nlines) {
+            char *l = lines[end];
+            while (*l == ' ' || *l == '\t') l++;
+            if (startswith_word(l, "done")) break;
+            end++;
+        }
+        char *argv[MAX_ARGS];
+        int argc = tokenize(words, argv, MAX_ARGS);
+        for (int i = 0; i < argc; i++) {
+            setenv(var, argv[i], 1);
+            for (int b = body; b < end; b++)
+                exec_line(lines[b]);
+        }
+        *idx = (end < nlines) ? end + 1 : end;
+        return g_last_status;
+    }
+
+    if (startswith_word(line, "while")) {
+        char *cond = line + 5;
+        while (*cond == ' ') cond++;
+        char *dop = strstr(cond, "; do");
+        if (dop) *dop = '\0';
+        int body = *idx + 1;
+        int end = body;
+        while (end < nlines) {
+            char *l = lines[end];
+            while (*l == ' ' || *l == '\t') l++;
+            if (startswith_word(l, "done")) break;
+            end++;
+        }
+        int guard = 0;
+        while (exec_line(cond) == 0 && guard++ < 256) {
+            for (int b = body; b < end; b++)
+                exec_line(lines[b]);
+        }
+        *idx = (end < nlines) ? end + 1 : end;
+        return g_last_status;
+    }
+
+    exec_line(line);
+    (*idx)++;
+    return g_last_status;
+}
+
+static int run_lines(char lines[][LINE_MAX], int nlines)
+{
+    int idx = 0;
+    while (idx < nlines)
+        exec_block(lines, nlines, &idx);
+    return g_last_status;
+}
+
+static int run_script_file(const char *path)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        printf("sh: cannot open %s\n", path);
+        return 1;
+    }
+    static char lines[32][LINE_MAX];
+    int n = 0;
+    char line[LINE_MAX];
+    while (n < 32 && fgets(line, sizeof(line), fp)) {
+        size_t L = strlen(line);
+        while (L && (line[L - 1] == '\n' || line[L - 1] == '\r'))
+            line[--L] = '\0';
+        strncpy(lines[n], line, LINE_MAX - 1);
+        lines[n][LINE_MAX - 1] = '\0';
+        n++;
+    }
+    fclose(fp);
+    return run_lines(lines, n);
+}
+
+static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
+{
+    (void)cursor;
+    size_t start = *len;
+    while (start > 0 && buf[start - 1] != ' ')
+        start--;
+    char prefix[28];
+    size_t plen = *len - start;
+    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+    memcpy(prefix, buf + start, plen);
+    prefix[plen] = '\0';
+
+    char match[28];
+    int matches = 0;
+    match[0] = '\0';
+
+    const char *path_env = getenv("PATH");
+    if (!path_env) path_env = "/bin";
+    if (start == 0) {
+        const char *pp = path_env;
+        while (*pp) {
+            const char *sep = strchr(pp, ':');
+            size_t dlen = sep ? (size_t)(sep - pp) : strlen(pp);
+            char dir[64];
+            if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
+            memcpy(dir, pp, dlen);
+            dir[dlen] = '\0';
+            DIR *d = opendir(dir);
+            if (d) {
+                struct dirent *ent;
+                while ((ent = readdir(d)) != NULL) {
+                    if (strncmp(ent->d_name, prefix, plen) == 0) {
+                        if (matches == 0) strncpy(match, ent->d_name, 27);
+                        matches++;
+                    }
+                }
+                closedir(d);
+            }
+            if (!sep) break;
+            pp = sep + 1;
+        }
+        const char *builtins[] = { "cd", "pwd", "echo", "export", "unset", "env", "exit",
+                                   "alias", "unalias", "source", "help", "test", NULL };
+        for (int i = 0; builtins[i]; i++) {
+            if (strncmp(builtins[i], prefix, plen) == 0) {
+                if (matches == 0) strncpy(match, builtins[i], 27);
+                matches++;
+            }
+        }
+    } else {
+        DIR *d = opendir(".");
+        if (d) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL) {
+                if (strncmp(ent->d_name, prefix, plen) == 0) {
+                    if (matches == 0) strncpy(match, ent->d_name, 27);
+                    matches++;
+                }
+            }
+            closedir(d);
+        }
+    }
+    if (matches == 1) {
+        size_t mlen = strlen(match);
+        if (start + mlen + 1 < cap) {
+            memcpy(buf + start, match, mlen);
+            buf[start + mlen] = '\0';
+            *len = start + mlen;
+            *cursor = *len;
+        }
+    } else if (matches > 1) {
+        putchar('\n');
+        /* leave line as-is; caller redraws */
+    }
+}
+
+static void format_prompt(char *out, size_t cap)
+{
+    const char *user = getenv("USER");
+    const char *home = getenv("HOME");
+    const char *mounted = getenv("HOME_MOUNTED");
+    char cwd[128];
+    if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+    if (!user) user = "the crisp";
+    int home_ok = mounted && strcmp(mounted, "1") == 0;
+    char short_cwd[128];
+    if (home_ok && home && strlen(home) > 1 && strncmp(cwd, home, strlen(home)) == 0 &&
+        (cwd[strlen(home)] == '\0' || cwd[strlen(home)] == '/')) {
+        snprintf(short_cwd, sizeof(short_cwd), "~%s", cwd + strlen(home));
+    } else {
+        strncpy(short_cwd, cwd, sizeof(short_cwd) - 1);
+        short_cwd[sizeof(short_cwd) - 1] = '\0';
+    }
+    if (home_ok)
+        snprintf(out, cap, "%s:%s# ", user, short_cwd);
+    else
+        snprintf(out, cap, "%s (no home):%s# ", user, short_cwd);
+}
+
+static void source_if_exists(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+        run_script_file(path);
+}
+
+static void login_setup(void)
+{
+    const char *hm = getenv("HOME_MOUNTED");
+    const char *home = getenv("HOME");
+    if (hm && strcmp(hm, "1") == 0 && home) {
+        char rc[128];
+        snprintf(rc, sizeof(rc), "%s/.profile", home);
+        source_if_exists(rc);
+        snprintf(rc, sizeof(rc), "%s/.bashrc", home);
+        source_if_exists(rc);
+        char *nargv[3] = { "net", "up", "--auto" };
+        crisp_spawnp("net", 3, nargv, 1);
     }
 }
 
 int main(int argc, char **argv)
 {
-    /* sh -c "commands" */
+    signal(SIGINT, SIG_IGN); /* login shell ignores Ctrl-C; children get default */
+
     if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
         exec_line(argv[2]);
         return g_last_status;
     }
 
-    /* sh script.sh */
-    if (argc >= 2) {
-        FILE *fp = fopen(argv[1], "r");
-        if (!fp) {
-            printf("sh: cannot open %s\n", argv[1]);
-            return 1;
-        }
-        char line[256];
-        while (fgets(line, sizeof(line), fp)) {
-            size_t n = strlen(line);
-            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-                line[--n] = '\0';
-            exec_line(line);
-        }
-        fclose(fp);
-        return g_last_status;
-    }
+    if (argc >= 2)
+        return run_script_file(argv[1]);
 
-    /* Interactive POSIX shell */
-    printf("the crisp POSIX sh (pid=%d, type 'exit' to return)\n", (int)getpid());
-    char line[256];
-    char cwd[128];
-    char prompt[144];
+    login_setup();
+
+    crisp_set_tab_completer(tab_complete);
+
+    char line[LINE_MAX];
+    char prompt[160];
     for (;;) {
-        if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
-        snprintf(prompt, sizeof(prompt), "sh:%s$ ", cwd);
-        if (crisp_readline(prompt, line, sizeof(line), NULL) < 0)
+        format_prompt(prompt, sizeof(prompt));
+        int n = crisp_readline(prompt, line, sizeof(line), NULL);
+        if (n < 0) {
+            if (line[0] == '\0') {
+                printf("logout\n");
+                return 0;
+            }
             continue;
+        }
+        if (line[0])
+            crisp_history_add(line);
         exec_line(line);
     }
 }

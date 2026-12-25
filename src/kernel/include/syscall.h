@@ -56,6 +56,21 @@
 #define SYS_WIFI_JOIN   48
 #define SYS_WIFI_INFO   49
 #define SYS_GETDENTS    50
+#define SYS_DUP         51
+#define SYS_DUP2        52
+#define SYS_WAIT        53
+#define SYS_KILL        54
+#define SYS_SIGNAL      55
+#define SYS_RENAME      56
+#define SYS_RMDIR       57
+#define SYS_CHMOD       58
+#define SYS_SYMLINK     59
+#define SYS_READLINK    60
+#define SYS_TIME        61
+#define SYS_ISATTY      62
+#define SYS_PROCLIST    63
+#define SYS_MOUNTLIST   64
+#define SYS_FTRUNCATE   65
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16
@@ -67,6 +82,8 @@
 
 /* ioctl requests */
 #define TIOCGWINSZ       0x5413UL
+#define TCGETS           0x5401UL
+#define TCSETS           0x5402UL
 #define CRISP_TTY_RAW    0x5480UL
 #define CRISP_TTY_COOKED 0x5481UL
 

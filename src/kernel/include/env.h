@@ -5,12 +5,20 @@
 #define THE_CRISP_ENV_H
 
 #include <stddef.h>
+#include <stdbool.h>
 
 #define ENV_MAX_VARS 32
 #define ENV_KEY_MAX  24
 #define ENV_VAL_MAX  96
 
+typedef struct {
+    bool used;
+    char key[ENV_KEY_MAX];
+    char val[ENV_VAL_MAX];
+} env_var_t;
+
 void        env_init(void);
+void        env_copy(env_var_t *dst, const env_var_t *src);
 const char *env_get(const char *key);
 int         env_set(const char *key, const char *val);
 int         env_unset(const char *key);

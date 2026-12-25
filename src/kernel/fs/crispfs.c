@@ -237,7 +237,32 @@ static int dir_lookup_in(crisp_state_t *st, uint32_t dir_ino, const char *name, 
     return -1;
 }
 
-static int resolve_ino(crisp_state_t *st, const char *rel, uint32_t *out_ino)
+static int inode_read_bytes(crisp_state_t *st, uint32_t ino, void *buf, uint32_t cap)
+{
+    crisp_inode_t in;
+    if (read_inode(st, ino, &in) != 0)
+        return -1;
+    uint32_t n = in.size < cap ? in.size : cap;
+    uint8_t *dst = (uint8_t *)buf;
+    uint32_t done = 0;
+    while (done < n) {
+        uint32_t lblk = done >> 9;
+        uint32_t boff = done & 511U;
+        uint32_t chunk = 512U - boff;
+        if (chunk > n - done)
+            chunk = n - done;
+        uint32_t pblk = inode_get_block(st, &in, lblk, false);
+        if (!pblk)
+            break;
+        if (blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
+            return -1;
+        kmemcpy(dst + done, g_sec_buf + boff, chunk);
+        done += chunk;
+    }
+    return (int)done;
+}
+
+static int resolve_ino_depth(crisp_state_t *st, const char *rel, uint32_t *out_ino, int depth)
 {
     uint32_t cur = 1; /* root inode */
     const char *p = rel;
@@ -258,11 +283,43 @@ static int resolve_ino(crisp_state_t *st, const char *rel, uint32_t *out_ino)
         uint32_t next = 0;
         if (dir_lookup_in(st, cur, comp, &next) != 0)
             return -1;
+
+        crisp_inode_t in;
+        if (read_inode(st, next, &in) != 0)
+            return -1;
+        if (S_ISLNK(in.mode) && depth < 8) {
+            char target[VFS_MAX_PATH];
+            int n = inode_read_bytes(st, next, target, sizeof(target) - 1);
+            if (n < 0)
+                return -1;
+            target[n] = '\0';
+            char joined[VFS_MAX_PATH * 2];
+            if (target[0] == '/') {
+                kstrncpy(joined, target, sizeof(joined) - 1);
+            } else {
+                /* Follow relative to current directory path prefix */
+                kstrncpy(joined, target, sizeof(joined) - 1);
+            }
+            joined[sizeof(joined) - 1] = '\0';
+            if (*p) {
+                size_t jl = kstrlen(joined);
+                if (jl + 1 + kstrlen(p) < sizeof(joined)) {
+                    joined[jl] = '/';
+                    kstrcpy(joined + jl + 1, p);
+                }
+            }
+            return resolve_ino_depth(st, joined, out_ino, depth + 1);
+        }
         cur = next;
     }
 
     *out_ino = cur;
     return 0;
+}
+
+static int resolve_ino(crisp_state_t *st, const char *rel, uint32_t *out_ino)
+{
+    return resolve_ino_depth(st, rel, out_ino, 0);
 }
 
 static int split_parent(crisp_state_t *st, const char *rel, uint32_t *parent_ino, char *leaf)
@@ -651,16 +708,8 @@ static int crispfs_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint
     return 0;
 }
 
-static int crispfs_unlink(vfs_mount_t *mnt, const char *rel)
+static int dir_remove_entry(crisp_state_t *st, uint32_t parent_ino, const char *leaf, uint32_t *out_ino)
 {
-    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
-    uint32_t parent_ino = 0;
-    char leaf[VFS_MAX_NAME];
-    if (split_parent(st, rel, &parent_ino, leaf) != 0)
-        return -1;
-    if (kstrcmp(leaf, ".") == 0 || kstrcmp(leaf, "..") == 0)
-        return -1;
-
     crisp_inode_t dir;
     if (read_inode(st, parent_ino, &dir) != 0 || !S_ISDIR(dir.mode))
         return -1;
@@ -673,16 +722,165 @@ static int crispfs_unlink(vfs_mount_t *mnt, const char *rel)
         crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
         for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
             if (ents[i].ino != 0 && kstrcmp(ents[i].name, leaf) == 0) {
-                uint32_t target_ino = ents[i].ino;
+                if (out_ino)
+                    *out_ino = ents[i].ino;
                 ents[i].ino = 0;
-                blk_write(st->dev, pblk, 1, g_sec_buf);
-                crispfs_truncate(mnt, target_ino, 0);
-                free_inode(st, target_ino);
-                return 0;
+                return blk_write(st->dev, pblk, 1, g_sec_buf);
             }
         }
     }
     return -1;
+}
+
+static int crispfs_unlink(vfs_mount_t *mnt, const char *rel)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    uint32_t parent_ino = 0;
+    char leaf[VFS_MAX_NAME];
+    if (split_parent(st, rel, &parent_ino, leaf) != 0)
+        return -1;
+    if (kstrcmp(leaf, ".") == 0 || kstrcmp(leaf, "..") == 0)
+        return -1;
+
+    uint32_t target_ino = 0;
+    if (dir_lookup_in(st, parent_ino, leaf, &target_ino) != 0)
+        return -1;
+    crisp_inode_t in;
+    if (read_inode(st, target_ino, &in) != 0)
+        return -1;
+    if (S_ISDIR(in.mode))
+        return -1;
+    if (dir_remove_entry(st, parent_ino, leaf, NULL) != 0)
+        return -1;
+    crispfs_truncate(mnt, target_ino, 0);
+    free_inode(st, target_ino);
+    return 0;
+}
+
+static int dir_is_empty(crisp_state_t *st, uint32_t dir_ino)
+{
+    crisp_inode_t dir;
+    if (read_inode(st, dir_ino, &dir) != 0 || !S_ISDIR(dir.mode))
+        return 0;
+    uint32_t nblks = (dir.size + 511U) / 512U;
+    for (uint32_t b = 0; b < nblks; b++) {
+        uint32_t pblk = inode_get_block(st, &dir, b, false);
+        if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
+            continue;
+        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
+        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
+            if (ents[i].ino == 0)
+                continue;
+            if (kstrcmp(ents[i].name, ".") == 0 || kstrcmp(ents[i].name, "..") == 0)
+                continue;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int crispfs_rmdir(vfs_mount_t *mnt, const char *rel)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    uint32_t parent_ino = 0;
+    char leaf[VFS_MAX_NAME];
+    if (split_parent(st, rel, &parent_ino, leaf) != 0)
+        return -1;
+    uint32_t target_ino = 0;
+    if (dir_lookup_in(st, parent_ino, leaf, &target_ino) != 0)
+        return -1;
+    crisp_inode_t in;
+    if (read_inode(st, target_ino, &in) != 0 || !S_ISDIR(in.mode))
+        return -1;
+    if (!dir_is_empty(st, target_ino))
+        return -1;
+    if (dir_remove_entry(st, parent_ino, leaf, NULL) != 0)
+        return -1;
+    crispfs_truncate(mnt, target_ino, 0);
+    free_inode(st, target_ino);
+    return 0;
+}
+
+static int crispfs_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    uint32_t old_parent = 0, new_parent = 0;
+    char old_leaf[VFS_MAX_NAME], new_leaf[VFS_MAX_NAME];
+    if (split_parent(st, old_rel, &old_parent, old_leaf) != 0)
+        return -1;
+    if (split_parent(st, new_rel, &new_parent, new_leaf) != 0)
+        return -1;
+
+    uint32_t ino = 0;
+    if (dir_lookup_in(st, old_parent, old_leaf, &ino) != 0)
+        return -1;
+
+    uint32_t existing = 0;
+    if (dir_lookup_in(st, new_parent, new_leaf, &existing) == 0) {
+        crisp_inode_t ein;
+        if (read_inode(st, existing, &ein) != 0)
+            return -1;
+        if (S_ISDIR(ein.mode)) {
+            if (crispfs_rmdir(mnt, new_rel) != 0)
+                return -1;
+        } else {
+            if (crispfs_unlink(mnt, new_rel) != 0)
+                return -1;
+        }
+    }
+
+    crisp_inode_t in;
+    if (read_inode(st, ino, &in) != 0)
+        return -1;
+    uint8_t type = S_ISDIR(in.mode) ? 2 : (S_ISLNK(in.mode) ? 3 : 1);
+    if (dir_add_entry(st, new_parent, new_leaf, ino, type) != 0)
+        return -1;
+    if (dir_remove_entry(st, old_parent, old_leaf, NULL) != 0)
+        return -1;
+    return 0;
+}
+
+static int crispfs_chmod(vfs_mount_t *mnt, const char *rel, uint16_t mode)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    uint32_t ino = 0;
+    if (resolve_ino(st, rel, &ino) != 0)
+        return -1;
+    crisp_inode_t in;
+    if (read_inode(st, ino, &in) != 0)
+        return -1;
+    in.mode = (uint16_t)((in.mode & S_IFMT) | (mode & 0777U));
+    in.mtime = via_get_seconds();
+    return write_inode(st, ino, &in);
+}
+
+static int crispfs_symlink(vfs_mount_t *mnt, const char *target, const char *rel)
+{
+    uint32_t ino = 0;
+    if (crispfs_create(mnt, rel, S_IFLNK | 0777U, &ino) != 0)
+        return -1;
+    uint32_t n = (uint32_t)kstrlen(target);
+    if (crispfs_write(mnt, ino, 0, target, n) != (int)n)
+        return -1;
+    return 0;
+}
+
+static int crispfs_readlink(vfs_mount_t *mnt, const char *rel, char *buf, uint32_t cap)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    /* Do not follow the final symlink */
+    uint32_t parent_ino = 0;
+    char leaf[VFS_MAX_NAME];
+    if (split_parent(st, rel, &parent_ino, leaf) != 0)
+        return -1;
+    uint32_t ino = 0;
+    if (dir_lookup_in(st, parent_ino, leaf, &ino) != 0)
+        return -1;
+    crisp_inode_t in;
+    if (read_inode(st, ino, &in) != 0 || !S_ISLNK(in.mode))
+        return -1;
+    int n = inode_read_bytes(st, ino, buf, cap);
+    return n;
 }
 
 static int crispfs_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
@@ -710,5 +908,10 @@ const fs_ops_t crispfs_ops = {
     .create   = crispfs_create,
     .truncate = crispfs_truncate,
     .unlink   = crispfs_unlink,
+    .rename   = crispfs_rename,
+    .rmdir    = crispfs_rmdir,
+    .chmod    = crispfs_chmod,
+    .symlink  = crispfs_symlink,
+    .readlink = crispfs_readlink,
     .statfs   = crispfs_statfs,
 };

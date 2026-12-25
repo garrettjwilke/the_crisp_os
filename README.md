@@ -6,22 +6,26 @@
 
 ```
 the_crisp_os/
-├── Makefile                    # Top-level build (auto-discovers src/apps/*)
+├── Makefile                    # Top-level build (auto-discovers src/apps/* and ports/*)
 ├── README.md                   # Project overview
 ├── todo.md                     # Roadmap & TODO
 ├── scripts/                    # Host build scripts (run on macOS/Linux host)
 │   ├── setup-toolchain.sh      # Shared m68k-elf-gcc builder (Genesis-compatible)
 │   ├── elf2crisp.py            # Host ELF -> CRX1 relocatable binary converter
 │   ├── mkcrispfs.py            # Host crispfs disk formatter
-│   └── mkimage.py              # Host bootable .dsk / .hda image packager
+│   ├── mkimage.py              # Host bootable .dsk / .hda image packager
+│   └── crisp-emu.py            # Headless Snow doctor / boot / serial tests
 ├── docs/                       # Documentation
-│   └── help/                   # help-thingy pages for shell builtins
+│   ├── help/                   # help-thingy pages for shell builtins
+│   └── porting.md              # POSIX-enough porting notes
+├── ports/                      # Third-party ports (submodules + patches)
+│   └── <name>/                 # upstream/ + patches/ + port.mk + help.md
 ├── emu/                        # Emulator configs (Snow workspaces)
 └── src/                        # All 68k Macintosh OS & app source code
     ├── boot/                   # Mac ROM bootloader & SCSI driver
-    ├── kernel/                 # the crisp kernel (~54 KB, drivers, VFS, crispfs, FAT, shell)
+    ├── kernel/                 # the crisp kernel (drivers, VFS, crispfs, FAT)
     ├── api/                    # Shared OS API & POSIX C library (libcrisp.a)
-    │   └── include/            # Public headers (<stdio.h>, <crisp_tty.h>, ...)
+    │   └── include/            # Public headers (<stdio.h>, <termios.h>, ...)
     └── apps/                   # Standalone OS apps (each in its own folder!)
         └── <app>/              # main.c + help.md (auto-built to /bin/<app>)
 ```
@@ -33,15 +37,29 @@ the_crisp_os/
    - `help.md` (its **help-thingy** documentation page — required for every CLI app!)
 2. Run `make` for the stripped release image, or `make debug` for the unstripped Snow debug image. The build automatically compiles `/bin/<name>` and installs `/etc/help/<name>.md` onto `build/HD00_the_crisp_os.hda` or `build/HD00_the_crisp_os_DEBUG.hda`.
 
+Third-party programs go in `ports/<name>/` as optional git submodules. See `ports/README.md` and `docs/porting.md`. The first port is `kilo` (`https://github.com/garrettjwilke/kilo.git`). A clone without that submodule still builds the OS.
+
 ## Quick Start
 
 ```sh
 ./scripts/setup-toolchain.sh --check
+git submodule update --init --recursive   # optional ports such as kilo
 make          # release: stripped, optimized HD00_the_crisp_os.hda
 make debug    # debug:   symbols, -Og, HD00_the_crisp_os_DEBUG.hda
 ```
 
 Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
+
+Headless testing (agents should start here):
+
+```sh
+python3 scripts/crisp-emu.py doctor          # find nugget_debug, ROM, disks, ports
+python3 scripts/crisp-emu.py smoke           # make debug, boot, run serial checks
+python3 scripts/crisp-emu.py run 'ps' 'ls /bin'
+make smoke                                   # same as crisp-emu.py smoke
+```
+
+The debug kernel mirrors the console to SCC Channel A. Artifacts are written to `build/emu-run/latest/` (`serial.txt`, `screen.png`, `doctor.json`). Override paths with `CRISP_NUGGET`, `CRISP_ROM`, `CRISP_SNOW_APP`, and `CRISP_TOOLCHAIN`.
 
 ## Networking
 

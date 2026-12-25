@@ -22,7 +22,10 @@ ssize_t  write(int fd, const void *buf, size_t count);
 int      close(int fd);
 off_t    lseek(int fd, off_t offset, int whence);
 int      pipe(int fds[2]);
+int      dup(int fd);
+int      dup2(int oldfd, int newfd);
 int      unlink(const char *pathname);
+int      rmdir(const char *pathname);
 int      chdir(const char *path);
 char    *getcwd(char *buf, size_t size);
 pid_t    getpid(void);
@@ -30,6 +33,10 @@ unsigned sleep(unsigned seconds);
 int      usleep(uint32_t usec);
 int      isatty(int fd);
 void     _exit(int status);
+int      symlink(const char *target, const char *linkpath);
+int      readlink(const char *path, char *buf, size_t cap);
+int      rename(const char *oldpath, const char *newpath);
+int      ftruncate(int fd, off_t length);
 
 /* the crisp spawn helpers (no-MMU POSIX replacement for fork+exec) */
 int      crisp_spawn(const char *path, int argc, char **argv, int wait);

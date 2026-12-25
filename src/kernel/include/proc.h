@@ -6,10 +6,29 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "env.h"
+#include "vfs.h"
 
 #define PROC_MAX          16
 #define PROC_QUANTUM      3U   /* 3 VBL ticks (~50 ms) per timeslice */
 #define PROC_STACK_CANARY 0xDEADBEEFUL
+#define PROC_FD_MAX       16
+#define PROC_SIG_MAX      16
+
+#define FD_FREE  0
+#define FD_TTY   1
+#define FD_FILE  2
+#define FD_PIPE  3
+#define FD_SOCK  4
+
+#define SIGHUP    1
+#define SIGINT    2
+#define SIGQUIT   3
+#define SIGKILL   9
+#define SIGTERM  15
+#define SIGCHLD  17
+#define SIG_DFL  ((void (*)(int))0)
+#define SIG_IGN  ((void (*)(int))1)
 
 typedef enum {
     PROC_UNUSED   = 0,
@@ -24,6 +43,14 @@ typedef enum {
     PRIO_NORMAL = 1,
     PRIO_HIGH   = 2
 } proc_prio_t;
+
+typedef struct {
+    uint8_t kind;
+    uint8_t rd;
+    uint8_t wr;
+    uint8_t pipe_wr;
+    int16_t obj;
+} proc_fd_t;
 
 typedef struct proc {
     uint16_t     pid;
@@ -46,6 +73,11 @@ typedef struct proc {
     int          argc;
     char       **argv;
     uint32_t     flags;       /* CRX1 flags: 0 = console, 1 = GUI */
+    char         cwd[VFS_MAX_PATH];
+    proc_fd_t    fds[PROC_FD_MAX];
+    env_var_t    env[ENV_MAX_VARS];
+    void       (*sig_handler[PROC_SIG_MAX])(int);
+    uint16_t     sig_pending;
 } proc_t;
 
 void    proc_init(void);
@@ -58,6 +90,8 @@ int     proc_kill(uint16_t pid);
 void    proc_reap_zombies(void);
 bool    proc_has_foreground(void);
 void    proc_request_sigint(void);
+int     proc_waitpid(int pid, int *status);
+int     proc_deliver_signal(uint16_t pid, int sig);
 
 /* Preemption lock (protects SCSI / VFS critical sections) */
 void    preempt_disable(void);
@@ -70,7 +104,32 @@ uint32_t *proc_yield_sched(uint32_t *cur_sp);
 /* Load and run a CRX1 binary; wait==false spawns a background job */
 int     proc_spawn(const char *path, int argc, char **argv, bool wait);
 
-/* TRAP #0 C dispatcher & stdio redirection hooks */
+/* Per-process file descriptors */
+void      fd_init_proc(proc_t *p);
+void      fd_inherit(proc_t *child, proc_t *parent);
+void      fd_close_all(proc_t *p);
+int       fd_alloc(proc_t *p, uint8_t kind, int16_t obj, int rd, int wr, int pipe_wr);
+proc_fd_t *fd_get(proc_t *p, int fd);
+int       fd_close(proc_t *p, int fd);
+int       fd_dup(proc_t *p, int fd);
+int       fd_dup2(proc_t *p, int oldfd, int newfd);
+
+/* Pipes */
+int  pipe_create_fds(int fds[2]);
+int  pipe_read(int idx, void *buf, uint32_t len);
+int  pipe_write(int idx, const void *buf, uint32_t len);
+void pipe_ref(int idx, int wr);
+void pipe_unref(int idx, int wr);
+
+/* TTY / termios */
+void tty_init(void);
+int  tty_is_raw(void);
+int  tty_ioctl(uint32_t req, uint32_t arg);
+int  tty_read(char *buf, uint32_t len);
+int  tty_get_vmin(void);
+int  tty_get_vtime(void);
+
+/* TRAP #0 C dispatcher & transitional kernel-shell stdio hooks */
 int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
 void    syscall_set_stdio(const char *in_buf, uint32_t in_len,
                           char *out_buf, uint32_t *out_len, uint32_t out_cap,

@@ -17,6 +17,7 @@
 #include "fcntl.h"
 #include "sys/stat.h"
 #include "sys/ioctl.h"
+#include "termios.h"
 #include "dirent.h"
 #include "stdio.h"
 #include "crisp_tty.h"
@@ -30,6 +31,7 @@ extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
 extern int32_t sys_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
 
 int errno = 0;
+static int g_stdio_raw;
 
 /* =========================================================================
  * <string.h>
@@ -151,9 +153,25 @@ void _exit(int status)
     for (;;) {}
 }
 
+#define ATEXIT_MAX 8
+static void (*g_atexit[ATEXIT_MAX])(void);
+static int g_atexit_n;
+
+int atexit(void (*fn)(void))
+{
+    if (!fn || g_atexit_n >= ATEXIT_MAX)
+        return -1;
+    g_atexit[g_atexit_n++] = fn;
+    return 0;
+}
+
 void exit(int status)
 {
     fflush(stdout);
+    while (g_atexit_n > 0) {
+        void (*fn)(void) = g_atexit[--g_atexit_n];
+        if (fn) fn();
+    }
     _exit(status);
 }
 void abort(void) { _exit(134); }
@@ -256,7 +274,7 @@ char *getcwd(char *buf, size_t size)
 }
 
 pid_t getpid(void) { return (pid_t)sys_call0(SYS_GETPID); }
-int   isatty(int fd) { return (fd >= 0 && fd <= 2) ? 1 : 0; }
+/* isatty() lives in posix_ext.c */
 
 unsigned sleep(unsigned seconds)
 {
@@ -289,7 +307,20 @@ int ioctl(int fd, unsigned long request, ...)
     va_start(ap, request);
     uint32_t arg = va_arg(ap, uint32_t);
     va_end(ap);
-    return sys_call3(SYS_IOCTL, (uint32_t)fd, (uint32_t)request, arg);
+    int rc = sys_call3(SYS_IOCTL, (uint32_t)fd, (uint32_t)request, arg);
+    if (rc == 0 && request == CRISP_TTY_RAW)
+        g_stdio_raw = 1;
+    else if (rc == 0 && request == CRISP_TTY_COOKED) {
+        fflush(stdout);
+        g_stdio_raw = 0;
+    } else if (rc == 0 && request == TCSETS && arg) {
+        const struct termios *t = (const struct termios *)(uintptr_t)arg;
+        int raw = (t->c_lflag & ICANON) == 0;
+        if (!raw)
+            fflush(stdout);
+        g_stdio_raw = raw;
+    }
+    return rc;
 }
 
 DIR *opendir(const char *name)
@@ -410,7 +441,7 @@ static int stdio_write_buf(FILE *fp, const char *buf, size_t len)
     memcpy(fp->wbuf + fp->wbuf_len, buf, len);
     fp->wbuf_len += (int)len;
 
-    if (fp->fd == STDOUT_FILENO) {
+    if (fp->fd == STDOUT_FILENO && !g_stdio_raw) {
         for (size_t i = 0; i < len; i++) {
             if (buf[i] == '\n')
                 return fflush(fp);
@@ -427,7 +458,7 @@ FILE *fopen(const char *path, const char *mode)
     else if (mode[0] == 'r' && mode[1] == '+') flags = O_RDWR;
 
     int fd = open(path, flags);
-    if (fd < 0) return NULL;
+    if (fd < 0) { errno = ENOENT; return NULL; }
     FILE *fp = (FILE *)malloc(sizeof(FILE));
     if (!fp) { close(fd); return NULL; }
     fp->fd = fd;
@@ -498,7 +529,8 @@ int fputc(int c, FILE *fp)
             return EOF;
     }
     fp->wbuf[fp->wbuf_len++] = (char)ch;
-    if ((fp->fd == STDOUT_FILENO && ch == '\n') || fp->wbuf_len >= (int)sizeof(fp->wbuf)) {
+    if ((fp->fd == STDOUT_FILENO && ch == '\n' && !g_stdio_raw) ||
+        fp->wbuf_len >= (int)sizeof(fp->wbuf)) {
         if (fflush(fp) == EOF)
             return EOF;
     }
@@ -520,6 +552,36 @@ char *fgets(char *s, int size, FILE *fp)
     }
     s[i] = '\0';
     return s;
+}
+
+ssize_t getline(char **lineptr, size_t *n, FILE *fp)
+{
+    if (!lineptr || !n || !fp)
+        return -1;
+    if (!*lineptr || *n == 0) {
+        *n = 128;
+        *lineptr = (char *)malloc(*n);
+        if (!*lineptr) return -1;
+    }
+    size_t i = 0;
+    for (;;) {
+        int c = fgetc(fp);
+        if (c == EOF) {
+            if (i == 0) return -1;
+            break;
+        }
+        if (i + 2 > *n) {
+            size_t nn = *n * 2;
+            char *np = (char *)realloc(*lineptr, nn);
+            if (!np) return -1;
+            *lineptr = np;
+            *n = nn;
+        }
+        (*lineptr)[i++] = (char)c;
+        if (c == '\n') break;
+    }
+    (*lineptr)[i] = '\0';
+    return (ssize_t)i;
 }
 
 int fputs(const char *s, FILE *fp)
@@ -549,9 +611,18 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         int left_align = 0;
         char pad = ' ';
         int width = 0;
+        int precision = -1;
         if (*fmt == '-') { left_align = 1; fmt++; }
         if (*fmt == '0') { if (!left_align) pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+        if (*fmt == '.') {
+            fmt++;
+            precision = 0;
+            while (*fmt >= '0' && *fmt <= '9') {
+                precision = precision * 10 + (*fmt - '0');
+                fmt++;
+            }
+        }
         if (*fmt == 'l') fmt++;
 
         switch (*fmt) {
@@ -562,10 +633,11 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
             int slen = (int)strlen(s);
+            if (precision >= 0 && slen > precision) slen = precision;
             if (!left_align) {
                 while (slen < width) { EMIT(pad); width--; }
             }
-            while (*s) EMIT(*s++);
+            for (int i = 0; i < slen; i++) EMIT(s[i]);
             if (left_align) {
                 while (slen < width) { EMIT(' '); slen++; }
             }
@@ -672,12 +744,42 @@ static void tty_redraw(const char *prompt, const char *buf, size_t len, size_t c
     fflush(stdout);
 }
 
+#define CRISP_HIST_MAX 16
+#define CRISP_HIST_LEN 160
+static char g_hist[CRISP_HIST_MAX][CRISP_HIST_LEN];
+static int  g_hist_count;
+static crisp_tab_fn g_tab_fn;
+
+void crisp_history_add(const char *line)
+{
+    if (!line || !line[0])
+        return;
+    if (g_hist_count > 0 && strcmp(g_hist[g_hist_count - 1], line) == 0)
+        return;
+    if (g_hist_count < CRISP_HIST_MAX) {
+        strncpy(g_hist[g_hist_count], line, CRISP_HIST_LEN - 1);
+        g_hist[g_hist_count][CRISP_HIST_LEN - 1] = '\0';
+        g_hist_count++;
+    } else {
+        for (int i = 1; i < CRISP_HIST_MAX; i++)
+            strcpy(g_hist[i - 1], g_hist[i]);
+        strncpy(g_hist[CRISP_HIST_MAX - 1], line, CRISP_HIST_LEN - 1);
+        g_hist[CRISP_HIST_MAX - 1][CRISP_HIST_LEN - 1] = '\0';
+    }
+}
+
+void crisp_set_tab_completer(crisp_tab_fn fn)
+{
+    g_tab_fn = fn;
+}
+
 int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_t filter)
 {
     if (!buf || cap == 0)
         return -1;
     size_t len = 0;
     size_t cursor = 0;
+    int hist_idx = g_hist_count;
     buf[0] = '\0';
 
     if (prompt)
@@ -770,6 +872,30 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
                 } else if (c2 == 'C' && cursor < len) {
                     cursor++;
                     tty_redraw(prompt, buf, len, cursor);
+                } else if (c2 == 'A') { /* Up: history */
+                    if (hist_idx > 0) {
+                        hist_idx--;
+                        strncpy(buf, g_hist[hist_idx], cap - 1);
+                        buf[cap - 1] = '\0';
+                        len = strlen(buf);
+                        cursor = len;
+                        tty_redraw(prompt, buf, len, cursor);
+                    }
+                } else if (c2 == 'B') { /* Down: history */
+                    if (hist_idx < g_hist_count) {
+                        hist_idx++;
+                        if (hist_idx == g_hist_count) {
+                            buf[0] = '\0';
+                            len = 0;
+                            cursor = 0;
+                        } else {
+                            strncpy(buf, g_hist[hist_idx], cap - 1);
+                            buf[cap - 1] = '\0';
+                            len = strlen(buf);
+                            cursor = len;
+                        }
+                        tty_redraw(prompt, buf, len, cursor);
+                    }
                 } else if (c2 == 'H') { /* Home */
                     cursor = 0;
                     tty_redraw(prompt, buf, len, cursor);
@@ -790,6 +916,11 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
                         tty_redraw(prompt, buf, len, cursor);
                     }
                 }
+            }
+        } else if (c == '\t') {
+            if (g_tab_fn) {
+                g_tab_fn(buf, &len, &cursor, cap);
+                tty_redraw(prompt, buf, len, cursor);
             }
         } else if (isprint(c)) {
             int out_c = filter ? filter(c) : c;

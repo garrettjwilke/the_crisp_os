@@ -1,0 +1,18 @@
+--- a/kilo.c	2026-12-24 21:52:38
++++ b/kilo.c	2026-12-24 21:52:38
+@@ -1289,6 +1289,15 @@
+ }
+ 
+ int main(int argc, char **argv) {
++    /* crisp: --help delegates to the help-thingy */
++    if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
++        char *help_argv[3];
++        help_argv[0] = "crisp-help";
++        help_argv[1] = "kilo";
++        help_argv[2] = 0;
++        crisp_spawnp("crisp-help", 2, help_argv, 1);
++        return 0;
++    }
+     if (argc != 2) {
+         fprintf(stderr,"Usage: kilo <filename>\n");
+         exit(1);

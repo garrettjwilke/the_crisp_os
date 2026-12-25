@@ -4,37 +4,42 @@
 #include "crisp.h"
 #include "vfs.h"
 #include "kstring.h"
+#include "proc.h"
 
 typedef struct {
     bool         used;
+    uint16_t     refs;
     vfs_mount_t *mnt;
     uint32_t     ino;
     uint16_t     mode;
     int          flags;
     uint32_t     offset;
+    uint32_t     size;
 } vfs_fd_t;
 
 static vfs_mount_t g_mounts[VFS_MAX_MOUNTS];
 static vfs_fd_t    g_fds[VFS_MAX_FDS];
-static char        g_cwd[VFS_MAX_PATH];
 
 void vfs_init(void)
 {
     kmemset(g_mounts, 0, sizeof(g_mounts));
     kmemset(g_fds, 0, sizeof(g_fds));
-    kstrcpy(g_cwd, "/");
 }
 
 const char *vfs_getcwd(void)
 {
-    return g_cwd;
+    proc_t *p = proc_current();
+    if (p && p->cwd[0])
+        return p->cwd;
+    return "/";
 }
 
 void vfs_resolve_path(const char *input, char *out, size_t out_size)
 {
     char raw[VFS_MAX_PATH * 2];
+    const char *cwd = vfs_getcwd();
     if (!input || input[0] == '\0') {
-        kstrncpy(out, g_cwd, out_size - 1);
+        kstrncpy(out, cwd, out_size - 1);
         out[out_size - 1] = '\0';
         return;
     }
@@ -43,8 +48,8 @@ void vfs_resolve_path(const char *input, char *out, size_t out_size)
         kstrncpy(raw, input, sizeof(raw) - 1);
         raw[sizeof(raw) - 1] = '\0';
     } else {
-        size_t clen = kstrlen(g_cwd);
-        kstrncpy(raw, g_cwd, sizeof(raw) - 2);
+        size_t clen = kstrlen(cwd);
+        kstrncpy(raw, cwd, sizeof(raw) - 2);
         raw[sizeof(raw) - 2] = '\0';
         if (clen == 0 || raw[clen - 1] != '/') {
             raw[clen++] = '/';
@@ -247,7 +252,10 @@ int vfs_chdir(const char *path)
     vfs_stat_t st;
     if (vfs_stat(abs, &st) != 0 || !S_ISDIR(st.mode))
         return -1;
-    kstrcpy(g_cwd, abs);
+    proc_t *p = proc_current();
+    if (!p)
+        return -1;
+    kstrcpy(p->cwd, abs);
     return 0;
 }
 
@@ -319,6 +327,63 @@ int vfs_unlink(const char *path)
     return mnt->ops->unlink(mnt, rel);
 }
 
+int vfs_rename(const char *old_path, const char *new_path)
+{
+    char old_abs[VFS_MAX_PATH], new_abs[VFS_MAX_PATH];
+    const char *old_rel = NULL, *new_rel = NULL;
+    vfs_resolve_path(old_path, old_abs, sizeof(old_abs));
+    vfs_resolve_path(new_path, new_abs, sizeof(new_abs));
+    vfs_mount_t *om = find_mount(old_abs, &old_rel);
+    vfs_mount_t *nm = find_mount(new_abs, &new_rel);
+    if (!om || om != nm || !om->ops || !om->ops->rename)
+        return -1;
+    return om->ops->rename(om, old_rel, new_rel);
+}
+
+int vfs_rmdir(const char *path)
+{
+    char abs[VFS_MAX_PATH];
+    const char *rel = NULL;
+    vfs_resolve_path(path, abs, sizeof(abs));
+    vfs_mount_t *mnt = find_mount(abs, &rel);
+    if (!mnt || !mnt->ops || !mnt->ops->rmdir)
+        return -1;
+    return mnt->ops->rmdir(mnt, rel);
+}
+
+int vfs_chmod(const char *path, uint16_t mode)
+{
+    char abs[VFS_MAX_PATH];
+    const char *rel = NULL;
+    vfs_resolve_path(path, abs, sizeof(abs));
+    vfs_mount_t *mnt = find_mount(abs, &rel);
+    if (!mnt || !mnt->ops || !mnt->ops->chmod)
+        return -1;
+    return mnt->ops->chmod(mnt, rel, mode);
+}
+
+int vfs_symlink(const char *target, const char *path)
+{
+    char abs[VFS_MAX_PATH];
+    const char *rel = NULL;
+    vfs_resolve_path(path, abs, sizeof(abs));
+    vfs_mount_t *mnt = find_mount(abs, &rel);
+    if (!mnt || !mnt->ops || !mnt->ops->symlink)
+        return -1;
+    return mnt->ops->symlink(mnt, target, rel);
+}
+
+int vfs_readlink(const char *path, char *buf, uint32_t cap)
+{
+    char abs[VFS_MAX_PATH];
+    const char *rel = NULL;
+    vfs_resolve_path(path, abs, sizeof(abs));
+    vfs_mount_t *mnt = find_mount(abs, &rel);
+    if (!mnt || !mnt->ops || !mnt->ops->readlink)
+        return -1;
+    return mnt->ops->readlink(mnt, rel, buf, cap);
+}
+
 int vfs_statfs(const char *path, vfs_statfs_t *out)
 {
     char abs[VFS_MAX_PATH];
@@ -369,19 +434,32 @@ int vfs_open(const char *path, int flags)
     }
 
     g_fds[fd].used = true;
+    g_fds[fd].refs = 1;
     g_fds[fd].mnt = mnt;
     g_fds[fd].ino = st.ino;
     g_fds[fd].mode = st.mode;
     g_fds[fd].flags = flags;
     g_fds[fd].offset = (flags & O_APPEND) ? st.size : 0;
+    g_fds[fd].size = st.size;
     return fd;
+}
+
+void vfs_ref(int fd)
+{
+    if (fd >= 0 && fd < VFS_MAX_FDS && g_fds[fd].used)
+        g_fds[fd].refs++;
 }
 
 int vfs_close(int fd)
 {
     if (fd < 0 || fd >= VFS_MAX_FDS || !g_fds[fd].used)
         return -1;
+    if (g_fds[fd].refs > 1) {
+        g_fds[fd].refs--;
+        return 0;
+    }
     g_fds[fd].used = false;
+    g_fds[fd].refs = 0;
     return 0;
 }
 
@@ -406,8 +484,11 @@ int vfs_write(int fd, const void *buf, uint32_t len)
     if (!f->mnt->ops->write)
         return -1;
     int n = f->mnt->ops->write(f->mnt, f->ino, f->offset, buf, len);
-    if (n > 0)
+    if (n > 0) {
         f->offset += (uint32_t)n;
+        if (f->offset > f->size)
+            f->size = f->offset;
+    }
     return n;
 }
 
@@ -421,10 +502,27 @@ int vfs_lseek(int fd, int32_t offset, int whence)
         target = offset;
     else if (whence == SEEK_CUR)
         target = (int32_t)f->offset + offset;
+    else if (whence == SEEK_END)
+        target = (int32_t)f->size + offset;
     else
         return -1;
     if (target < 0)
         return -1;
     f->offset = (uint32_t)target;
     return (int)f->offset;
+}
+
+int vfs_ftruncate(int fd, uint32_t new_size)
+{
+    if (fd < 0 || fd >= VFS_MAX_FDS || !g_fds[fd].used)
+        return -1;
+    vfs_fd_t *f = &g_fds[fd];
+    if (!f->mnt || !f->mnt->ops || !f->mnt->ops->truncate)
+        return -1;
+    if (f->mnt->ops->truncate(f->mnt, f->ino, new_size) != 0)
+        return -1;
+    f->size = new_size;
+    if (f->offset > new_size)
+        f->offset = new_size;
+    return 0;
 }

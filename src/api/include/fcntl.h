@@ -9,6 +9,10 @@
 #define O_TRUNC  0x0200
 #define O_APPEND 0x0400
 
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
 int open(const char *pathname, int flags, ...);
 
 #endif

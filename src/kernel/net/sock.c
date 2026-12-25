@@ -31,6 +31,7 @@ typedef struct {
 
 typedef struct {
     bool     used;
+    uint16_t refs;
     uint16_t pid;
     uint8_t  type;
     uint8_t  proto;
@@ -202,11 +203,22 @@ static void sock_free(ksock_t *s)
     kmemset(s, 0, sizeof(*s));
 }
 
+void sock_ref(int fd)
+{
+    ksock_t *s = sock_get(fd);
+    if (s)
+        s->refs++;
+}
+
 int sock_close_fd(int fd)
 {
     ksock_t *s = sock_get(fd);
     if (!s)
         return -1;
+    if (s->refs > 1) {
+        s->refs--;
+        return 0;
+    }
     sock_free(s);
     return 0;
 }
@@ -246,6 +258,7 @@ int32_t sys_socket(uint32_t domain, uint32_t type, uint32_t proto)
     ksock_t *s = &g_socks[slot];
     kmemset(s, 0, sizeof(*s));
     s->used = true;
+    s->refs = 1;
     s->pid = proc_current() ? proc_current()->pid : 0;
     s->type = (uint8_t)type;
     s->proto = (uint8_t)proto;

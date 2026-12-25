@@ -156,6 +156,7 @@ def main():
     ap.add_argument('--bin020-dir', default=None, help='Optional directory of 68020 CRX1 binaries to install in /bin020')
     ap.add_argument('--help-dir', default=None, help='Directory of builtin help-thingy .md pages (docs/help)')
     ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
+    ap.add_argument('--ports-dir', default=None, help='Directory of port folders (ports/) containing help.md')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     a = ap.parse_args()
 
@@ -204,6 +205,14 @@ def main():
             if os.path.isfile(hpath) and fname not in installed_help:
                 fs.add_file(help_dir, fname, open(hpath, 'rb').read())
                 installed_help.add(fname)
+    if a.ports_dir and os.path.isdir(a.ports_dir):
+        for app_name in sorted(os.listdir(a.ports_dir)):
+            hpath = os.path.join(a.ports_dir, app_name, 'help.md')
+            fname = f'{app_name}.md'
+            built = (not a.bin_dir) or os.path.isfile(os.path.join(a.bin_dir, app_name))
+            if os.path.isfile(hpath) and fname not in installed_help and built:
+                fs.add_file(help_dir, fname, open(hpath, 'rb').read())
+                installed_help.add(fname)
 
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'
@@ -220,11 +229,15 @@ def main():
                 '# Format: <device> <mountpoint> [fstype]\n'
                 '#   fstype can be crispfs, fat, or auto\n'
                 '# Examples:\n'
+                '/dev/sd1  /apps  crispfs\n'
                 '#   /dev/sd1  /apps  crispfs\n'
                 '#   /dev/sd2  /home  crispfs\n'
                 '#   /dev/sd3  /mnt   fat\n'
                 '\n'
                 '/dev/sd2  /home  crispfs\n')
+    fs.add_file(etc, 'rc',
+                '# /etc/rc - the crisp OS boot script\n'
+                'echo "rc: system ready"\n')
     fs.add_file(etc, 'demo.sh',
                 '# the crisp POSIX sh demo script\n'
                 'echo "Running demo.sh on $OS ($SHELL)"\n'

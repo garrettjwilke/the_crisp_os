@@ -12,22 +12,7 @@
 #include "net.h"
 #include "netif.h"
 
-/* Lightweight kernel pipe pool (FD numbers 64..79) */
-#define PIPE_MAX      4
-#define PIPE_BUF_SIZE 1024
-#define PIPE_FD_BASE  64
-
-typedef struct {
-    bool     used;
-    uint16_t rpos;
-    uint16_t wpos;
-    uint16_t count;
-    uint8_t  buf[PIPE_BUF_SIZE];
-} kpipe_t;
-
-static kpipe_t g_pipes[PIPE_MAX];
-
-/* Active shell stdio redirection / pipe hooks for spawned /bin processes */
+/* Transitional hooks used by the in-kernel shell until /bin/sh takes over. */
 static const char *g_hook_in_buf;
 static uint32_t    g_hook_in_len;
 static uint32_t    g_hook_in_pos;
@@ -60,24 +45,18 @@ void syscall_clear_stdio(void)
     g_hook_redir_vfd = -1;
 }
 
-static int pipe_create(int fds[2])
+static int sock_fd_of(int user_fd)
 {
-    for (int i = 0; i < PIPE_MAX; i++) {
-        if (!g_pipes[i].used) {
-            g_pipes[i].used = true;
-            g_pipes[i].rpos = 0;
-            g_pipes[i].wpos = 0;
-            g_pipes[i].count = 0;
-            fds[0] = PIPE_FD_BASE + i * 2;     /* read end */
-            fds[1] = PIPE_FD_BASE + i * 2 + 1; /* write end */
-            return 0;
-        }
-    }
-    return -1;
+    proc_fd_t *f = fd_get(proc_current(), user_fd);
+    if (!f || f->kind != FD_SOCK)
+        return -1;
+    return f->obj;
 }
 
 int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
+    proc_t *cur = proc_current();
+
     switch (num) {
     case SYS_EXIT:
         proc_exit((int)a1);
@@ -87,9 +66,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         int fd = (int)a1;
         char *buf = (char *)(uintptr_t)a2;
         uint32_t len = a3;
-        if (fd == STDIN_FD) {
-            if (len == 0)
-                return 0;
+        proc_fd_t *f = fd_get(cur, fd);
+        if (!f || !f->rd)
+            return -1;
+        if (f->kind == FD_TTY) {
             if (g_hook_in_buf) {
                 uint32_t avail = g_hook_in_len - g_hook_in_pos;
                 uint32_t n = (len < avail) ? len : avail;
@@ -99,26 +79,14 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
                 }
                 return (int32_t)n;
             }
-            buf[0] = kbd_getc();
-            return 1;
+            return tty_read(buf, len);
         }
-        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
-            int idx = (fd - PIPE_FD_BASE) / 2;
-            kpipe_t *p = &g_pipes[idx];
-            if (!p->used)
-                return -1;
-            uint32_t got = 0;
-            while (got < len && p->count > 0) {
-                buf[got++] = (char)p->buf[p->rpos];
-                p->rpos = (uint16_t)((p->rpos + 1U) % PIPE_BUF_SIZE);
-                p->count--;
-            }
-            return (int32_t)got;
-        }
-        if (sock_is_fd(fd))
-            return sock_read_fd(fd, buf, len);
-        if (fd >= 3)
-            return vfs_read(fd - 3, buf, len);
+        if (f->kind == FD_PIPE)
+            return pipe_read(f->obj, buf, len);
+        if (f->kind == FD_SOCK)
+            return sock_read_fd(f->obj, buf, len);
+        if (f->kind == FD_FILE)
+            return vfs_read(f->obj, buf, len);
         return -1;
     }
 
@@ -126,63 +94,61 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         int fd = (int)a1;
         const char *buf = (const char *)(uintptr_t)a2;
         uint32_t len = a3;
-        if (fd == STDOUT_FD) {
-            if (g_hook_out_buf && g_hook_out_len) {
+        proc_fd_t *f = fd_get(cur, fd);
+        if (!f || !f->wr)
+            return -1;
+        if (f->kind == FD_TTY) {
+            if (fd == STDOUT_FD && g_hook_out_buf && g_hook_out_len) {
                 uint32_t avail = g_hook_out_cap - *g_hook_out_len;
                 uint32_t n = (len < avail) ? len : avail;
                 kmemcpy(g_hook_out_buf + *g_hook_out_len, buf, n);
                 *g_hook_out_len += n;
                 return (int32_t)len;
             }
-            if (g_hook_redir_vfd >= 0)
+            if (fd == STDOUT_FD && g_hook_redir_vfd >= 0)
                 return vfs_write(g_hook_redir_vfd, buf, len);
             fb_console_write(buf, len);
             return (int32_t)len;
         }
-        if (fd == STDERR_FD) {
-            fb_console_write(buf, len);
-            return (int32_t)len;
-        }
-        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
-            int idx = (fd - PIPE_FD_BASE) / 2;
-            kpipe_t *p = &g_pipes[idx];
-            if (!p->used)
-                return -1;
-            uint32_t put = 0;
-            while (put < len && p->count < PIPE_BUF_SIZE) {
-                p->buf[p->wpos] = (uint8_t)buf[put++];
-                p->wpos = (uint16_t)((p->wpos + 1U) % PIPE_BUF_SIZE);
-                p->count++;
-            }
-            return (int32_t)put;
-        }
-        if (sock_is_fd(fd))
-            return sock_write_fd(fd, buf, len);
-        if (fd >= 3)
-            return vfs_write(fd - 3, buf, len);
+        if (f->kind == FD_PIPE)
+            return pipe_write(f->obj, buf, len);
+        if (f->kind == FD_SOCK)
+            return sock_write_fd(f->obj, buf, len);
+        if (f->kind == FD_FILE)
+            return vfs_write(f->obj, buf, len);
         return -1;
     }
 
     case SYS_OPEN: {
         int vfd = vfs_open((const char *)(uintptr_t)a1, (int)a2);
-        return (vfd >= 0) ? (vfd + 3) : -1;
+        if (vfd < 0)
+            return -1;
+        int flags = (int)a2;
+        int rd = ((flags & 3) != O_WRONLY);
+        int wr = ((flags & 3) != O_RDONLY);
+        int ufd = fd_alloc(cur, FD_FILE, (int16_t)vfd, rd, wr, 0);
+        if (ufd < 0) {
+            vfs_close(vfd);
+            return -1;
+        }
+        return ufd;
     }
 
-    case SYS_CLOSE: {
-        int fd = (int)a1;
-        if (fd >= PIPE_FD_BASE && fd < PIPE_FD_BASE + PIPE_MAX * 2) {
-            int idx = (fd - PIPE_FD_BASE) / 2;
-            g_pipes[idx].used = false;
-            return 0;
-        }
-        if (sock_is_fd(fd))
-            return sock_close_fd(fd);
-        return (fd >= 3) ? vfs_close(fd - 3) : -1;
-    }
+    case SYS_CLOSE:
+        return fd_close(cur, (int)a1);
 
     case SYS_LSEEK: {
-        int fd = (int)a1;
-        return (fd >= 3) ? vfs_lseek(fd - 3, (int32_t)a2, (int)a3) : -1;
+        proc_fd_t *f = fd_get(cur, (int)a1);
+        if (!f || f->kind != FD_FILE)
+            return -1;
+        return vfs_lseek(f->obj, (int32_t)a2, (int)a3);
+    }
+
+    case SYS_FTRUNCATE: {
+        proc_fd_t *f = fd_get(cur, (int)a1);
+        if (!f || f->kind != FD_FILE)
+            return -1;
+        return vfs_ftruncate(f->obj, a2);
     }
 
     case SYS_STAT:
@@ -215,7 +181,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return vfs_chdir((const char *)(uintptr_t)a1);
 
     case SYS_GETPID:
-        return proc_current() ? (int32_t)proc_current()->pid : 0;
+        return cur ? (int32_t)cur->pid : 0;
 
     case SYS_YIELD:
         proc_yield();
@@ -232,7 +198,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return (int32_t)via_get_ticks();
 
     case SYS_MALLOC: {
-        uint16_t pid = proc_current() ? proc_current()->pid : 0;
+        uint16_t pid = cur ? cur->pid : 0;
         return (int32_t)(uintptr_t)kmalloc_pid(a1, pid);
     }
 
@@ -280,24 +246,8 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return env_at((int)a1, kout, ENV_KEY_MAX, vout, ENV_VAL_MAX);
     }
 
-    case SYS_IOCTL: {
-        uint32_t req = a2;
-        if (req == TIOCGWINSZ) {
-            crisp_winsize_t *ws = (crisp_winsize_t *)(uintptr_t)a3;
-            if (!ws)
-                return -1;
-            uint16_t cols = 64, rows = 24;
-            fb_console_get_size(&cols, &rows);
-            ws->ws_col = cols;
-            ws->ws_row = rows;
-            ws->ws_xpixel = (uint16_t)(cols * 8U);
-            ws->ws_ypixel = (uint16_t)(rows * 14U);
-            return 0;
-        }
-        if (req == CRISP_TTY_RAW || req == CRISP_TTY_COOKED)
-            return 0;
-        return -1;
-    }
+    case SYS_IOCTL:
+        return tty_ioctl(a2, a3);
 
     case SYS_STATFS:
         return vfs_statfs((const char *)(uintptr_t)a1, (vfs_statfs_t *)(uintptr_t)a2);
@@ -314,7 +264,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return 0;
 
     case SYS_PIPE:
-        return pipe_create((int *)(uintptr_t)a1);
+        return pipe_create_fds((int *)(uintptr_t)a1);
 
     case SYS_HWINFO: {
         sys_hwinfo_t *hw = (sys_hwinfo_t *)(uintptr_t)a1;
@@ -346,32 +296,67 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return 0;
     }
 
-    case SYS_SOCKET:
-        return sys_socket(a1, a2, a3);
+    case SYS_SOCKET: {
+        int sfd = sys_socket(a1, a2, a3);
+        if (sfd < 0)
+            return -1;
+        int ufd = fd_alloc(cur, FD_SOCK, (int16_t)sfd, 1, 1, 0);
+        if (ufd < 0) {
+            sock_close_fd(sfd);
+            return -1;
+        }
+        return ufd;
+    }
 
-    case SYS_CONNECT:
-        return sys_connect(a1, a2, a3);
+    case SYS_CONNECT: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_connect((uint32_t)sfd, a2, a3);
+    }
 
-    case SYS_BIND:
-        return sys_bind(a1, a2, a3);
+    case SYS_BIND: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_bind((uint32_t)sfd, a2, a3);
+    }
 
-    case SYS_LISTEN:
-        return sys_listen(a1, a2);
+    case SYS_LISTEN: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_listen((uint32_t)sfd, a2);
+    }
 
-    case SYS_ACCEPT:
-        return sys_accept(a1, a2, a3);
+    case SYS_ACCEPT: {
+        int sfd = sock_fd_of((int)a1);
+        if (sfd < 0)
+            return -1;
+        int ns = sys_accept((uint32_t)sfd, a2, a3);
+        if (ns < 0)
+            return -1;
+        int ufd = fd_alloc(cur, FD_SOCK, (int16_t)ns, 1, 1, 0);
+        if (ufd < 0) {
+            sock_close_fd(ns);
+            return -1;
+        }
+        return ufd;
+    }
 
-    case SYS_SENDTO:
-        return sys_sendto(a1, a2, a3, a4);
+    case SYS_SENDTO: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_sendto((uint32_t)sfd, a2, a3, a4);
+    }
 
-    case SYS_RECVFROM:
-        return sys_recvfrom(a1, a2, a3, a4);
+    case SYS_RECVFROM: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_recvfrom((uint32_t)sfd, a2, a3, a4);
+    }
 
-    case SYS_SETSOCKOPT:
-        return sys_setsockopt(a1, a2, a3, a4);
+    case SYS_SETSOCKOPT: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_setsockopt((uint32_t)sfd, a2, a3, a4);
+    }
 
-    case SYS_POLLSOCK:
-        return sys_pollsock(a1, a2, a3);
+    case SYS_POLLSOCK: {
+        int sfd = sock_fd_of((int)a1);
+        return (sfd < 0) ? -1 : sys_pollsock((uint32_t)sfd, a2, a3);
+    }
 
     case SYS_NETINFO:
         return sys_netinfo((sys_netif_info_t *)(uintptr_t)a1);
@@ -393,6 +378,113 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
 
     case SYS_WIFI_INFO:
         return sys_wifi_info((sys_wifi_ap_t *)(uintptr_t)a1);
+
+    case SYS_DUP:
+        return fd_dup(cur, (int)a1);
+
+    case SYS_DUP2:
+        return fd_dup2(cur, (int)a1, (int)a2);
+
+    case SYS_WAIT: {
+        int status = 0;
+        int rc = proc_waitpid((int)a1, &status);
+        if (rc >= 0 && a2)
+            *(int *)(uintptr_t)a2 = status;
+        return rc;
+    }
+
+    case SYS_KILL:
+        return proc_deliver_signal((uint16_t)a1, (int)a2);
+
+    case SYS_SIGNAL: {
+        int sig = (int)a1;
+        if (!cur || sig <= 0 || sig >= PROC_SIG_MAX)
+            return -1;
+        uint32_t prev = (uint32_t)(uintptr_t)cur->sig_handler[sig];
+        cur->sig_handler[sig] = (void (*)(int))(uintptr_t)a2;
+        return (int32_t)prev;
+    }
+
+    case SYS_RENAME:
+        return vfs_rename((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
+
+    case SYS_RMDIR:
+        return vfs_rmdir((const char *)(uintptr_t)a1);
+
+    case SYS_CHMOD:
+        return vfs_chmod((const char *)(uintptr_t)a1, (uint16_t)a2);
+
+    case SYS_SYMLINK:
+        return vfs_symlink((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
+
+    case SYS_READLINK:
+        return vfs_readlink((const char *)(uintptr_t)a1, (char *)(uintptr_t)a2, a3);
+
+    case SYS_TIME:
+        return (int32_t)rtc_unix_time();
+
+    case SYS_ISATTY: {
+        proc_fd_t *f = fd_get(cur, (int)a1);
+        return (f && f->kind == FD_TTY) ? 1 : 0;
+    }
+
+    case SYS_PROCLIST: {
+        char *dst = (char *)(uintptr_t)a1;
+        uint32_t cap = a2;
+        if (!dst || cap == 0)
+            return -1;
+        uint32_t pos = 0;
+        for (int i = 0; i < PROC_MAX && pos + 1 < cap; i++) {
+            proc_t *pr = proc_get(i);
+            if (!pr || pr->state == PROC_UNUSED)
+                continue;
+            char line[64];
+            int n = 0;
+            /* pid name state */
+            uint16_t pid = pr->pid;
+            line[n++] = (char)('0' + (pid / 10) % 10);
+            line[n++] = (char)('0' + pid % 10);
+            line[n++] = ' ';
+            for (int k = 0; pr->name[k] && n < 40; k++)
+                line[n++] = pr->name[k];
+            line[n++] = '\n';
+            line[n] = '\0';
+            for (int k = 0; k < n && pos + 1 < cap; k++)
+                dst[pos++] = line[k];
+        }
+        dst[pos] = '\0';
+        return (int32_t)pos;
+    }
+
+    case SYS_MOUNTLIST: {
+        char *dst = (char *)(uintptr_t)a1;
+        uint32_t cap = a2;
+        if (!dst || cap == 0)
+            return -1;
+        uint32_t pos = 0;
+        for (int i = 0; i < VFS_MAX_MOUNTS && pos + 1 < cap; i++) {
+            const vfs_mount_t *m = vfs_get_mount(i);
+            if (!m)
+                continue;
+            const char *dev = m->dev ? m->dev->name : "none";
+            const char *typ = (m->ops && m->ops->name) ? m->ops->name : "?";
+            char line[96];
+            uint32_t n = 0;
+            for (const char *s = dev; *s && n + 1 < sizeof(line); s++)
+                line[n++] = *s;
+            if (n + 1 < sizeof(line)) line[n++] = ' ';
+            for (const char *s = m->path; *s && n + 1 < sizeof(line); s++)
+                line[n++] = *s;
+            if (n + 1 < sizeof(line)) line[n++] = ' ';
+            for (const char *s = typ; *s && n + 1 < sizeof(line); s++)
+                line[n++] = *s;
+            if (n + 1 < sizeof(line)) line[n++] = '\n';
+            for (uint32_t k = 0; k < n && pos + 1 < cap; k++)
+                dst[pos++] = line[k];
+        }
+        dst[pos] = '\0';
+        return (int32_t)pos;
+    }
 
     default:
         return -1;
