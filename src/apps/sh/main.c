@@ -886,79 +886,158 @@ static int run_script_file(const char *path)
     return run_lines(lines, n);
 }
 
+#define TAB_MATCH_MAX 48
+
+static void tab_add(char names[][28], int *n, const char *name, const char *prefix, size_t plen)
+{
+    if (!name || !name[0] || *n >= TAB_MATCH_MAX)
+        return;
+    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+        return;
+    if (strncmp(name, prefix, plen) != 0)
+        return;
+    for (int i = 0; i < *n; i++) {
+        if (strcmp(names[i], name) == 0)
+            return;
+    }
+    strncpy(names[*n], name, 27);
+    names[*n][27] = '\0';
+    (*n)++;
+}
+
+static void tab_scan_dir(char names[][28], int *n, const char *dir,
+                         const char *prefix, size_t plen)
+{
+    DIR *d = opendir(dir && dir[0] ? dir : ".");
+    if (!d)
+        return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL)
+        tab_add(names, n, ent->d_name, prefix, plen);
+    closedir(d);
+}
+
+static int tab_is_dir(const char *dir, const char *name)
+{
+    char path[128];
+    struct stat st;
+    if (!dir || !dir[0] || strcmp(dir, ".") == 0)
+        snprintf(path, sizeof(path), "%s", name);
+    else if (dir[strlen(dir) - 1] == '/')
+        snprintf(path, sizeof(path), "%s%s", dir, name);
+    else
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
 {
-    (void)cursor;
-    size_t start = *len;
+    size_t start = *cursor;
+    size_t end = *cursor;
     while (start > 0 && buf[start - 1] != ' ')
         start--;
-    char prefix[28];
-    size_t plen = *len - start;
-    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
-    memcpy(prefix, buf + start, plen);
-    prefix[plen] = '\0';
+    while (end < *len && buf[end] != ' ')
+        end++;
 
-    char match[28];
+    char word[64];
+    size_t wlen = end - start;
+    if (wlen >= sizeof(word))
+        wlen = sizeof(word) - 1;
+    memcpy(word, buf + start, wlen);
+    word[wlen] = '\0';
+
+    char dir[64];
+    const char *prefix = word;
+    dir[0] = '\0';
+    char *slash = strrchr(word, '/');
+    if (slash) {
+        size_t dlen = (size_t)(slash - word) + 1;
+        if (dlen >= sizeof(dir))
+            dlen = sizeof(dir) - 1;
+        memcpy(dir, word, dlen);
+        dir[dlen] = '\0';
+        prefix = slash + 1;
+    }
+    size_t plen = strlen(prefix);
+
+    char names[TAB_MATCH_MAX][28];
     int matches = 0;
-    match[0] = '\0';
+    int command_pos = (start == 0);
 
-    const char *path_env = getenv("PATH");
-    if (!path_env) path_env = "/bin";
-    if (start == 0) {
+    if (command_pos && !slash) {
+        const char *path_env = getenv("PATH");
+        if (!path_env) path_env = "/bin";
         const char *pp = path_env;
         while (*pp) {
             const char *sep = strchr(pp, ':');
             size_t dlen = sep ? (size_t)(sep - pp) : strlen(pp);
-            char dir[64];
-            if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
-            memcpy(dir, pp, dlen);
-            dir[dlen] = '\0';
-            DIR *d = opendir(dir);
-            if (d) {
-                struct dirent *ent;
-                while ((ent = readdir(d)) != NULL) {
-                    if (strncmp(ent->d_name, prefix, plen) == 0) {
-                        if (matches == 0) strncpy(match, ent->d_name, 27);
-                        matches++;
-                    }
-                }
-                closedir(d);
-            }
+            char pdir[64];
+            if (dlen >= sizeof(pdir)) dlen = sizeof(pdir) - 1;
+            memcpy(pdir, pp, dlen);
+            pdir[dlen] = '\0';
+            tab_scan_dir(names, &matches, pdir[0] ? pdir : ".", prefix, plen);
             if (!sep) break;
             pp = sep + 1;
         }
         const char *builtins[] = { "cd", "pwd", "echo", "export", "unset", "env", "exit",
-                                   "alias", "unalias", "source", "help", "test", NULL };
-        for (int i = 0; builtins[i]; i++) {
-            if (strncmp(builtins[i], prefix, plen) == 0) {
-                if (matches == 0) strncpy(match, builtins[i], 27);
-                matches++;
-            }
-        }
+                                   "alias", "unalias", "source", "help", "test", "[", NULL };
+        for (int i = 0; builtins[i]; i++)
+            tab_add(names, &matches, builtins[i], prefix, plen);
     } else {
-        DIR *d = opendir(".");
-        if (d) {
-            struct dirent *ent;
-            while ((ent = readdir(d)) != NULL) {
-                if (strncmp(ent->d_name, prefix, plen) == 0) {
-                    if (matches == 0) strncpy(match, ent->d_name, 27);
-                    matches++;
-                }
-            }
-            closedir(d);
+        tab_scan_dir(names, &matches, dir[0] ? dir : ".", prefix, plen);
+    }
+
+    if (matches <= 0)
+        return;
+
+    char repl[80];
+    size_t rlen = 0;
+    if (dir[0]) {
+        size_t dlen = strlen(dir);
+        if (dlen >= sizeof(repl))
+            dlen = sizeof(repl) - 1;
+        memcpy(repl, dir, dlen);
+        rlen = dlen;
+    }
+
+    size_t common = strlen(names[0]);
+    for (int i = 1; i < matches; i++) {
+        size_t k = 0;
+        while (k < common && names[0][k] && names[0][k] == names[i][k])
+            k++;
+        common = k;
+    }
+    if (rlen + common >= sizeof(repl))
+        common = sizeof(repl) - 1 - rlen;
+    memcpy(repl + rlen, names[0], common);
+    rlen += common;
+
+    int unique = (matches == 1);
+    if (unique) {
+        int isdir = tab_is_dir(dir[0] ? dir : (command_pos ? NULL : "."), names[0]);
+        if (command_pos && !slash)
+            isdir = 0;
+        if (rlen + 1 < sizeof(repl))
+            repl[rlen++] = isdir ? '/' : ' ';
+    }
+    repl[rlen] = '\0';
+
+    if (rlen > wlen || unique) {
+        size_t tail = *len - end;
+        if (start + rlen + tail + 1 < cap) {
+            memmove(buf + start + rlen, buf + end, tail + 1);
+            memcpy(buf + start, repl, rlen);
+            *len = start + rlen + tail;
+            *cursor = start + rlen;
         }
     }
-    if (matches == 1) {
-        size_t mlen = strlen(match);
-        if (start + mlen + 1 < cap) {
-            memcpy(buf + start, match, mlen);
-            buf[start + mlen] = '\0';
-            *len = start + mlen;
-            *cursor = *len;
-        }
-    } else if (matches > 1) {
+
+    if (!unique && common <= plen) {
         putchar('\n');
-        /* leave line as-is; caller redraws */
+        for (int i = 0; i < matches; i++) {
+            fputs(names[i], stdout);
+            putchar(i + 1 == matches ? '\n' : ' ');
+        }
     }
 }
 
