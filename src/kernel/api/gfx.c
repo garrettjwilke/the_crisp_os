@@ -36,6 +36,13 @@ static int        g_dirty_x0;
 static int        g_dirty_y0;
 static int        g_dirty_x1;
 static int        g_dirty_y1;
+static int        g_ext_track;
+static int        g_ext_on;
+static int        g_ext_has;
+static int        g_ext_x0;
+static int        g_ext_y0;
+static int        g_ext_x1;
+static int        g_ext_y1;
 
 void gfx_dirty_begin(void)
 {
@@ -75,6 +82,54 @@ static inline void dirty_touch(int x, int y, int w, int h)
         if (y < g_dirty_y0) g_dirty_y0 = y;
         if (x1 > g_dirty_x1) g_dirty_x1 = x1;
         if (y1 > g_dirty_y1) g_dirty_y1 = y1;
+    }
+}
+
+void gfx_extent_begin(void)
+{
+    g_ext_track = 1;
+    g_ext_on = 0;
+    g_ext_has = 0;
+}
+
+void gfx_extent_enable(int on)
+{
+    g_ext_on = on ? 1 : 0;
+}
+
+int gfx_extent_end(gfx_rect_t *out)
+{
+    int had = g_ext_has;
+    g_ext_track = 0;
+    g_ext_on = 0;
+    g_ext_has = 0;
+    if (had && out) {
+        out->x = (int16_t)g_ext_x0;
+        out->y = (int16_t)g_ext_y0;
+        out->w = (int16_t)(g_ext_x1 - g_ext_x0);
+        out->h = (int16_t)(g_ext_y1 - g_ext_y0);
+    }
+    return had;
+}
+
+static inline void extent_touch(int x, int y, int w, int h)
+{
+    int x1, y1;
+    if (!g_ext_track || !g_ext_on || w <= 0 || h <= 0)
+        return;
+    x1 = x + w;
+    y1 = y + h;
+    if (!g_ext_has) {
+        g_ext_x0 = x;
+        g_ext_y0 = y;
+        g_ext_x1 = x1;
+        g_ext_y1 = y1;
+        g_ext_has = 1;
+    } else {
+        if (x < g_ext_x0) g_ext_x0 = x;
+        if (y < g_ext_y0) g_ext_y0 = y;
+        if (x1 > g_ext_x1) g_ext_x1 = x1;
+        if (y1 > g_ext_y1) g_ext_y1 = y1;
     }
 }
 
@@ -170,18 +225,22 @@ void gfx_present_rect(int x, int y, int w, int h)
     if (w <= 0 || h <= 0)
         return;
 
-    /* Hide the pointer for the copy so windows never paint over it. */
-    cursor_lock();
-    if (x == 0 && w == (int)g_fb.width) {
-        uint32_t off = (uint32_t)y * g_fb.stride;
-        uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
-        fb_scroll_asm(g_fb.base + off, g_back + off, longs);
-    } else {
-        fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
-                         (uint32_t)x, (uint32_t)y, (uint32_t)y,
-                         (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+    /* Shield only if this copy overlaps the pointer. Always hiding made
+     * hover redraws flicker and left Snow presenting a blank cursor. */
+    {
+        int sh = cursor_shield_rect(x, y, w, h);
+        if (x == 0 && w == (int)g_fb.width) {
+            uint32_t off = (uint32_t)y * g_fb.stride;
+            uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
+            fb_scroll_asm(g_fb.base + off, g_back + off, longs);
+        } else {
+            fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
+                             (uint32_t)x, (uint32_t)y, (uint32_t)y,
+                             (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+        }
+        cursor_unshield(sh);
+        cursor_repair();
     }
-    cursor_unlock();
 }
 
 void gfx_present_all(void)
@@ -251,24 +310,40 @@ void gfx_flush_present(void)
         return;
     }
 
-    /* One cursor hide for the entire atomic frame commit */
-    cursor_lock();
-    for (i = 0; i < g_pq_n; i++) {
-        int x = g_pq[i].x;
-        int y = g_pq[i].y;
-        int w = g_pq[i].w;
-        int h = g_pq[i].h;
-        if (x == 0 && w == (int)g_fb.width) {
-            uint32_t off = (uint32_t)y * g_fb.stride;
-            uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
-            fb_scroll_asm(g_fb.base + off, g_back + off, longs);
-        } else {
-            fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
-                             (uint32_t)x, (uint32_t)y, (uint32_t)y,
-                             (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+    /* Shield the union of this frame's copies once, then restamp. */
+    {
+        int ux0 = g_pq[0].x;
+        int uy0 = g_pq[0].y;
+        int ux1 = g_pq[0].x + g_pq[0].w;
+        int uy1 = g_pq[0].y + g_pq[0].h;
+        int sh;
+        for (i = 1; i < g_pq_n; i++) {
+            int x1 = g_pq[i].x + g_pq[i].w;
+            int y1 = g_pq[i].y + g_pq[i].h;
+            if (g_pq[i].x < ux0) ux0 = g_pq[i].x;
+            if (g_pq[i].y < uy0) uy0 = g_pq[i].y;
+            if (x1 > ux1) ux1 = x1;
+            if (y1 > uy1) uy1 = y1;
         }
+        sh = cursor_shield_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+        for (i = 0; i < g_pq_n; i++) {
+            int x = g_pq[i].x;
+            int y = g_pq[i].y;
+            int w = g_pq[i].w;
+            int h = g_pq[i].h;
+            if (x == 0 && w == (int)g_fb.width) {
+                uint32_t off = (uint32_t)y * g_fb.stride;
+                uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
+                fb_scroll_asm(g_fb.base + off, g_back + off, longs);
+            } else {
+                fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
+                                 (uint32_t)x, (uint32_t)y, (uint32_t)y,
+                                 (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+            }
+        }
+        cursor_unshield(sh);
+        cursor_repair();
     }
-    cursor_unlock();
     g_pq_n = 0;
 }
 
@@ -407,6 +482,7 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
         return;
     x += g_ox;
     y += g_oy;
+    extent_touch(x - g_ox, y - g_oy, w, h);
     if (!clip_span(&x, &y, &w, &h))
         return;
     dirty_touch(x, y, w, h);
@@ -440,6 +516,7 @@ void gfx_vline(int x, int y, int h)
         return;
     x += g_ox;
     y += g_oy;
+    extent_touch(x - g_ox, y - g_oy, w, h);
     if (!clip_span(&x, &y, &w, &h))
         return;
     dirty_touch(x, y, w, h);
@@ -508,6 +585,7 @@ void gfx_invert_rect(int x, int y, int w, int h)
         return;
     x += g_ox;
     y += g_oy;
+    extent_touch(x - g_ox, y - g_oy, w, h);
     if (!clip_span(&x, &y, &w, &h))
         return;
     dirty_touch(x, y, w, h);
@@ -529,6 +607,7 @@ void gfx_dim_rect(int x, int y, int w, int h)
         return;
     x += g_ox;
     y += g_oy;
+    extent_touch(x - g_ox, y - g_oy, w, h);
     if (!clip_span(&x, &y, &w, &h))
         return;
     if (!g_back)
@@ -555,6 +634,7 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
     y = r->y + g_oy;
     w = r->w;
     h = r->h;
+    extent_touch(r->x, r->y, r->w, r->h);
     if (!clip_span(&x, &y, &w, &h))
         return;
     dirty_touch(x, y, w, h);
@@ -634,6 +714,7 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
     sy = (int)clip.sy;
     w = (int)clip.w;
     h = (int)clip.h;
+    extent_touch((int)req->dx, (int)req->dy, (int)req->w, (int)req->h);
 
     if (dx < g_clip.x) {
         sx += g_clip.x - dx;
@@ -1008,6 +1089,7 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
     th = (int)f->height;
     if (th > 32)
         th = 32;
+    extent_touch((int)req->x, (int)req->y, tw, th);
 
     if (x0 + tw <= g_clip.x || x0 >= g_clip.x + g_clip.w ||
         y + th <= g_clip.y || y >= g_clip.y + g_clip.h)

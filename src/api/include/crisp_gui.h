@@ -135,6 +135,8 @@ static inline int ui_w_pages_set(ui_pages_t *p, int idx)
     return p->selected;
 }
 int      ui_set_cursor(int shape);
+int      ui_win_set_overflow(int win, int mode);
+int      ui_win_set_content_size(int win, int w, int h);
 int      ui_clip_set(int mime, const void *data, uint16_t len);
 int      ui_clip_get(int mime, void *out, uint16_t cap);
 int      ui_clip_has(int mime);

@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  6
+#define CRISP_API_VERSION  7
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -137,6 +137,8 @@
 #define API_RT_SEARCH         122
 #define API_SND_BEEP          123
 #define API_SND_PLAY          124
+#define API_UI_WIN_OVERFLOW   125
+#define API_UI_WIN_CONTENT_SZ 126
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -314,6 +316,10 @@
 #define UI_CURSOR_RESIZE_H  4
 #define UI_CURSOR_RESIZE_V  5
 #define UI_CURSOR_RESIZE_D  6
+
+#define UI_OVERFLOW_SCROLL  0  /* default: WM scrollbars when content overflows */
+#define UI_OVERFLOW_RESIZE  1  /* grow the window to fit content */
+#define UI_OVERFLOW_CLIP    2  /* clip; no bars and no auto-resize */
 
 #define UI_CLIP_TEXT        0   /* text/plain */
 #define UI_CLIP_URI         1   /* text/uri-list */

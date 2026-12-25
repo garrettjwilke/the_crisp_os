@@ -347,6 +347,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
                                    (const ui_event_t *)(uintptr_t)a3);
     case API_UI_SET_CURSOR:
         return ui_set_cursor((int)a1);
+    case API_UI_WIN_OVERFLOW:
+        return ui_win_set_overflow((int)a1, (int)a2);
+    case API_UI_WIN_CONTENT_SZ:
+        return ui_win_set_content_size((int)a1, (int)a2, (int)a3);
     case API_UI_CLIP_SET:
         return ui_clip_set((const ui_clip_req_t *)(uintptr_t)a1);
     case API_UI_CLIP_GET:

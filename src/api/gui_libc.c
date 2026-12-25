@@ -585,6 +585,16 @@ int ui_set_cursor(int shape)
     return (int)api_call1(API_UI_SET_CURSOR, (uint32_t)shape);
 }
 
+int ui_win_set_overflow(int win, int mode)
+{
+    return (int)api_call2(API_UI_WIN_OVERFLOW, (uint32_t)win, (uint32_t)mode);
+}
+
+int ui_win_set_content_size(int win, int w, int h)
+{
+    return (int)api_call3(API_UI_WIN_CONTENT_SZ, (uint32_t)win, (uint32_t)w, (uint32_t)h);
+}
+
 int ui_clip_set(int mime, const void *data, uint16_t len)
 {
     ui_clip_req_t req;

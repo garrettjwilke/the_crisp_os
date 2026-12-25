@@ -1288,7 +1288,8 @@ static void draw_cursors_window(void)
             r.x = 8; r.y = (int16_t)(6 + i * 18); r.w = 100; r.h = 16;
             ui_draw_button(&r, names[i], (g_cursor_sel == i) ? UI_BUTTON_PRESSED : 0);
         }
-        gfx_draw_text(120, 10, "Hover a shape");
+        if (c.w >= 200)
+            gfx_draw_text(120, 10, "Hover a shape");
     } while (ui_win_more_draw(g_wins[WT_CURSORS]));
     ui_win_end_draw();
 }
@@ -1613,6 +1614,10 @@ int main(int argc, char **argv)
             open_test_window(WT_RICHTEXT);
         else if (strcmp(argv[i], "--controls") == 0)
             open_test_window(WT_CONTROLS);
+        else if (strcmp(argv[i], "--cursors") == 0)
+            open_test_window(WT_CURSORS);
+        else if (strcmp(argv[i], "--dialogs") == 0)
+            open_test_window(WT_DIALOGS);
     }
 
     for (;;) {
@@ -1842,12 +1847,24 @@ int main(int argc, char **argv)
         if (ev.win == (uint16_t)g_wins[WT_CURSORS] &&
             (ev.type == UI_EV_MOUSE_MOVE || ev.type == UI_EV_MOUSE_DOWN)) {
             int i;
+            int hit = -1;
             for (i = 0; i < 7; i++) {
                 if (ev.x >= 8 && ev.x < 108 && ev.y >= 6 + i * 18 && ev.y < 22 + i * 18) {
-                    g_cursor_sel = i;
-                    ui_set_cursor(i);
-                    ui_win_invalidate(g_wins[WT_CURSORS], 0);
+                    hit = i;
                     break;
+                }
+            }
+            if (hit >= 0) {
+                ui_set_cursor(hit);
+                if (g_cursor_sel != hit) {
+                    gfx_rect_t old_r, new_r;
+                    old_r.x = 8; old_r.y = (int16_t)(6 + g_cursor_sel * 18);
+                    old_r.w = 100; old_r.h = 16;
+                    new_r.x = 8; new_r.y = (int16_t)(6 + hit * 18);
+                    new_r.w = 100; new_r.h = 16;
+                    g_cursor_sel = hit;
+                    ui_win_invalidate(g_wins[WT_CURSORS], &old_r);
+                    ui_win_invalidate(g_wins[WT_CURSORS], &new_r);
                 }
             }
         }

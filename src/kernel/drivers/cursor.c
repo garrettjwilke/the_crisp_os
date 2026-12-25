@@ -19,11 +19,18 @@ static const uint16_t g_mask_rom[CURSOR_H] = {
     0xFFC0, 0xFFE0, 0xFE00, 0xEF00, 0xCF00, 0x8780, 0x0780, 0x0380
 };
 
+#define CURSOR_N 7
+
 static uint16_t g_arrow[CURSOR_H];
 static uint16_t g_mask[CURSOR_H];
 static int16_t  g_hotx = 1;
 static int16_t  g_hoty = 1;
 static int      g_shape = UI_CURSOR_ARROW;
+static uint16_t g_cink[CURSOR_N][CURSOR_H];
+static uint16_t g_cmask[CURSOR_N][CURSOR_H];
+static int16_t  g_chotx[CURSOR_N];
+static int16_t  g_choty[CURSOR_N];
+static int      g_cached;
 
 static const uint16_t g_ibeam[CURSOR_H] = {
     0x0000, 0x0F00, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600,
@@ -83,6 +90,7 @@ static int16_t  g_sy;
 static bool     g_want;
 
 static void cursor_ensure_mask(void);
+static void cursor_origin(int16_t *x, int16_t *y);
 
 static int cursor_fast_ok(int16_t x, int16_t y, const fb_info_t *fb)
 {
@@ -278,31 +286,107 @@ static void cursor_move_to(int16_t x, int16_t y)
     g_shown = 1;
 }
 
+/* Restamp at the current mouse origin, even if the hotspot did not move.
+ * Used when the shape bits change under a stationary pointer. */
+static void cursor_restamp(void)
+{
+    int16_t x, y;
+    uint8_t new_save[CURSOR_H][3];
+    int row;
+
+    cursor_origin(&x, &y);
+    if (!g_shown) {
+        save_under(x, y);
+        blit_cursor(x, y);
+        g_shown = 1;
+        return;
+    }
+    if (g_sx != x || g_sy != y) {
+        cursor_move_to(x, y);
+        return;
+    }
+    reconstruct_under(x, y, new_save);
+    blit_cursor_from(x, y, new_save);
+    for (row = 0; row < CURSOR_H; row++) {
+        g_save[row][0] = new_save[row][0];
+        g_save[row][1] = new_save[row][1];
+        g_save[row][2] = new_save[row][2];
+    }
+    g_saved = 1;
+}
+
 static void cursor_origin(int16_t *x, int16_t *y)
 {
     *x = (int16_t)(mouse_x() - g_hotx);
     *y = (int16_t)(mouse_y() - g_hoty);
 }
 
-void cursor_init(void)
+static void cursor_apply_fallback(int shape);
+static void cursor_ensure_mask(void);
+
+static void cursor_store_cache(int shape)
 {
     int i;
+    for (i = 0; i < CURSOR_H; i++) {
+        g_cink[shape][i] = g_arrow[i];
+        g_cmask[shape][i] = g_mask[i];
+    }
+    g_chotx[shape] = g_hotx;
+    g_choty[shape] = g_hoty;
+}
+
+static void cursor_load_cache(int shape)
+{
+    int i;
+    for (i = 0; i < CURSOR_H; i++) {
+        g_arrow[i] = g_cink[shape][i];
+        g_mask[i] = g_cmask[shape][i];
+    }
+    g_hotx = g_chotx[shape];
+    g_hoty = g_choty[shape];
+    g_shape = shape;
+}
+
+static void cursor_build_shape(int shape)
+{
+    int16_t hx = 1, hy = 1;
+    int16_t id = 0;
+
+    if (shape == UI_CURSOR_ARROW) {
+        if (!rom_load_arrow(g_arrow, g_mask, &g_hotx, &g_hoty))
+            cursor_apply_fallback(shape);
+    } else {
+        if (shape == UI_CURSOR_IBEAM) id = 1;
+        else if (shape == UI_CURSOR_WAIT) id = 4;
+        if (!id || !rom_load_curs(id, g_arrow, g_mask, &hx, &hy)) {
+            cursor_apply_fallback(shape);
+        } else {
+            g_hotx = hx;
+            g_hoty = hy;
+        }
+    }
+    cursor_ensure_mask();
+    cursor_store_cache(shape);
+}
+
+static void cursor_cache_all(void)
+{
+    int s;
+    for (s = 0; s < CURSOR_N; s++)
+        cursor_build_shape(s);
+    cursor_load_cache(UI_CURSOR_ARROW);
+    g_cached = 1;
+}
+
+void cursor_init(void)
+{
     g_saved = 0;
     g_shown = 0;
     g_lock = 0;
     g_want = false;
-    g_hotx = 1;
-    g_hoty = 1;
+    g_cached = 0;
     kmemset(g_save, 0, sizeof(g_save));
-    if (!rom_load_arrow(g_arrow, g_mask, &g_hotx, &g_hoty)) {
-        for (i = 0; i < CURSOR_H; i++) {
-            g_arrow[i] = g_arrow_rom[i];
-            g_mask[i] = g_mask_rom[i];
-        }
-        g_hotx = 1;
-        g_hoty = 1;
-    }
-    cursor_ensure_mask();
+    cursor_cache_all();
 }
 
 void cursor_hide(void)
@@ -378,6 +462,14 @@ void cursor_unshield(int shielded)
 {
     if (shielded)
         cursor_unlock();
+}
+
+void cursor_repair(void)
+{
+    uint16_t sr = irq_save();
+    if (g_want && !g_lock && !g_shown)
+        cursor_show();
+    irq_restore(sr);
 }
 
 void cursor_vbl(void)
@@ -474,8 +566,6 @@ static void cursor_apply_fallback(int shape)
 int cursor_set_shape(int shape)
 {
     uint16_t sr;
-    int16_t hx = 1, hy = 1;
-    int16_t id = 0;
 
     if (shape < UI_CURSOR_ARROW || shape > UI_CURSOR_RESIZE_D)
         return -1;
@@ -483,23 +573,18 @@ int cursor_set_shape(int shape)
         return 0;
 
     sr = irq_save();
-    cursor_hide();
-    g_shape = shape;
-    if (shape == UI_CURSOR_ARROW) {
-        if (!rom_load_arrow(g_arrow, g_mask, &g_hotx, &g_hoty))
-            cursor_apply_fallback(shape);
-    } else {
-        if (shape == UI_CURSOR_IBEAM) id = 1;
-        else if (shape == UI_CURSOR_WAIT) id = 4;
-        if (!id || !rom_load_curs(id, g_arrow, g_mask, &hx, &hy)) {
-            cursor_apply_fallback(shape);
-        } else {
-            g_hotx = hx;
-            g_hoty = hy;
-        }
+    if (!g_cached)
+        cursor_cache_all();
+    if (!g_shown || !g_want || g_lock) {
+        cursor_load_cache(shape);
+        irq_restore(sr);
+        return 0;
     }
-    cursor_ensure_mask();
-    cursor_show();
+
+    /* Swap bits in place and restamp. Hide/show here is what made hover
+     * shape changes disappear and hitch on every mouse move. */
+    cursor_load_cache(shape);
+    cursor_restamp();
     irq_restore(sr);
     return 0;
 }

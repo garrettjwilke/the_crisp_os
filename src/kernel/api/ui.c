@@ -57,6 +57,18 @@ typedef struct {
     int16_t    unshaded_h;
     gfx_rect_t dirty;
     char       title[UI_TITLE_MAX + 1];
+    uint8_t    overflow;
+    uint8_t    ov_v;
+    uint8_t    ov_h;
+    uint8_t    ov_pad;
+    int16_t    scroll_x;
+    int16_t    scroll_y;
+    int16_t    ext_w;
+    int16_t    ext_h;
+    int16_t    set_cw;
+    int16_t    set_ch;
+    ui_scrollbar_t sb_v;
+    ui_scrollbar_t sb_h;
 } ui_win_t;
 
 typedef struct ui_mi_store {
@@ -124,6 +136,10 @@ static int        g_capture_win;
 static int        g_implicit_cap;
 static int        g_drag_win;
 static int        g_resize_win;
+static int        g_resize_edges;
+static int        g_ov_win;
+static int        g_ov_horiz;
+static int        g_sb_hold_win;
 static int16_t    g_drag_dx;
 static int16_t    g_drag_dy;
 static int16_t    g_drag_x;
@@ -186,6 +202,7 @@ static ui_win_t *win_get(int id);
 static void drag_erase_outline(void);
 static void post_redraw(void);
 static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
+static void win_view_screen(const ui_win_t *w, gfx_rect_t *out);
 static void expose_screen_rect(const gfx_rect_t *r);
 static void redraw_title_only(int win);
 static void damage_win(ui_win_t *w);
@@ -754,6 +771,45 @@ static bool hit_grow(const ui_win_t *w, int16_t x, int16_t y)
            x < w->x + w->w && y < w->y + w->h;
 }
 
+#define RSZ_L 1
+#define RSZ_R 2
+#define RSZ_T 4
+#define RSZ_B 8
+#define RSZ_EDGE 4
+
+static int hit_resize(const ui_win_t *w, int16_t x, int16_t y)
+{
+    int edges = 0;
+    if (!w || !(w->flags & UI_WF_RESIZABLE) || w->shaded)
+        return 0;
+    if (hit_grow(w, x, y))
+        return RSZ_R | RSZ_B;
+    if (x < w->x || y < w->y || x >= w->x + w->w || y >= w->y + w->h)
+        return 0;
+    if (x < w->x + RSZ_EDGE)
+        edges |= RSZ_L;
+    if (x >= w->x + w->w - RSZ_EDGE)
+        edges |= RSZ_R;
+    if (y < w->y + RSZ_EDGE)
+        edges |= RSZ_T;
+    if (y >= w->y + w->h - RSZ_EDGE)
+        edges |= RSZ_B;
+    return edges;
+}
+
+static int resize_cursor_for_edges(int edges)
+{
+    int horiz = (edges & (RSZ_L | RSZ_R)) != 0;
+    int vert = (edges & (RSZ_T | RSZ_B)) != 0;
+    if (horiz && vert)
+        return UI_CURSOR_RESIZE_D;
+    if (horiz)
+        return UI_CURSOR_RESIZE_H;
+    if (vert)
+        return UI_CURSOR_RESIZE_V;
+    return UI_CURSOR_ARROW;
+}
+
 static void clip_title(const char *src, char *dst, int max_w)
 {
     int n = 0;
@@ -1166,6 +1222,73 @@ static void win_content_screen(const ui_win_t *w, gfx_rect_t *out)
     if (out->h < 0) out->h = 0;
 }
 
+static void win_view_screen(const ui_win_t *w, gfx_rect_t *out)
+{
+    win_content_screen(w, out);
+    if (w->ov_v)
+        out->w = (int16_t)(out->w - UI_SCROLLBAR_W);
+    if (w->ov_h)
+        out->h = (int16_t)(out->h - UI_SCROLLBAR_W);
+    if (out->w < 0) out->w = 0;
+    if (out->h < 0) out->h = 0;
+}
+
+static void win_ov_bar_rects(const ui_win_t *w, gfx_rect_t *vr, gfx_rect_t *hr)
+{
+    gfx_rect_t full;
+    win_content_screen(w, &full);
+    vr->x = (int16_t)(full.x + full.w - UI_SCROLLBAR_W);
+    vr->y = full.y;
+    vr->w = UI_SCROLLBAR_W;
+    vr->h = (int16_t)(full.h - (w->ov_h ? UI_SCROLLBAR_W : 0));
+    hr->x = full.x;
+    hr->y = (int16_t)(full.y + full.h - UI_SCROLLBAR_W);
+    hr->w = (int16_t)(full.w - (w->ov_v ? UI_SCROLLBAR_W : 0));
+    hr->h = UI_SCROLLBAR_W;
+}
+
+static void win_sync_overflow_sb(ui_win_t *w)
+{
+    gfx_rect_t view;
+    int ext_w = w->set_cw > 0 ? w->set_cw : w->ext_w;
+    int ext_h = w->set_ch > 0 ? w->set_ch : w->ext_h;
+    win_view_screen(w, &view);
+    w->sb_v.flags = 0;
+    w->sb_v.content = ext_h;
+    w->sb_v.viewport = view.h;
+    w->sb_v.step = 16;
+    w->sb_v.pos = w->scroll_y;
+    w->sb_h.flags = UI_SB_HORIZONTAL;
+    w->sb_h.content = ext_w;
+    w->sb_h.viewport = view.w;
+    w->sb_h.step = 16;
+    w->sb_h.pos = w->scroll_x;
+    if (w->sb_v.pos > w->sb_v.content - w->sb_v.viewport)
+        w->sb_v.pos = w->sb_v.content - w->sb_v.viewport;
+    if (w->sb_v.pos < 0)
+        w->sb_v.pos = 0;
+    if (w->sb_h.pos > w->sb_h.content - w->sb_h.viewport)
+        w->sb_h.pos = w->sb_h.content - w->sb_h.viewport;
+    if (w->sb_h.pos < 0)
+        w->sb_h.pos = 0;
+    w->scroll_y = (int16_t)w->sb_v.pos;
+    w->scroll_x = (int16_t)w->sb_h.pos;
+}
+
+static void win_draw_overflow_bars(ui_win_t *w)
+{
+    gfx_rect_t vr, hr;
+    if (!w->ov_v && !w->ov_h)
+        return;
+    win_sync_overflow_sb(w);
+    win_ov_bar_rects(w, &vr, &hr);
+    gfx_set_origin(0, 0);
+    if (w->ov_v)
+        ui_draw_scrollbar(&vr, &w->sb_v);
+    if (w->ov_h)
+        ui_draw_scrollbar(&hr, &w->sb_h);
+}
+
 static int apply_draw_piece(int win)
 {
     ui_win_t *w = win_get(win);
@@ -1176,7 +1299,8 @@ static int apply_draw_piece(int win)
     if (!w || w->minimized || g_piece_i >= g_piece_n)
         return 0;
 
-    win_content_screen(w, &content);
+    win_view_screen(w, &content);
+    gfx_extent_enable(0);
     gfx_set_origin(0, 0);
     if (w->chrome_dirty) {
         gfx_set_clip(&g_pieces[g_piece_i]);
@@ -1189,12 +1313,14 @@ static int apply_draw_piece(int win)
             gfx_fill_rect(content_dmg.x, content_dmg.y,
                           content_dmg.w, content_dmg.h, UI_WIN_FILL);
         }
-        gfx_set_origin(content.x, content.y);
+        gfx_set_origin(content.x - w->scroll_x, content.y - w->scroll_y);
         gfx_set_clip(&content_dmg);
+        gfx_extent_enable(1);
     } else {
-        gfx_set_origin(content.x, content.y);
+        gfx_set_origin(content.x - w->scroll_x, content.y - w->scroll_y);
         empty.x = empty.y = empty.w = empty.h = 0;
         gfx_set_clip(&empty);
+        gfx_extent_enable(1);
     }
     g_piece_i++;
     return 1;
@@ -1659,7 +1785,17 @@ void ui_sb_repeat_tick(void)
     }
     sb_clamp_pos(g_sb_hold);
     g_sb_hold_next = now + 4;
-    if (g_active_win)
+    if (g_sb_hold_win) {
+        ui_win_t *ow = win_get(g_sb_hold_win);
+        if (ow) {
+            if (g_sb_hold == &ow->sb_v)
+                ow->scroll_y = (int16_t)ow->sb_v.pos;
+            else if (g_sb_hold == &ow->sb_h)
+                ow->scroll_x = (int16_t)ow->sb_h.pos;
+            damage_win(ow);
+            post_redraw();
+        }
+    } else if (g_active_win)
         ui_win_invalidate(g_active_win, 0);
 }
 
@@ -1669,6 +1805,8 @@ void ui_kernel_init(void)
     kmemset(g_timers, 0, sizeof(g_timers));
     kmemset(g_hotkeys, 0, sizeof(g_hotkeys));
     g_sb_hold = 0;
+    g_sb_hold_win = 0;
+    g_ov_win = 0;
     kmemset(g_menus, 0, sizeof(g_menus));
     g_menu_open = 0;
     g_menu_win = 0;
@@ -1942,6 +2080,11 @@ int ui_win_create(const ui_win_desc_t *desc)
 
             if (desc->title)
                 kstrncpy(w->title, desc->title, UI_TITLE_MAX);
+            if (w->type == UI_WIN_DESKTOP || w->type == UI_WIN_PANEL ||
+                w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_TOOLTIP)
+                w->overflow = UI_OVERFLOW_CLIP;
+            else
+                w->overflow = UI_OVERFLOW_SCROLL;
             if (w->parent && (w->flags & (UI_WF_CRITICAL | UI_WF_MODAL)) &&
                 !(w->flags & UI_WF_SYS_CRITICAL)) {
                 ui_win_t *pw = win_get(w->parent);
@@ -2102,11 +2245,13 @@ int ui_win_resize(int win, int new_w, int new_h)
     win_damage_rect(w, &old_r);
     w->w = (int16_t)new_w;
     w->h = (int16_t)new_h;
+    w->ext_w = 0;
+    w->ext_h = 0;
     win_clamp_pos(w, w->x, w->y);
     expose_screen_rect(&old_r);
     damage_win(w);
 
-    win_content_screen(w, &c);
+    win_view_screen(w, &c);
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_RESIZE;
     ev.win = (uint16_t)win;
@@ -2132,11 +2277,13 @@ int ui_win_invalidate(int win, const gfx_rect_t *r)
     if (!r) {
         win_mark_dirty(w, &content, 0);
     } else {
-        sr.x = (int16_t)(content.x + r->x);
-        sr.y = (int16_t)(content.y + r->y);
+        gfx_rect_t view;
+        win_view_screen(w, &view);
+        sr.x = (int16_t)(view.x + r->x - w->scroll_x);
+        sr.y = (int16_t)(view.y + r->y - w->scroll_y);
         sr.w = r->w;
         sr.h = r->h;
-        if (!rect_intersect(&sr, &sr, &content))
+        if (!rect_intersect(&sr, &sr, &view))
             return 0;
         win_mark_dirty(w, &sr, 0);
     }
@@ -2344,6 +2491,45 @@ int ui_win_get(int win, ui_win_desc_t *out)
 }
 
 /* Returns content-local rect: (0, 0, content_w, content_h) */
+int ui_win_set_overflow(int win, int mode)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (mode < UI_OVERFLOW_SCROLL || mode > UI_OVERFLOW_CLIP)
+        return -1;
+    if (w->overflow == (uint8_t)mode)
+        return 0;
+    w->overflow = (uint8_t)mode;
+    w->ext_w = 0;
+    w->ext_h = 0;
+    if (mode == UI_OVERFLOW_CLIP) {
+        w->ov_v = 0;
+        w->ov_h = 0;
+        w->scroll_x = 0;
+        w->scroll_y = 0;
+    }
+    damage_win(w);
+    post_redraw();
+    return 0;
+}
+
+int ui_win_set_content_size(int win, int wdt, int hgt)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (wdt < 0) wdt = 0;
+    if (hgt < 0) hgt = 0;
+    w->set_cw = (int16_t)wdt;
+    w->set_ch = (int16_t)hgt;
+    damage_win(w);
+    post_redraw();
+    return 0;
+}
+
 int ui_win_content(int win, gfx_rect_t *out)
 {
     ui_win_t *w = win_get(win);
@@ -2351,7 +2537,7 @@ int ui_win_content(int win, gfx_rect_t *out)
     gfx_rect_t sr;
     if (!w || !out || !cur || w->pid != cur->pid)
         return -1;
-    win_content_screen(w, &sr);
+    win_view_screen(w, &sr);
     out->x = 0;
     out->y = 0;
     out->w = sr.w;
@@ -2386,15 +2572,17 @@ int ui_win_begin_draw(int win)
 
     if (!w || !cur || w->pid != cur->pid || w->minimized || w->shaded)
         return -1;
-    win_content_screen(w, &sr);
+    win_view_screen(w, &sr);
     if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
     ui_gui_lock();
+    gfx_extent_begin();
     g_draw_preserve = 0;
     if (ui_client_cur() && ui_client_cur()->redraw_live) {
         /* Automatically skip windows that have no dirty region! */
         if (!w->dirty_on) {
+            gfx_extent_end(0);
             ui_gui_unlock();
             return -1;
         }
@@ -2404,6 +2592,7 @@ int ui_win_begin_draw(int win)
         if (g_piece_n <= 0 || !apply_draw_piece(win)) {
             w->dirty_on = 0;
             w->chrome_dirty = 0;
+            gfx_extent_end(0);
             ui_gui_unlock();
             return -1;
         }
@@ -2415,6 +2604,7 @@ int ui_win_begin_draw(int win)
     g_piece_i = 0;
     g_draw_win = win;
     if (g_piece_n <= 0 || !apply_draw_piece(win)) {
+        gfx_extent_end(0);
         ui_gui_unlock();
         return -1;
     }
@@ -2435,7 +2625,7 @@ int ui_win_begin_scroll(int win)
     if ((ui_client_cur() && ui_client_cur()->redraw_live) ||
         w->dirty_on || w->chrome_dirty || win_is_dimmed(win))
         return -1;
-    win_content_screen(w, &sr);
+    win_view_screen(w, &sr);
     if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
@@ -2475,6 +2665,122 @@ int ui_win_more_draw(int win)
     return apply_draw_piece(win);
 }
 
+static void win_apply_overflow(int win)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t ext;
+    gfx_rect_t full;
+    gfx_rect_t wa;
+    int had;
+    int ext_w;
+    int ext_h;
+    int need_v;
+    int need_h;
+    int view_w;
+    int view_h;
+    uint8_t old_v;
+    uint8_t old_h;
+
+    if (!w)
+        return;
+    kmemset(&ext, 0, sizeof(ext));
+    had = gfx_extent_end(&ext);
+    if (w->overflow == UI_OVERFLOW_CLIP) {
+        w->ov_v = 0;
+        w->ov_h = 0;
+        w->scroll_x = 0;
+        w->scroll_y = 0;
+        return;
+    }
+
+    if (w->set_cw > 0) {
+        ext.x = 0;
+        ext.w = w->set_cw;
+        had = 1;
+    }
+    if (w->set_ch > 0) {
+        ext.y = 0;
+        ext.h = w->set_ch;
+        had = 1;
+    }
+    if (!had && w->set_cw <= 0 && w->set_ch <= 0)
+        return;
+
+    ext_w = had ? (int)ext.x + (int)ext.w : 0;
+    ext_h = had ? (int)ext.y + (int)ext.h : 0;
+    if (ext.x < 0)
+        ext_w = (int)ext.w;
+    if (ext.y < 0)
+        ext_h = (int)ext.h;
+    w->ext_w = (int16_t)ext_w;
+    w->ext_h = (int16_t)ext_h;
+
+    win_content_screen(w, &full);
+
+    if (w->overflow == UI_OVERFLOW_RESIZE) {
+        int nw = w->w;
+        int nh = w->h;
+        if (ext_w > full.w)
+            nw += ext_w - full.w;
+        if (ext_h > full.h)
+            nh += ext_h - full.h;
+        ui_get_work_area(&wa);
+        win_clamp_size(w, &nw, &nh);
+        if (w->x + nw > wa.x + wa.w)
+            nw = wa.x + wa.w - w->x;
+        if (w->y + nh > wa.y + wa.h)
+            nh = wa.y + wa.h - w->y;
+        if (nw > w->w || nh > w->h) {
+            gfx_rect_t old_r;
+            win_damage_rect(w, &old_r);
+            w->w = (int16_t)nw;
+            w->h = (int16_t)nh;
+            expose_screen_rect(&old_r);
+            damage_win(w);
+            post_redraw();
+            win_content_screen(w, &full);
+            if (ext_w <= full.w && ext_h <= full.h) {
+                w->ov_v = 0;
+                w->ov_h = 0;
+                return;
+            }
+        } else if (ext_w <= full.w && ext_h <= full.h) {
+            w->ov_v = 0;
+            w->ov_h = 0;
+            return;
+        }
+        /* Could not grow enough: fall through to scrollbars. */
+    }
+
+    view_w = full.w;
+    view_h = full.h;
+    /* Focus rings and 1px frames sit a couple of pixels outside widgets.
+     * Treat only real overflow as needing bars. */
+    need_v = ext_h > view_h + 3;
+    need_h = ext_w > view_w + 3;
+    if (need_v)
+        view_w -= UI_SCROLLBAR_W;
+    if (need_h)
+        view_h -= UI_SCROLLBAR_W;
+    if (ext_h > view_h + 3)
+        need_v = 1;
+    if (ext_w > view_w + 3)
+        need_h = 1;
+    if (view_w < 8) need_v = 0;
+    if (view_h < 8) need_h = 0;
+
+    old_v = w->ov_v;
+    old_h = w->ov_h;
+    w->ov_v = (uint8_t)need_v;
+    w->ov_h = (uint8_t)need_h;
+    win_sync_overflow_sb(w);
+    if (old_v != w->ov_v || old_h != w->ov_h) {
+        w->chrome_dirty = 1;
+        damage_win(w);
+        post_redraw();
+    }
+}
+
 void ui_win_end_draw(void)
 {
     int p;
@@ -2490,6 +2796,20 @@ void ui_win_end_draw(void)
                          g_pieces[p].w, g_pieces[p].h);
         }
     }
+    if (w)
+        win_apply_overflow(g_draw_win);
+    if (w)
+        win_draw_overflow_bars(w);
+
+    if (w && (w->ov_v || w->ov_h)) {
+        gfx_rect_t vr, hr;
+        win_ov_bar_rects(w, &vr, &hr);
+        if (w->ov_v)
+            gfx_queue_present(vr.x, vr.y, vr.w, vr.h);
+        if (w->ov_h)
+            gfx_queue_present(hr.x, hr.y, hr.w, hr.h);
+    }
+
     /* Queue drawn pieces for single atomic frame commit */
     if (g_draw_preserve) {
         gfx_rect_t dirty_r;
@@ -2992,9 +3312,70 @@ static void to_content_coords(int win, int16_t sx, int16_t sy, int16_t *lx, int1
         *ly = sy;
         return;
     }
-    win_content_screen(w, &sr);
-    *lx = (int16_t)(sx - sr.x);
-    *ly = (int16_t)(sy - sr.y);
+    win_view_screen(w, &sr);
+    *lx = (int16_t)(sx - sr.x + w->scroll_x);
+    *ly = (int16_t)(sy - sr.y + w->scroll_y);
+}
+
+static int pt_in_r(const gfx_rect_t *r, int16_t x, int16_t y)
+{
+    return r && x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+}
+
+static int win_overflow_mouse(int win, int16_t x, int16_t y, uint16_t buttons, int type)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t vr, hr;
+    ui_event_t ev;
+    int hit_v;
+    int hit_h;
+    int changed = 0;
+
+    if (!w || (!w->ov_v && !w->ov_h && g_ov_win != win))
+        return 0;
+    win_ov_bar_rects(w, &vr, &hr);
+    win_sync_overflow_sb(w);
+    hit_v = w->ov_v && pt_in_r(&vr, x, y);
+    hit_h = w->ov_h && pt_in_r(&hr, x, y);
+    if (g_ov_win != win && !hit_v && !hit_h)
+        return 0;
+
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = (uint16_t)type;
+    ev.win = (uint16_t)win;
+    ev.x = x;
+    ev.y = y;
+    ev.buttons = buttons;
+
+    if (g_ov_win == win) {
+        if (g_ov_horiz)
+            changed = ui_scrollbar_event(&hr, &w->sb_h, &ev);
+        else
+            changed = ui_scrollbar_event(&vr, &w->sb_v, &ev);
+    } else if (hit_v) {
+        g_ov_horiz = 0;
+        changed = ui_scrollbar_event(&vr, &w->sb_v, &ev);
+    } else {
+        g_ov_horiz = 1;
+        changed = ui_scrollbar_event(&hr, &w->sb_h, &ev);
+    }
+
+    if (type == UI_EV_MOUSE_DOWN)
+        g_ov_win = win;
+    if (type == UI_EV_MOUSE_UP) {
+        g_ov_win = 0;
+        g_sb_hold_win = 0;
+    } else {
+        g_sb_hold_win = win;
+    }
+
+    w->scroll_y = (int16_t)w->sb_v.pos;
+    w->scroll_x = (int16_t)w->sb_h.pos;
+    if (changed) {
+        damage_win(w);
+        post_redraw();
+    }
+    return 1;
 }
 
 static void handle_title_btn_action(int win, int btn, int16_t x, int16_t y)
@@ -3687,8 +4068,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (moved && !g_drag_win && !g_resize_win) {
         ui_win_t *hw = win_get(win);
-        if (hw && hit_grow(hw, x, y))
-            ui_set_cursor(UI_CURSOR_RESIZE_D);
+        int edges = hw ? hit_resize(hw, x, y) : 0;
+        if (edges)
+            ui_set_cursor(resize_cursor_for_edges(edges));
         else if (cursor_get_shape() == UI_CURSOR_RESIZE_D ||
                  cursor_get_shape() == UI_CURSOR_RESIZE_H ||
                  cursor_get_shape() == UI_CURSOR_RESIZE_V)
@@ -3696,7 +4078,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
     }
 
     if (moved) {
-        if (g_drag_win && (buttons & 1)) {
+        if (g_ov_win) {
+            win_overflow_mouse(g_ov_win, x, y, buttons, UI_EV_MOUSE_MOVE);
+        } else if (g_drag_win && (buttons & 1)) {
             ui_win_t *w = win_get(g_drag_win);
             int16_t nx, ny;
             if (w) {
@@ -3711,15 +4095,46 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
         } else if (g_resize_win && (buttons & 1)) {
             ui_win_t *w = win_get(g_resize_win);
             if (w) {
-                int nw = (x - w->x) + g_drag_dx;
-                int nh = (y - w->y) + g_drag_dy;
+                int nx = w->x;
+                int ny = w->y;
+                int nw = w->w;
+                int nh = w->h;
+                int right = w->x + w->w;
+                int bot = w->y + w->h;
                 gfx_rect_t wa;
+                if (g_resize_edges & RSZ_R)
+                    nw = (x - w->x) + g_drag_dx;
+                if (g_resize_edges & RSZ_B)
+                    nh = (y - w->y) + g_drag_dy;
+                if (g_resize_edges & RSZ_L) {
+                    nx = x - g_drag_dx;
+                    nw = right - nx;
+                }
+                if (g_resize_edges & RSZ_T) {
+                    ny = y - g_drag_dy;
+                    nh = bot - ny;
+                }
                 ui_get_work_area(&wa);
                 win_clamp_size(w, &nw, &nh);
-                if (w->x + nw > wa.x + wa.w) nw = wa.x + wa.w - w->x;
-                if (w->y + nh > wa.y + wa.h) nh = wa.y + wa.h - w->y;
-                if ((int16_t)nw != g_drag_w || (int16_t)nh != g_drag_h) {
+                if (g_resize_edges & RSZ_L)
+                    nx = right - nw;
+                if (g_resize_edges & RSZ_T)
+                    ny = bot - nh;
+                if (nx < wa.x) {
+                    nw -= wa.x - nx;
+                    nx = wa.x;
+                }
+                if (ny < wa.y) {
+                    nh -= wa.y - ny;
+                    ny = wa.y;
+                }
+                if (nx + nw > wa.x + wa.w) nw = wa.x + wa.w - nx;
+                if (ny + nh > wa.y + wa.h) nh = wa.y + wa.h - ny;
+                if ((int16_t)nx != g_drag_x || (int16_t)ny != g_drag_y ||
+                    (int16_t)nw != g_drag_w || (int16_t)nh != g_drag_h) {
                     drag_erase_outline();
+                    g_drag_x = (int16_t)nx;
+                    g_drag_y = (int16_t)ny;
                     g_drag_w = (int16_t)nw;
                     g_drag_h = (int16_t)nh;
                     drag_draw_outline();
@@ -3801,15 +4216,18 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         g_armed_win = win;
                         g_armed_btn = btn;
                         invert_armed_btn(win, btn);
-                    } else if (hit_grow(w, x, y)) {
+                    } else if (hit_resize(w, x, y)) {
                         g_resize_win = win;
-                        g_drag_dx = (int16_t)((w->x + w->w) - x);
-                        g_drag_dy = (int16_t)((w->y + w->h) - y);
+                        g_resize_edges = hit_resize(w, x, y);
+                        g_drag_dx = (int16_t)((g_resize_edges & RSZ_L) ? (x - w->x) : ((w->x + w->w) - x));
+                        g_drag_dy = (int16_t)((g_resize_edges & RSZ_T) ? (y - w->y) : ((w->y + w->h) - y));
                         g_drag_x = w->x;
                         g_drag_y = w->y;
                         g_drag_w = w->w;
                         g_drag_h = w->h;
                         drag_draw_outline();
+                    } else if (win_overflow_mouse(win, x, y, buttons, UI_EV_MOUSE_DOWN)) {
+                        g_implicit_cap = win;
                     } else if (menu_strip_index_at(w, win, x, y) >= 0) {
                         int midx = menu_strip_index_at(w, win, x, y);
                         menu_open_dropdown(win, midx);
@@ -3935,21 +4353,30 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         post_redraw();
                     }
                 }
+            } else if (g_ov_win) {
+                win_overflow_mouse(g_ov_win, x, y, buttons, UI_EV_MOUSE_UP);
+                g_implicit_cap = 0;
             } else if (g_resize_win) {
                 ui_win_t *w = win_get(g_resize_win);
                 int rw = g_resize_win;
                 drag_erase_outline();
                 g_resize_win = 0;
-                if (w && (w->w != g_drag_w || w->h != g_drag_h)) {
+                g_resize_edges = 0;
+                if (w && (w->x != g_drag_x || w->y != g_drag_y ||
+                          w->w != g_drag_w || w->h != g_drag_h)) {
                     gfx_rect_t old_r;
                     gfx_rect_t c;
                     win_damage_rect(w, &old_r);
                     w->maximized = 0;
+                    w->x = g_drag_x;
+                    w->y = g_drag_y;
                     w->w = g_drag_w;
                     w->h = g_drag_h;
+                    w->ext_w = 0;
+                    w->ext_h = 0;
                     expose_screen_rect(&old_r);
                     damage_win(w);
-                    win_content_screen(w, &c);
+                    win_view_screen(w, &c);
                     kmemset(&ev, 0, sizeof(ev));
                     ev.type = UI_EV_RESIZE;
                     ev.win = (uint16_t)rw;

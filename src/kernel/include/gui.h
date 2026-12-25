@@ -134,6 +134,8 @@ int      ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_ev
 int      ui_w_pages_set(ui_pages_t *p, int idx);
 void     ui_sb_repeat_tick(void);
 int      ui_set_cursor(int shape);
+int      ui_win_set_overflow(int win, int mode);
+int      ui_win_set_content_size(int win, int w, int h);
 int      ui_clip_set(const ui_clip_req_t *req);
 int      ui_clip_get(ui_clip_req_t *req);
 int      ui_clip_has(int mime);
@@ -187,8 +189,12 @@ void     cursor_unshield(int shielded);
 void     cursor_vbl(void);
 bool     cursor_visible(void);
 void     cursor_enable(bool on);
+void     cursor_repair(void);
 int      cursor_set_shape(int shape);
 int      cursor_get_shape(void);
+void     gfx_extent_begin(void);
+int      gfx_extent_end(gfx_rect_t *out);
+void     gfx_extent_enable(int on);
 
 void     fb_console_suspend(void);
 void     fb_console_resume(void);

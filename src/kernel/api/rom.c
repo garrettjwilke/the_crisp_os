@@ -203,6 +203,8 @@ bool rom_load_arrow(uint16_t ink[16], uint16_t mask[16],
     uint32_t size = rom_bytes();
     uint32_t i;
     int row;
+    static uint32_t cached_off;
+    static int cached; /* 0 unknown, 1 found, -1 missing */
     /* Standard arrow lives in the ROM image, not as a CURS resource. */
     static const uint8_t pat[8] = {
         0x00, 0x00, 0x40, 0x00, 0x60, 0x00, 0x70, 0x00
@@ -210,6 +212,12 @@ bool rom_load_arrow(uint16_t ink[16], uint16_t mask[16],
 
     if (size < 68UL)
         return false;
+    if (cached < 0)
+        return false;
+    if (cached > 0) {
+        i = cached_off;
+        goto copy;
+    }
     for (i = 0; i + 68UL <= size; i++) {
         int match = 1;
         int b;
@@ -221,17 +229,23 @@ bool rom_load_arrow(uint16_t ink[16], uint16_t mask[16],
         }
         if (!match)
             continue;
-        for (row = 0; row < 16; row++) {
-            ink[row] = rom_rd16(r + i + (uint32_t)row * 2U);
-            mask[row] = rom_rd16(r + i + 32U + (uint32_t)row * 2U);
-        }
-        if (hoty)
-            *hoty = rom_rdi16(r + i + 64U);
-        if (hotx)
-            *hotx = rom_rdi16(r + i + 66U);
-        return mask[0] != 0;
+        cached_off = i;
+        cached = 1;
+        goto copy;
     }
+    cached = -1;
     return false;
+
+copy:
+    for (row = 0; row < 16; row++) {
+        ink[row] = rom_rd16(r + i + (uint32_t)row * 2U);
+        mask[row] = rom_rd16(r + i + 32U + (uint32_t)row * 2U);
+    }
+    if (hoty)
+        *hoty = rom_rdi16(r + i + 64U);
+    if (hotx)
+        *hotx = rom_rdi16(r + i + 66U);
+    return mask[0] != 0;
 }
 
 bool rom_load_curs(int16_t id, uint16_t ink[16], uint16_t mask[16],
