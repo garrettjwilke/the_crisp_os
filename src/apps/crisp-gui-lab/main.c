@@ -236,24 +236,29 @@ static void draw_main_window(void)
     }
 
     do {
-        int sep_top = g_m.header_font_h + g_m.pad;
-        int status_y = c.h - g_m.font_h;
-        int sep_bot = status_y - g_m.pad;
+        gfx_rect_t rem = c;
+        gfx_rect_t hdr_r = gfx_rect_split_top(&rem, g_m.header_font_h + g_m.pad, 1 + g_m.pad);
+        gfx_rect_t status_r = gfx_rect_split_bottom(&rem, g_m.font_h, g_m.pad + 1);
+        int sep_top = hdr_r.y + g_m.header_font_h + g_m.pad;
+        int sep_bot = status_r.y - g_m.pad;
 
         gfx_draw_header(0, 0, "Window type testbed");
         gfx_separator(0, sep_top, c.w, GFX_SEP_GRAY);
 
-        for (i = 0; i < LAUNCHER_COUNT; i++) {
-            gfx_rect_t br;
-            uint32_t fl = (g_pressed_btn == i) ? UI_BUTTON_PRESSED : 0;
-            if (g_wins[i] > 0)
-                fl |= UI_BUTTON_DEFAULT;
-            launcher_btn_rect(&c, i, &br);
-            ui_draw_button(&br, g_labels[i], fl);
+        if (gfx_push_clip(&rem) == 0) {
+            for (i = 0; i < LAUNCHER_COUNT; i++) {
+                gfx_rect_t br;
+                uint32_t fl = (g_pressed_btn == i) ? UI_BUTTON_PRESSED : 0;
+                if (g_wins[i] > 0)
+                    fl |= UI_BUTTON_DEFAULT;
+                launcher_btn_rect(&c, i, &br);
+                ui_draw_button(&br, g_labels[i], fl);
+            }
+            gfx_pop_clip();
         }
 
         gfx_separator(0, sep_bot, c.w, GFX_SEP_H);
-        gfx_draw_text(0, status_y, g_status);
+        gfx_draw_text(0, status_r.y, g_status);
     } while (ui_win_more_draw(g_main));
     ui_win_end_draw();
 }

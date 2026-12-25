@@ -3617,11 +3617,22 @@ void ui_proc_exit(uint16_t pid)
     fb_console_set_cursor(true);
 }
 
+static void win_adjust_for_menu_strip(ui_win_t *w, int had_strip, int now_strip)
+{
+    int delta;
+    if (!w || had_strip == now_strip || (w->flags & UI_WF_RESIZABLE) || w->shaded)
+        return;
+    delta = now_strip ? (UI_MENU_H + 1) : -(UI_MENU_H + 1);
+    if ((int)w->h + delta >= 40)
+        w->h = (int16_t)(w->h + delta);
+}
+
 static int menu_show_internal(int win, int visible)
 {
     ui_win_t *w = win_get(win);
     ui_win_menus_t *m = win_menus(w);
     gfx_rect_t old_r;
+    int had_strip;
 
     if (!w || !m || m->nmenus == 0)
         return -1;
@@ -3632,8 +3643,10 @@ static int menu_show_internal(int win, int visible)
         return 0;
     if (g_menu_open && g_menu_win == win)
         menu_close();
+    had_strip = win_menu_visible(w);
     win_damage_rect(w, &old_r);
     m->visible = (uint8_t)visible;
+    win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
     expose_screen_rect(&old_r);
     damage_win(w);
     post_content_resize(win);
@@ -3674,6 +3687,7 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
     if (nmenus == 0) {
         win_damage_rect(w, &old_r);
         menu_free_win(win);
+        win_adjust_for_menu_strip(w, had_strip, 0);
         expose_screen_rect(&old_r);
         damage_win(w);
         if (had_strip)
@@ -3715,6 +3729,7 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
     }
 
     win_damage_rect(w, &old_r);
+    win_adjust_for_menu_strip(w, had_strip, win_menu_visible(w));
     expose_screen_rect(&old_r);
     damage_win(w);
     if (had_strip != win_menu_visible(w))
