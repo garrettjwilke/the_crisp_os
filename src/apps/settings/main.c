@@ -160,10 +160,29 @@ static void draw_page(const gfx_rect_t *page)
         break;
     case PG_DOCK:
         gfx_draw_header(page->x, page->y + y, "Dock icons");
-        y += g_m.header_font_h + 8;
+        y += g_m.header_font_h + 6;
         draw_radio(page->x, page->y + y, "32 x 32", 32, (int16_t)g_prefs.dock_icon);
-        y += 18;
+        y += 16;
         draw_radio(page->x, page->y + y, "16 x 16", 16, (int16_t)g_prefs.dock_icon);
+        y += 22;
+        gfx_draw_header(page->x, page->y + y, "Edit button");
+        y += g_m.header_font_h + 6;
+        draw_radio(page->x, page->y + y, "Left", 0, (int16_t)g_prefs.dock_edit_side);
+        y += 16;
+        draw_radio(page->x, page->y + y, "Right", 1, (int16_t)g_prefs.dock_edit_side);
+        y += 22;
+        gfx_draw_header(page->x, page->y + y, "Auto-hide");
+        y += g_m.header_font_h + 6;
+        draw_check(page->x, page->y + y, "Smart auto-hide", g_prefs.dock_autohide);
+        y += 18;
+        if (g_prefs.dock_autohide) {
+            static const char *delays[] = { "Fast (1s)", "Normal (2s)", "Slow (3s)" };
+            for (i = 0; i < 3; i++) {
+                draw_radio(page->x + 12, page->y + y, delays[i], (int16_t)i,
+                           (int16_t)g_prefs.dock_autohide_delay);
+                y += 16;
+            }
+        }
         break;
     case PG_WIN:
         gfx_draw_header(page->x, page->y + y, "Title buttons");
@@ -298,14 +317,38 @@ static void click_page(const gfx_rect_t *page, int x, int y)
         }
         break;
     case PG_DOCK:
-        y0 = 4 + g_m.header_font_h + 8;
-        i = hit_radio_col(page, x, y, y0, 2, 18);
+        y0 = 4 + g_m.header_font_h + 6;
+        i = hit_radio_col(page, x, y, y0, 2, 16);
         if (i == 0)
             g_prefs.dock_icon = 32;
         else if (i == 1)
             g_prefs.dock_icon = 16;
-        if (i >= 0)
+        if (i >= 0) {
             save_prefs();
+            break;
+        }
+        y0 += 16 + 22 + g_m.header_font_h + 6;
+        i = hit_radio_col(page, x, y, y0, 2, 16);
+        if (i >= 0) {
+            g_prefs.dock_edit_side = i;
+            save_prefs();
+            break;
+        }
+        y0 += 16 + 22 + g_m.header_font_h + 6;
+        if (y >= page->y + y0 && y < page->y + y0 + 14 &&
+            x >= page->x && x < page->x + page->w) {
+            g_prefs.dock_autohide = !g_prefs.dock_autohide;
+            save_prefs();
+            break;
+        }
+        if (g_prefs.dock_autohide) {
+            y0 += 18;
+            i = hit_radio_col(page, x, y, y0, 3, 16);
+            if (i >= 0) {
+                g_prefs.dock_autohide_delay = i;
+                save_prefs();
+            }
+        }
         break;
     case PG_WIN:
         y0 = 4 + g_m.header_font_h + 8;

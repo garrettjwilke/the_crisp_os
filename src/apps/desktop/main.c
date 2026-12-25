@@ -17,6 +17,7 @@
 int g_desk;
 int g_dock;
 int g_launch;
+int g_apps_win;
 int g_quit;
 crisp_desk_prefs_t g_prefs;
 ui_metrics_t g_m;
@@ -167,18 +168,23 @@ void desk_launch_path(const char *path, const char *name)
 void desk_prefs_reload(int apply_theme)
 {
     int old_icon = g_prefs.dock_icon;
+    int old_hide = g_prefs.dock_autohide;
     crisp_desk_prefs_load(&g_prefs);
     if (apply_theme)
         crisp_desk_prefs_apply(&g_prefs);
     g_prefs_mtime = prefs_mtime();
     if (g_dock > 0 && old_icon != g_prefs.dock_icon) {
+        apps_popup_close();
+        ui_float_label_hide();
         ui_win_destroy(g_dock);
         g_dock = 0;
         dock_create();
+    } else if (g_dock > 0 && old_hide != g_prefs.dock_autohide) {
+        dock_autohide_apply();
     }
     if (g_desk > 0)
         ui_win_invalidate(g_desk, 0);
-    if (g_dock > 0)
+    if (g_dock > 0 && !dock_is_hidden())
         ui_win_invalidate(g_dock, 0);
 }
 
@@ -258,6 +264,8 @@ static void draw_all(void)
             desk_draw();
         else if (ids[i] == g_dock)
             dock_draw();
+        else if (ids[i] == g_apps_win)
+            apps_popup_draw();
         else if (ids[i] == g_launch)
             launch_draw();
     }
@@ -325,6 +333,8 @@ int main(int argc, char **argv)
                     ui_win_invalidate(g_desk, &cr);
                 }
                 ui_timer_set(g_desk, DESK_TIMER_CLOCK, 15000);
+            } else if (ev.key == DESK_TIMER_AUTOHIDE) {
+                dock_autohide_tick();
             }
             continue;
         }
@@ -338,6 +348,13 @@ int main(int argc, char **argv)
             draw_all();
             continue;
         }
+        if (apps_popup_is_open() &&
+            (ev.win == (uint16_t)g_apps_win || ev.type == UI_EV_KEY)) {
+            apps_popup_event(&ev);
+            if (!apps_popup_is_open() && g_dock > 0 && !dock_is_hidden())
+                ui_win_invalidate(g_dock, 0);
+            continue;
+        }
         if (ev.win == (uint16_t)g_dock) {
             dock_event(&ev);
             continue;
@@ -349,6 +366,8 @@ int main(int argc, char **argv)
             g_quit = 1;
     }
 
+    apps_popup_close();
+    ui_float_label_hide();
     launch_close();
     ui_shutdown();
     return 0;

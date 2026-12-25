@@ -757,6 +757,17 @@ int ui_win_xor_rect(int win, const gfx_rect_t *r)
     return (int)api_call2(API_UI_WIN_XOR_RECT, (uint32_t)win, (uint32_t)(uintptr_t)r);
 }
 
+int ui_float_label_show(int cx, int bottom_y, const char *text)
+{
+    return (int)api_call3(API_UI_FLOAT_LABEL_SHOW, (uint32_t)cx, (uint32_t)bottom_y,
+                          (uint32_t)(uintptr_t)text);
+}
+
+int ui_float_label_hide(void)
+{
+    return (int)api_call0(API_UI_FLOAT_LABEL_HIDE);
+}
+
 int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
 {
     return (int)api_call3(API_UI_WIN_SET_CTX, (uint32_t)win,

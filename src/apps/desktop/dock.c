@@ -1,13 +1,21 @@
-/* desktop dock: NugDesk-style strip, hover label, and pin editing */
+/* desktop dock: compact strip, floating labels, tiny edit button, smart autohide */
 #include "desktop.h"
+#include <gen_icons.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
-#define DOCK_PAD 4
-#define DOCK_GAP 2
-#define DOCK_PICK_ROWS 8
-#define DOCK_PICK_MAX CRISP_APP_MAX
+#define DOCK_PAD        4
+#define DOCK_GAP        2
+#define DOCK_SEP_W      7
+#define DOCK_EDIT_W     12
+#define DOCK_PICK_ROWS  8
+#define DOCK_PICK_MAX   CRISP_APP_MAX
+#define DOCK_POLL_MS    120
+
+#define HOT_NONE        (-1)
+#define HOT_APPS        (-2)
+#define HOT_EDIT        (-3)
 
 static dock_ent_t g_ents[CRISP_DOCK_MAX + 8];
 static int g_nents;
@@ -22,8 +30,8 @@ static int g_add_at = -1;
 static crisp_app_ent_t g_pick[DOCK_PICK_MAX];
 static int g_pick_n;
 static int g_pick_top;
-static int g_hot = -1;
-static int g_held = -1;
+static int g_hot = HOT_NONE;
+static int g_held = HOT_NONE;
 static int g_drag = -1;
 static int g_drag_over = -1;
 static int g_dock_w;
@@ -35,6 +43,9 @@ static int g_font_h;
 static int g_last_cursor = -1;
 static uint8_t g_pin_avail[CRISP_DOCK_MAX];
 static int g_run_sig;
+static int g_dock_hidden;
+static int g_away_ms;
+static int g_watch_on;
 
 static int font_h(void)
 {
@@ -47,6 +58,8 @@ static int font_h(void)
 
 static int label_h(void)
 {
+    if (!g_edit)
+        return 0;
     return font_h() + 6;
 }
 
@@ -76,29 +89,27 @@ static int icons_width(void)
 {
     int n = slot_count();
     int cell = cell_span();
-    return DOCK_PAD * 2 + n * cell + (n - 1) * DOCK_GAP;
+    int apps_w = n * cell + (n - 1) * DOCK_GAP;
+    if (g_edit)
+        return DOCK_PAD * 2 + apps_w;
+    /* Normal compact strip: [All Apps] | [apps...] | [tiny Edit] */
+    return DOCK_PAD * 2 + cell + DOCK_SEP_W + apps_w + DOCK_SEP_W + DOCK_EDIT_W;
 }
 
 static int label_width(void)
 {
     int w = icons_width();
-    int i;
-    int btns = g_edit ? btn_w("Cancel") + 4 + btn_w("Save") : btn_w("Edit") + 10;
-    int n = g_edit ? g_nedit : g_nents;
-
-    for (i = 0; i < n; i++) {
-        int tw = gfx_measure_text(g_ents[i].name) + 12 + btns;
-        if (tw > w)
-            w = tw;
-    }
-    if (!g_edit && w < btn_w("Edit") + 8)
-        w = btn_w("Edit") + 8;
     if (g_edit) {
+        int i;
+        int btns = btn_w("Cancel") + 4 + btn_w("Save");
         int need = btn_w("Move Left") + btn_w("Move Right") + btn_w("Remove") + 28;
+        for (i = 0; i < g_nedit; i++) {
+            int tw = gfx_measure_text(g_ents[i].name) + 12 + btns;
+            if (tw > w)
+                w = tw;
+        }
         if (need > w)
             w = need;
-        if (w < icons_width())
-            w = icons_width();
     }
     if (w > g_fb.width - 4)
         w = g_fb.width - 4;
@@ -135,6 +146,40 @@ int dock_height(void)
 int dock_width(void)
 {
     return label_width();
+}
+
+int dock_is_hidden(void)
+{
+    return g_dock_hidden;
+}
+
+void dock_geom(int *x, int *y, int *w, int *h)
+{
+    if (x) *x = g_dock_x;
+    if (y) *y = (int)g_fb.height - g_dock_h;
+    if (w) *w = g_dock_w;
+    if (h) *h = g_dock_h;
+}
+
+static void sync_watch_timer(void)
+{
+    int want = (g_prefs.dock_autohide || g_hot != HOT_NONE) && g_desk > 0;
+    if (want && !g_watch_on) {
+        g_watch_on = 1;
+        ui_timer_set(g_desk, DESK_TIMER_AUTOHIDE, DOCK_POLL_MS);
+    } else if (!want && g_watch_on) {
+        g_watch_on = 0;
+        ui_timer_cancel(g_desk, DESK_TIMER_AUTOHIDE);
+    }
+}
+
+static int autohide_delay_ms(void)
+{
+    if (g_prefs.dock_autohide_delay == 0)
+        return 1000;
+    if (g_prefs.dock_autohide_delay == 2)
+        return 3000;
+    return 2000;
 }
 
 static const char *base_name(const char *path)
@@ -200,10 +245,11 @@ static void load_pins_once(void)
         return;
     g_npins = crisp_dock_load(g_pins, CRISP_DOCK_MAX);
     if (g_npins <= 0) {
-        strncpy(g_pins[0], "/bin/settings", CRISP_APP_PATH - 1);
+        strncpy(g_pins[0], "/bin/terminal", CRISP_APP_PATH - 1);
         strncpy(g_pins[1], "/bin/files", CRISP_APP_PATH - 1);
-        strncpy(g_pins[2], "/bin/crisp-gui-lab", CRISP_APP_PATH - 1);
-        g_npins = 3;
+        strncpy(g_pins[2], "/bin/editor", CRISP_APP_PATH - 1);
+        strncpy(g_pins[3], "/bin/settings", CRISP_APP_PATH - 1);
+        g_npins = 4;
         crisp_dock_save(g_pins, g_npins);
     }
     refresh_pin_avail();
@@ -268,10 +314,12 @@ static void dock_sync(void)
         if (any_open)
             g_ents[i].minimized = 0;
     }
-    if (g_hot >= g_nents)
-        g_hot = -1;
+    if (g_hot >= g_nents) {
+        g_hot = HOT_NONE;
+        ui_float_label_hide();
+    }
     if (g_held >= g_nents)
-        g_held = -1;
+        g_held = HOT_NONE;
 }
 
 void dock_rebuild(void)
@@ -283,7 +331,8 @@ void dock_rebuild(void)
     dock_sync();
     if (g_dock > 0) {
         dock_place();
-        if (g_dock_w != old_w || g_dock_h != old_h || g_dock_x != old_x)
+        if (!g_dock_hidden &&
+            (g_dock_w != old_w || g_dock_h != old_h || g_dock_x != old_x))
             ui_win_invalidate(g_dock, 0);
     }
 }
@@ -343,9 +392,14 @@ void dock_place(void)
 void dock_create(void)
 {
     g_font_h = 0;
+    g_dock_hidden = 0;
+    g_away_ms = 0;
+    g_hot = HOT_NONE;
+    g_held = HOT_NONE;
     load_pins_once();
     dock_rebuild();
     dock_place();
+    dock_autohide_apply();
 }
 
 static void content_size(int *cw, int *ch)
@@ -373,6 +427,10 @@ static void label_rect(gfx_rect_t *r)
 {
     gfx_rect_t icons;
     icon_row_rect(&icons);
+    if (!label_h()) {
+        r->x = r->y = r->w = r->h = 0;
+        return;
+    }
     r->x = 0;
     r->y = (int16_t)(icons.y - label_h());
     r->w = icons.w;
@@ -413,8 +471,7 @@ static void add_rect(gfx_rect_t *r)
 static void edit_btn_rect(gfx_rect_t *r)
 {
     gfx_rect_t lab;
-    const char *s = g_edit ? "Save" : "Edit";
-    int w = btn_w(s);
+    int w = btn_w("Save");
     label_rect(&lab);
     r->x = (int16_t)(lab.x + lab.w - 3 - w);
     r->y = (int16_t)(lab.y + 2);
@@ -466,21 +523,54 @@ static int ctrl_btn_rect(int which, gfx_rect_t *out)
     return 0;
 }
 
+static int strip_x0(void)
+{
+    int cw, ch, strip, x0;
+    content_size(&cw, &ch);
+    strip = icons_width();
+    x0 = (cw - strip) / 2;
+    return x0 < 0 ? 0 : x0;
+}
+
+static void all_apps_cell_rect(gfx_rect_t *r)
+{
+    gfx_rect_t row;
+    int icon = g_prefs.dock_icon;
+    int cell = cell_span();
+    int x = strip_x0() + DOCK_PAD;
+    if (g_prefs.dock_edit_side == 0)
+        x += DOCK_EDIT_W + DOCK_SEP_W;
+    icon_row_rect(&row);
+    r->x = (int16_t)(x + (cell - icon) / 2);
+    r->y = (int16_t)(row.y + (row.h - icon) / 2);
+    r->w = (int16_t)icon;
+    r->h = (int16_t)icon;
+}
+
+static void all_apps_slot_rect(gfx_rect_t *r)
+{
+    gfx_rect_t cell;
+    all_apps_cell_rect(&cell);
+    r->x = (int16_t)(cell.x - 2);
+    r->y = (int16_t)(cell.y - 2);
+    r->w = (int16_t)(cell.w + 4);
+    r->h = (int16_t)(cell.h + 4);
+}
+
 static void cell_rect(int i, gfx_rect_t *r)
 {
     gfx_rect_t row;
     int icon = g_prefs.dock_icon;
     int cell = cell_span();
-    int strip = icons_width();
-    int cw, ch;
-    int x0;
+    int base_x = strip_x0() + DOCK_PAD;
 
-    content_size(&cw, &ch);
     icon_row_rect(&row);
-    x0 = (cw - strip) / 2;
-    if (x0 < 0)
-        x0 = 0;
-    r->x = (int16_t)(x0 + DOCK_PAD + i * (cell + DOCK_GAP) + (cell - icon) / 2);
+    if (!g_edit) {
+        if (g_prefs.dock_edit_side == 0)
+            base_x += DOCK_EDIT_W + DOCK_SEP_W;
+        base_x += cell + DOCK_SEP_W;
+    }
+    r->x = (int16_t)(base_x + i * (cell + DOCK_GAP) + (cell - icon) / 2);
     r->y = (int16_t)(row.y + (row.h - icon) / 2);
     r->w = (int16_t)icon;
     r->h = (int16_t)icon;
@@ -494,6 +584,27 @@ static void slot_rect(int i, gfx_rect_t *r)
     r->y = (int16_t)(cell.y - 2);
     r->w = (int16_t)(cell.w + 4);
     r->h = (int16_t)(cell.h + 4);
+}
+
+static void tiny_edit_rect(gfx_rect_t *r)
+{
+    gfx_rect_t row;
+    int x;
+
+    if (g_prefs.dock_edit_side == 0) {
+        x = strip_x0() + DOCK_PAD;
+    } else {
+        int n = slot_count();
+        int cell = cell_span();
+        int apps_w = n * cell + (n - 1) * DOCK_GAP;
+        x = strip_x0() + DOCK_PAD + cell + DOCK_SEP_W + apps_w + DOCK_SEP_W;
+    }
+
+    icon_row_rect(&row);
+    r->x = (int16_t)x;
+    r->y = (int16_t)(row.y + 3);
+    r->w = DOCK_EDIT_W;
+    r->h = (int16_t)(row.h - 6);
 }
 
 static void add_row_rect(int i, gfx_rect_t *r)
@@ -515,25 +626,70 @@ static void draw_plus(int cx, int cy)
     gfx_vline(cx, cy - 5, 11);
 }
 
+static void draw_tiny_edit_glyph(const gfx_rect_t *r)
+{
+    int cx = r->x + r->w / 2;
+    int cy = r->y + r->h / 2;
+    int i;
+    /* Crisp 3-bar/dot compact edit glyph */
+    for (i = -1; i <= 1; i++) {
+        gfx_rect_t dot = { (int16_t)(cx - 1), (int16_t)(cy + i * 4 - 1), 2, 2 };
+        gfx_fill_rect(&dot, GFX_PAT_BLACK);
+    }
+}
+
 static void invalidate_dock(void)
 {
-    if (g_dock > 0)
+    if (g_dock > 0 && !g_dock_hidden)
         ui_win_invalidate(g_dock, 0);
 }
 
-static void invalidate_label_text(void)
+static int hot_rect(int h, gfx_rect_t *r)
 {
-    gfx_rect_t lab, btn, lr;
-    if (g_dock <= 0)
+    if (h == HOT_APPS) {
+        all_apps_slot_rect(r);
+        return 1;
+    }
+    if (h == HOT_EDIT) {
+        tiny_edit_rect(r);
+        return 1;
+    }
+    if (h >= 0 && h < g_nents) {
+        slot_rect(h, r);
+        return 1;
+    }
+    return 0;
+}
+
+static const char *hot_name(int h)
+{
+    if (h == HOT_APPS)
+        return "All Apps";
+    if (h == HOT_EDIT)
+        return "Edit Dock";
+    if (h >= 0 && h < g_nents)
+        return g_ents[h].name;
+    return NULL;
+}
+
+static void show_float_for(int h)
+{
+    gfx_rect_t r;
+    const char *nm;
+    int cx, by;
+
+    if (g_edit || g_dock_hidden || apps_popup_is_open() || h == HOT_NONE) {
+        ui_float_label_hide();
         return;
-    label_rect(&lab);
-    edit_btn_rect(&btn);
-    lr.x = (int16_t)(lab.x + 1);
-    lr.y = (int16_t)(lab.y + 1);
-    lr.w = (int16_t)(btn.x - lab.x - 2);
-    lr.h = (int16_t)(lab.h - 2);
-    if (lr.w > 0 && lr.h > 0)
-        ui_win_invalidate(g_dock, &lr);
+    }
+    nm = hot_name(h);
+    if (!nm || !hot_rect(h, &r)) {
+        ui_float_label_hide();
+        return;
+    }
+    cx = g_dock_x + 1 + r.x + r.w / 2;
+    by = (int)g_fb.height - g_dock_h - 3;
+    ui_float_label_show(cx, by, nm);
 }
 
 static void set_hot(int h)
@@ -546,15 +702,14 @@ static void set_hot(int h)
         return;
     if (!g_edit) {
         gfx_rect_t r;
-        if (old >= 0 && old < g_nents && old != g_held) {
-            slot_rect(old, &r);
-            ui_win_xor_rect(g_dock, &r);
+        if (!g_dock_hidden) {
+            if (old != HOT_NONE && old != g_held && hot_rect(old, &r))
+                ui_win_xor_rect(g_dock, &r);
+            if (h != HOT_NONE && h != g_held && hot_rect(h, &r))
+                ui_win_xor_rect(g_dock, &r);
         }
-        if (h >= 0 && h < g_nents && h != g_held) {
-            slot_rect(h, &r);
-            ui_win_xor_rect(g_dock, &r);
-        }
-        invalidate_label_text();
+        show_float_for(h);
+        sync_watch_timer();
         return;
     }
     invalidate_dock();
@@ -564,9 +719,77 @@ void dock_clear_hot(void)
 {
     if (g_edit)
         return;
-    if (g_hot < 0 && g_held < 0)
+    ui_float_label_hide();
+    if (g_hot == HOT_NONE && g_held == HOT_NONE)
         return;
-    set_hot(-1);
+    set_hot(HOT_NONE);
+}
+
+void dock_autohide_apply(void)
+{
+    g_away_ms = 0;
+    if (!g_prefs.dock_autohide && g_dock_hidden && g_dock > 0) {
+        g_dock_hidden = 0;
+        ui_win_minimize(g_dock, 0);
+        if (g_desk > 0)
+            ui_win_invalidate(g_desk, 0);
+    }
+    sync_watch_timer();
+}
+
+void dock_autohide_tick(void)
+{
+    mouse_state_t ms;
+    int in_dock;
+
+    if (g_dock <= 0)
+        return;
+    if (!g_prefs.dock_autohide && g_hot == HOT_NONE) {
+        sync_watch_timer();
+        return;
+    }
+
+    mouse_get(&ms);
+
+    if (g_dock_hidden) {
+        if (g_prefs.dock_autohide && ms.y >= (int)g_fb.height - 3) {
+            g_dock_hidden = 0;
+            g_away_ms = 0;
+            ui_win_minimize(g_dock, 0);
+        }
+        if (g_watch_on)
+            ui_timer_set(g_desk, DESK_TIMER_AUTOHIDE, DOCK_POLL_MS);
+        return;
+    }
+
+    in_dock = (ms.x >= g_dock_x - 4 && ms.x < g_dock_x + g_dock_w + 4 &&
+               ms.y >= (int)g_fb.height - g_dock_h - 6);
+
+    /* If cursor left the dock (e.g. straight onto an app window), clear hover & floating label */
+    if (!in_dock && g_hot != HOT_NONE && !g_edit && g_held == HOT_NONE) {
+        set_hot(HOT_NONE);
+        if (g_last_cursor != UI_CURSOR_ARROW) {
+            g_last_cursor = UI_CURSOR_ARROW;
+            ui_set_cursor(UI_CURSOR_ARROW);
+        }
+    }
+
+    if (g_prefs.dock_autohide) {
+        if (g_edit || apps_popup_is_open() || g_held != HOT_NONE || in_dock) {
+            g_away_ms = 0;
+        } else {
+            g_away_ms += DOCK_POLL_MS;
+            if (g_away_ms >= autohide_delay_ms()) {
+                dock_clear_hot();
+                g_dock_hidden = 1;
+                g_away_ms = 0;
+                ui_win_minimize(g_dock, 1);
+            }
+        }
+    }
+
+    if (g_watch_on)
+        ui_timer_set(g_desk, DESK_TIMER_AUTOHIDE, DOCK_POLL_MS);
 }
 
 void dock_draw(void)
@@ -576,7 +799,7 @@ void dock_draw(void)
     int icon = g_prefs.dock_icon;
     int fh = font_h();
 
-    if (g_dock <= 0)
+    if (g_dock <= 0 || g_dock_hidden)
         return;
     if (ui_win_begin_draw(g_dock) != 0)
         return;
@@ -634,39 +857,57 @@ void dock_draw(void)
             }
         }
 
-        label_rect(&lab);
-        gfx_fill_rect(&lab, GFX_PAT_WHITE);
-        gfx_frame_rect(&lab);
-        edit_btn_rect(&btn);
-        ui_draw_button(&btn, g_edit ? "Save" : "Edit", 0);
-        if (g_edit) {
+        if (label_h()) {
             gfx_rect_t cb;
+            label_rect(&lab);
+            gfx_fill_rect(&lab, GFX_PAT_WHITE);
+            gfx_frame_rect(&lab);
+            edit_btn_rect(&btn);
+            ui_draw_button(&btn, "Save", 0);
             cancel_btn_rect(&cb);
             ui_draw_button(&cb, "Cancel", 0);
-        }
-        hi = g_edit ? g_sel : (g_held >= 0 ? g_held : g_hot);
-        if (hi >= 0 && hi < g_nents) {
-            int tx1 = btn.x - 4;
-            int lw = tx1 - (lab.x + 4);
-            int tw = gfx_measure_text(g_ents[hi].name);
-            int tx;
-            if (g_edit) {
-                gfx_rect_t cb;
-                cancel_btn_rect(&cb);
-                tx1 = cb.x - 4;
-                lw = tx1 - (lab.x + 4);
+            hi = g_sel;
+            if (hi >= 0 && hi < g_nents) {
+                int tx1 = cb.x - 4;
+                int lw = tx1 - (lab.x + 4);
+                int tw = gfx_measure_text(g_ents[hi].name);
+                int tx;
+                if (lw < 8)
+                    lw = 8;
+                tx = lab.x + 4 + (lw - tw) / 2;
+                if (tx < lab.x + 4)
+                    tx = lab.x + 4;
+                gfx_draw_text(tx, lab.y + 3, g_ents[hi].name);
             }
-            if (lw < 8)
-                lw = 8;
-            tx = lab.x + 4 + (lw - tw) / 2;
-            if (tx < lab.x + 4)
-                tx = lab.x + 4;
-            gfx_draw_text(tx, lab.y + 3, g_ents[hi].name);
         }
 
         icon_row_rect(&icons);
         gfx_fill_rect(&icons, GFX_PAT_WHITE);
         gfx_frame_rect(&icons);
+
+        if (!g_edit) {
+            gfx_rect_t ac, as, er;
+            int sep1_x, sep2_x;
+            all_apps_cell_rect(&ac);
+            all_apps_slot_rect(&as);
+            gfx_draw_icon_size(ac.x, ac.y, &g_icon_apps, icon);
+            if (g_hot == HOT_APPS || g_held == HOT_APPS || apps_popup_is_open())
+                gfx_invert_rect(&as);
+
+            tiny_edit_rect(&er);
+            draw_tiny_edit_glyph(&er);
+            if (g_hot == HOT_EDIT || g_held == HOT_EDIT)
+                gfx_invert_rect(&er);
+
+            sep1_x = as.x + as.w + DOCK_SEP_W / 2;
+            gfx_vline(sep1_x, icons.y + 4, icons.h - 8);
+            if (g_prefs.dock_edit_side == 0)
+                sep2_x = er.x + er.w + DOCK_SEP_W / 2;
+            else
+                sep2_x = er.x - DOCK_SEP_W / 2 - 1;
+            gfx_vline(sep2_x, icons.y + 4, icons.h - 8);
+        }
+
         n = slot_count();
         for (i = 0; i < n; i++) {
             int filled = g_edit ? i < g_nedit : i < g_nents;
@@ -708,14 +949,22 @@ void dock_draw(void)
 
 static int hit_slot(int x, int y)
 {
-    gfx_rect_t row;
+    gfx_rect_t r;
     int i, n = slot_count();
+    if (!g_edit) {
+        all_apps_slot_rect(&r);
+        if (gfx_rect_contains(&r, x, y))
+            return HOT_APPS;
+        tiny_edit_rect(&r);
+        if (gfx_rect_contains(&r, x, y))
+            return HOT_EDIT;
+    }
     for (i = 0; i < n; i++) {
-        slot_rect(i, &row);
-        if (gfx_rect_contains(&row, x, y))
+        slot_rect(i, &r);
+        if (gfx_rect_contains(&r, x, y))
             return i;
     }
-    return -1;
+    return HOT_NONE;
 }
 
 static void pick_build(void)
@@ -747,6 +996,8 @@ static void edit_refresh(void)
 static void edit_enter(void)
 {
     int i;
+    apps_popup_close();
+    ui_float_label_hide();
     for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++)
         strncpy(g_edit_pins[i], g_pins[i], CRISP_APP_PATH - 1);
     g_nedit = g_npins;
@@ -755,8 +1006,8 @@ static void edit_enter(void)
     g_add_at = -1;
     g_pick_n = 0;
     g_pick_top = 0;
-    g_hot = -1;
-    g_held = -1;
+    g_hot = HOT_NONE;
+    g_held = HOT_NONE;
     g_drag = -1;
     g_drag_over = -1;
     edit_refresh();
@@ -777,11 +1028,12 @@ static void edit_exit(int save)
     g_add_at = -1;
     g_pick_n = 0;
     g_pick_top = 0;
-    g_hot = -1;
-    g_held = -1;
+    g_hot = HOT_NONE;
+    g_held = HOT_NONE;
     g_drag = -1;
     g_drag_over = -1;
     ui_capture_release();
+    ui_float_label_hide();
     edit_refresh();
 }
 
@@ -910,11 +1162,12 @@ static void edit_click(int x, int y)
 
 void dock_event(const ui_event_t *ev)
 {
-    gfx_rect_t btn;
     int hit;
 
     if (!ev || ev->win != (uint16_t)g_dock)
         return;
+
+    g_away_ms = 0;
 
     if (g_edit) {
         if (ev->type == UI_EV_MOUSE_MOVE) {
@@ -953,10 +1206,10 @@ void dock_event(const ui_event_t *ev)
 
     hit = hit_slot(ev->x, ev->y);
     if (hit >= g_nents)
-        hit = -1;
+        hit = HOT_NONE;
 
     if (ev->type == UI_EV_MOUSE_MOVE) {
-        int cur = hit >= 0 ? UI_CURSOR_HAND : UI_CURSOR_ARROW;
+        int cur = hit != HOT_NONE ? UI_CURSOR_HAND : UI_CURSOR_ARROW;
         set_hot(hit);
         if (cur != g_last_cursor) {
             g_last_cursor = cur;
@@ -965,9 +1218,13 @@ void dock_event(const ui_event_t *ev)
         return;
     }
     if (ev->type == UI_EV_MOUSE_DOWN) {
-        edit_btn_rect(&btn);
-        if (gfx_rect_contains(&btn, ev->x, ev->y)) {
+        if (hit == HOT_EDIT) {
             edit_enter();
+            return;
+        }
+        if (hit == HOT_APPS) {
+            apps_popup_toggle();
+            invalidate_dock();
             return;
         }
         if (hit >= 0) {
@@ -979,8 +1236,9 @@ void dock_event(const ui_event_t *ev)
     }
     if (ev->type == UI_EV_MOUSE_UP) {
         int i = g_held;
-        g_held = -1;
+        g_held = HOT_NONE;
         if (i >= 0 && hit == i) {
+            ui_float_label_hide();
             if (g_ents[i].running && g_ents[i].pid)
                 ui_app_focus(g_ents[i].pid);
             else if (g_ents[i].avail)

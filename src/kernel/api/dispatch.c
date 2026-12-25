@@ -425,6 +425,11 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_UI_OUTLINE_HIDE:
         ui_outline_hide();
         return 0;
+    case API_UI_FLOAT_LABEL_SHOW:
+        return ui_float_label_show((int)a1, (int)a2, (const char *)(uintptr_t)a3);
+    case API_UI_FLOAT_LABEL_HIDE:
+        ui_float_label_hide();
+        return 0;
     case API_RT_COPY_SEL:
         return rt_copy_selection((rt_doc_t *)(uintptr_t)a1);
     case API_RT_HANDLE_KEY:

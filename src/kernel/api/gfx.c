@@ -40,6 +40,17 @@ static int        g_ext_x0;
 static int        g_ext_y0;
 static int        g_ext_x1;
 static int        g_ext_y1;
+static int        g_draw_front;
+static int        g_fl_shown;
+static int        g_fl_x;
+static int        g_fl_y;
+static int        g_fl_w;
+static int        g_fl_h;
+static char       g_fl_text[32];
+
+static void gfx_float_label_stamp(void);
+static int  gfx_rects_overlap(int ax, int ay, int aw, int ah,
+                              int bx, int by, int bw, int bh);
 
 void gfx_dirty_begin(void)
 {
@@ -133,7 +144,7 @@ static inline void extent_touch(int x, int y, int w, int h)
 /* Active draw target: offscreen backbuffer when enabled, else live framebuffer */
 static inline uint8_t *draw_base(void)
 {
-    return g_back ? g_back : g_fb.base;
+    return (g_back && !g_draw_front) ? g_back : g_fb.base;
 }
 
 void gfx_init(const fb_info_t *fb)
@@ -141,6 +152,7 @@ void gfx_init(const fb_info_t *fb)
     g_fb = *fb;
     g_back = NULL;
     g_back_bytes = 0;
+    g_fl_shown = 0;
     g_snap = NULL;
     g_pq_n = 0;
     g_ox = 0;
@@ -246,9 +258,15 @@ void gfx_present_rect(int x, int y, int w, int h)
     {
         uint16_t sr = irq_save();
         int hit = cursor_present_overlaps(x, y, w, h);
+        int restamp = g_fl_shown &&
+                      gfx_rects_overlap(x, y, w, h, g_fl_x, g_fl_y, g_fl_w, g_fl_h);
+        if (restamp && !hit)
+            hit = cursor_present_overlaps(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
         if (hit)
             cursor_present_hide();
         gfx_copy_present_rect(x, y, w, h);
+        if (restamp)
+            gfx_float_label_stamp();
         if (hit)
             cursor_present_show();
         irq_restore(sr);
@@ -327,15 +345,24 @@ void gfx_flush_present(void)
     {
         uint16_t sr = irq_save();
         int hit = 0;
+        int restamp = 0;
         for (i = 0; i < g_pq_n; i++) {
             if (cursor_present_overlaps(g_pq[i].x, g_pq[i].y,
                                         g_pq[i].w, g_pq[i].h))
                 hit = 1;
+            if (g_fl_shown &&
+                gfx_rects_overlap(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h,
+                                  g_fl_x, g_fl_y, g_fl_w, g_fl_h))
+                restamp = 1;
         }
+        if (restamp && !hit)
+            hit = cursor_present_overlaps(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
         if (hit)
             cursor_present_hide();
         for (i = 0; i < g_pq_n; i++)
             gfx_copy_present_rect(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h);
+        if (restamp)
+            gfx_float_label_stamp();
         if (hit)
             cursor_present_show();
         irq_restore(sr);
@@ -1020,6 +1047,144 @@ void gfx_outline_show(int x, int y, int w, int h)
     ol_invert_frame(x, y, w, h);
     cursor_unshield(sh);
     g_ol_shown = 1;
+}
+
+static int gfx_rects_overlap(int ax, int ay, int aw, int ah,
+                             int bx, int by, int bw, int bh)
+{
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+/* Draw the floating label directly onto g_fb.base (never touching g_back).
+ * Caller must hold irq_save() and have cursor shielded if overlapping. */
+static void gfx_float_label_stamp(void)
+{
+    int saved_ox = g_ox;
+    int saved_oy = g_oy;
+    gfx_rect_t saved_clip = g_clip;
+    int saved_font = g_font_id;
+    int saved_dirty = g_dirty_track;
+    int saved_ext = g_ext_on;
+
+    if (!g_fl_shown || !g_fb.base || !g_fl_text[0])
+        return;
+
+    g_ox = 0;
+    g_oy = 0;
+    g_clip.x = 0;
+    g_clip.y = 0;
+    g_clip.w = (int16_t)g_fb.width;
+    g_clip.h = (int16_t)g_fb.height;
+    g_font_id = UI_FONT_BODY;
+    g_dirty_track = 0;
+    g_ext_on = 0;
+    g_draw_front = 1;
+
+    gfx_fill_rect(g_fl_x, g_fl_y, g_fl_w, g_fl_h, GFX_PAT_WHITE);
+    gfx_frame_rect(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
+    gfx_draw_text(g_fl_x + 4, g_fl_y + 2, g_fl_text, 0);
+
+    g_draw_front = 0;
+    g_ox = saved_ox;
+    g_oy = saved_oy;
+    g_clip = saved_clip;
+    g_font_id = saved_font;
+    g_dirty_track = saved_dirty;
+    g_ext_on = saved_ext;
+}
+
+void gfx_float_label_hide(void)
+{
+    if (!g_fl_shown || !g_fb.base)
+        return;
+    g_fl_shown = 0;
+    if (g_back) {
+        uint16_t sr = irq_save();
+        int hit = cursor_present_overlaps(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
+        if (hit)
+            cursor_present_hide();
+        gfx_copy_present_rect(g_fl_x, g_fl_y, g_fl_w, g_fl_h);
+        if (hit)
+            cursor_present_show();
+        irq_restore(sr);
+    }
+}
+
+void gfx_float_label_show(int cx, int bottom_y, const char *text)
+{
+    int saved_font = g_font_id;
+    int tw, fh, w, h, x, y;
+    int had = 0;
+    int ox = 0, oy = 0, ow = 0, oh = 0;
+    char buf[sizeof(g_fl_text)];
+
+    if (!g_fb.base || !text || !text[0]) {
+        gfx_float_label_hide();
+        return;
+    }
+
+    kstrncpy(buf, text, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+
+    g_font_id = UI_FONT_BODY;
+    tw = gfx_measure_text(buf);
+    fh = gfx_font_height();
+    g_font_id = saved_font;
+    if (fh <= 0)
+        fh = 10;
+
+    w = tw + 8;
+    h = fh + 4;
+    if (w > (int)g_fb.width - 4)
+        w = (int)g_fb.width - 4;
+    x = cx - w / 2;
+    y = bottom_y - h;
+    if (x < 2)
+        x = 2;
+    if (x + w > (int)g_fb.width - 2)
+        x = (int)g_fb.width - 2 - w;
+    if (y < 2)
+        y = 2;
+    if (y + h > (int)g_fb.height - 2)
+        y = (int)g_fb.height - 2 - h;
+
+    if (g_fl_shown && x == g_fl_x && y == g_fl_y && w == g_fl_w && h == g_fl_h &&
+        kstrcmp(buf, g_fl_text) == 0)
+        return;
+
+    if (g_fl_shown) {
+        had = 1;
+        ox = g_fl_x;
+        oy = g_fl_y;
+        ow = g_fl_w;
+        oh = g_fl_h;
+    }
+
+    g_fl_x = x;
+    g_fl_y = y;
+    g_fl_w = w;
+    g_fl_h = h;
+    kstrncpy(g_fl_text, buf, sizeof(g_fl_text) - 1);
+    g_fl_text[sizeof(g_fl_text) - 1] = '\0';
+    g_fl_shown = 1;
+
+    if (g_back) {
+        uint16_t sr = irq_save();
+        int hit = cursor_present_overlaps(x, y, w, h) ||
+                  (had && cursor_present_overlaps(ox, oy, ow, oh));
+        if (hit)
+            cursor_present_hide();
+        if (had)
+            gfx_copy_present_rect(ox, oy, ow, oh);
+        gfx_float_label_stamp();
+        if (hit)
+            cursor_present_show();
+        irq_restore(sr);
+    } else {
+        cursor_lock();
+        gfx_float_label_stamp();
+        cursor_unlock();
+    }
 }
 
 int gfx_font_count(void)

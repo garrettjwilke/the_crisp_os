@@ -168,6 +168,8 @@ int      ui_win_set_drop_enabled(int win, int enabled);
 int      ui_win_accept_drop_mime(int win, const char *mime);
 int      ui_outline_show(int win, const gfx_rect_t *r);
 int      ui_outline_hide(void);
+int      ui_float_label_show(int cx, int bottom_y, const char *text);
+int      ui_float_label_hide(void);
 int      rt_copy_selection(rt_doc_t *doc);
 int      rt_handle_key(rt_doc_t *doc, uint16_t key, uint16_t mods);
 int      rt_search(rt_doc_t *doc, const char *needle);
