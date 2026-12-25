@@ -18,6 +18,8 @@
 #define UI_SLIM_BTN_SIZE    8
 #define UI_CLOSE_INSET      5
 #define UI_BTN_GAP          3
+#define UI_TITLE_BTN_SIDE   0             /* 0 = left, 1 = right */
+#define UI_TITLE_DBLCLICK   1             /* 0 = none, 1 = shade, 2 = maximize */
 #define UI_GROW_SIZE        11
 #define UI_TITLE_INVERT     0             /* plain white title bar */
 #define UI_WIN_DEFAULT_X    48

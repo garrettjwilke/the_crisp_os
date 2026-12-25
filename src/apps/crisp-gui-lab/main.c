@@ -46,6 +46,8 @@ static ui_metrics_t g_m;
 static ui_scrollbar_t g_doc_sb;
 static int g_pressed_btn = -1;
 static int g_modal_pressed = -1; /* 0 = OK, 1 = Cancel */
+static int g_btn_side = UI_TITLE_BTNS_LEFT;
+static int g_side_pressed;
 static char g_status[48] = "Ready (Q or Esc to quit)";
 
 static void set_status(const char *msg)
@@ -196,11 +198,20 @@ static void draw_doc_window(void)
     ui_win_end_draw();
 }
 
+static void settings_side_btn_rect(const gfx_rect_t *c, gfx_rect_t *out)
+{
+    out->x = 0;
+    out->y = (int16_t)(c->h - g_m.button_h);
+    out->w = 160;
+    out->h = (int16_t)g_m.button_h;
+}
+
 static void draw_settings_window(void)
 {
     gfx_rect_t c;
     gfx_rect_t box;
     gfx_rect_t sw;
+    gfx_rect_t sb;
     int i;
     static const uint32_t pats[4] = {
         GFX_PAT_WHITE, GFX_PAT_LTGRAY, GFX_PAT_GRAY, GFX_PAT_DKGRAY
@@ -222,19 +233,24 @@ static void draw_settings_window(void)
         box.x = 0;
         box.y = 26;
         box.w = c.w;
-        box.h = 50;
+        box.h = 44;
         gfx_box(&box, GFX_BOX_INSET, GFX_PAT_LTGRAY);
         gfx_draw_text(8, 34, "Close + Minimize only.");
-        gfx_draw_text(8, 52, "No resize grow box.");
+        gfx_draw_text(8, 50, "No resize grip.");
 
-        gfx_draw_text(0, 86, "Fill patterns:");
+        gfx_draw_text(0, 78, "Fill patterns:");
         for (i = 0; i < 4; i++) {
             sw.x = (int16_t)(i * 34);
-            sw.y = 104;
+            sw.y = 96;
             sw.w = 28;
-            sw.h = 18;
+            sw.h = 16;
             gfx_box(&sw, GFX_BOX_FILL, pats[i]);
         }
+
+        settings_side_btn_rect(&c, &sb);
+        ui_draw_button(&sb,
+                       g_btn_side == UI_TITLE_BTNS_LEFT ? "Title btns: Left" : "Title btns: Right",
+                       g_side_pressed ? UI_BUTTON_PRESSED : 0);
     } while (ui_win_more_draw(g_wins[WT_SETTINGS]));
     ui_win_end_draw();
 }
@@ -461,7 +477,7 @@ static void open_test_window(int wt)
         break;
     case WT_SETTINGS:
         d.type = UI_WIN_SETTINGS;
-        d.x = 180; d.y = 60; d.w = 240; d.h = 175;
+        d.x = 180; d.y = 60; d.w = 240; d.h = 192;
         d.title = "Settings (Fixed)";
         break;
     case WT_MODAL:
@@ -649,11 +665,33 @@ int main(int argc, char **argv)
                     g_modal_pressed = 1;
                     ui_win_invalidate(g_wins[WT_MODAL], &cancel);
                 }
+            } else if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
+                       ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
+                gfx_rect_t sb;
+                settings_side_btn_rect(&c, &sb);
+                if (gfx_rect_contains(&sb, ev.x, ev.y)) {
+                    g_side_pressed = 1;
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &sb);
+                }
             }
             continue;
         }
 
         if (ev.type == UI_EV_MOUSE_UP) {
+            if (g_side_pressed && g_wins[WT_SETTINGS] > 0) {
+                gfx_rect_t sb;
+                g_side_pressed = 0;
+                if (ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
+                    settings_side_btn_rect(&c, &sb);
+                    if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
+                        gfx_rect_contains(&sb, ev.x, ev.y)) {
+                        g_btn_side = (g_btn_side == UI_TITLE_BTNS_LEFT)
+                                     ? UI_TITLE_BTNS_RIGHT : UI_TITLE_BTNS_LEFT;
+                        ui_set_title_btn_side(g_btn_side);
+                    }
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &sb);
+                }
+            }
             if (g_pressed_btn >= 0) {
                 int idx = g_pressed_btn;
                 gfx_rect_t br;

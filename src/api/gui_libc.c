@@ -213,6 +213,16 @@ int ui_get_metrics(ui_metrics_t *out)
     return (int)api_call1(API_UI_GET_METRICS, (uint32_t)(uintptr_t)out);
 }
 
+int ui_set_title_btn_side(int side)
+{
+    return (int)api_call1(API_UI_SET_BTN_SIDE, (uint32_t)side);
+}
+
+int ui_set_title_dblclick(int action)
+{
+    return (int)api_call1(API_UI_SET_DBLCLICK, (uint32_t)action);
+}
+
 int ui_capture_set(int win)
 {
     return (int)api_call1(API_UI_CAPTURE_SET, (uint32_t)win);

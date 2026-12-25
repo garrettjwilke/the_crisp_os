@@ -58,6 +58,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_UI_GET_METRICS:
         ui_get_metrics((ui_metrics_t *)(uintptr_t)a1);
         return 0;
+    case API_UI_SET_BTN_SIDE:
+        return ui_set_title_btn_side((int)a1);
+    case API_UI_SET_DBLCLICK:
+        return ui_set_title_dblclick((int)a1);
     case API_UI_CAPTURE_SET:
         return ui_capture_set((int)a1);
     case API_UI_CAPTURE_REL:

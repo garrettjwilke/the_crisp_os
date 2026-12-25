@@ -92,6 +92,12 @@ static int        g_armed_win;
 static int        g_armed_btn;
 static int        g_flash_win;
 static uint32_t   g_flash_until;
+static int        g_title_btn_side = UI_TITLE_BTN_SIDE;
+static int        g_title_dblclick = UI_TITLE_DBLCLICK;
+static int        g_last_title_win;
+static uint32_t   g_last_title_tick;
+static int16_t    g_last_title_x;
+static int16_t    g_last_title_y;
 static uint16_t   g_last_buttons;
 
 static int        g_redraw_queued;
@@ -130,7 +136,7 @@ static uint32_t default_flags_for_type(uint16_t type)
     switch (type) {
     case UI_WIN_DOCUMENT:
         return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
-               UI_WF_MAX_BTN | UI_WF_SHADE_BTN | UI_WF_RESIZABLE |
+               UI_WF_MAX_BTN | UI_WF_RESIZABLE |
                UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
     case UI_WIN_SETTINGS:
         return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
@@ -320,73 +326,90 @@ static int hit_win(int16_t x, int16_t y)
     return 0;
 }
 
+static int win_has_btn(const ui_win_t *w, int btn)
+{
+    int th = win_title_h(w);
+    switch (btn) {
+    case BTN_CLOSE: return (w->flags & UI_WF_CLOSE_BTN) != 0;
+    case BTN_MIN:   return th > 0 && (w->flags & UI_WF_MIN_BTN) != 0;
+    case BTN_MAX:   return th > 0 && (w->flags & UI_WF_MAX_BTN) != 0;
+    case BTN_SHADE: return th > 0 && (w->flags & UI_WF_SHADE_BTN) != 0;
+    default:        return 0;
+    }
+}
+
+/* Single unified title-bar button layout:
+ * Left side (L->R):  Close, Minimize, Maximize
+ * Right side (L->R): Minimize, Maximize, Close  (R->L: Close, Maximize, Minimize) */
 static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
 {
+    static const int order_left[4]  = { BTN_CLOSE, BTN_MIN, BTN_MAX, BTN_SHADE };
+    static const int order_right[4] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE };
     int th = win_title_h(w);
     int bw = win_border_w(w);
     int sz;
-    int rx;
     int by;
+    int pos;
+    int i;
 
     out->x = out->y = out->w = out->h = 0;
-
-    if (btn == BTN_CLOSE && (w->flags & UI_WF_CLOSE_BTN)) {
-        if (th > 0) {
-            sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
-            out->x = (int16_t)(w->x + bw + UI_CLOSE_INSET);
-            out->y = (int16_t)(w->y + bw + (th - sz) / 2);
-            out->w = (int16_t)sz;
-            out->h = (int16_t)sz;
-        } else {
-            /* Close-only window without title bar: place close button top-right */
-            sz = UI_SLIM_BTN_SIZE + 1;
-            out->x = (int16_t)(w->x + w->w - bw - UI_CLOSE_INSET - sz);
-            out->y = (int16_t)(w->y + bw + UI_CLOSE_INSET);
-            out->w = (int16_t)sz;
-            out->h = (int16_t)sz;
-        }
-        return;
-    }
-
-    if (th <= 0)
+    if (!win_has_btn(w, btn))
         return;
 
-    sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
-    by = w->y + bw + (th - sz) / 2;
-    rx = w->x + w->w - bw - UI_CLOSE_INSET;
+    if (th > 0) {
+        sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+        by = w->y + bw + (th - sz) / 2;
+    } else {
+        sz = UI_SLIM_BTN_SIZE + 1;
+        by = w->y + bw + UI_CLOSE_INSET;
+    }
 
-    if (w->flags & UI_WF_MAX_BTN) {
-        rx -= sz;
-        if (btn == BTN_MAX) {
-            out->x = (int16_t)rx;
-            out->y = (int16_t)by;
-            out->w = (int16_t)sz;
-            out->h = (int16_t)sz;
-            return;
+    if (g_title_btn_side == UI_TITLE_BTNS_RIGHT) {
+        pos = w->x + w->w - bw - UI_CLOSE_INSET;
+        for (i = 0; i < 4; i++) {
+            if (!win_has_btn(w, order_right[i]))
+                continue;
+            pos -= sz;
+            if (order_right[i] == btn) {
+                out->x = (int16_t)pos;
+                out->y = (int16_t)by;
+                out->w = (int16_t)sz;
+                out->h = (int16_t)sz;
+                return;
+            }
+            pos -= UI_BTN_GAP;
         }
-        rx -= UI_BTN_GAP;
-    }
-    if (w->flags & UI_WF_MIN_BTN) {
-        rx -= sz;
-        if (btn == BTN_MIN) {
-            out->x = (int16_t)rx;
-            out->y = (int16_t)by;
-            out->w = (int16_t)sz;
-            out->h = (int16_t)sz;
-            return;
-        }
-        rx -= UI_BTN_GAP;
-    }
-    if (w->flags & UI_WF_SHADE_BTN) {
-        rx -= sz;
-        if (btn == BTN_SHADE) {
-            out->x = (int16_t)rx;
-            out->y = (int16_t)by;
-            out->w = (int16_t)sz;
-            out->h = (int16_t)sz;
-            return;
+    } else {
+        pos = w->x + bw + UI_CLOSE_INSET;
+        for (i = 0; i < 4; i++) {
+            if (!win_has_btn(w, order_left[i]))
+                continue;
+            if (order_left[i] == btn) {
+                out->x = (int16_t)pos;
+                out->y = (int16_t)by;
+                out->w = (int16_t)sz;
+                out->h = (int16_t)sz;
+                return;
+            }
+            pos += sz + UI_BTN_GAP;
         }
     }
+}
+
+static int title_btn_strip_width(const ui_win_t *w)
+{
+    static const int order[4] = { BTN_CLOSE, BTN_MIN, BTN_MAX, BTN_SHADE };
+    int th = win_title_h(w);
+    int sz = (th > 0 && (w->flags & UI_WF_SLIM_TITLE)) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+    int count = 0;
+    int i;
+    for (i = 0; i < 4; i++) {
+        if (win_has_btn(w, order[i]))
+            count++;
+    }
+    if (count == 0)
+        return 0;
+    return UI_CLOSE_INSET + count * sz + (count - 1) * UI_BTN_GAP;
 }
 
 static int hit_title_btn(const ui_win_t *w, int16_t x, int16_t y)
@@ -492,8 +515,8 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int avail;
         int title_w;
         int text_x;
+        int strip_w = title_btn_strip_width(w);
         char clipped[UI_TITLE_MAX + 1];
-        gfx_rect_t br;
 
         if (w->flags & UI_WF_SLIM_TITLE)
             gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_LTGRAY);
@@ -504,27 +527,24 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         else
             gfx_fill_rect(w->x + bw, title_y, w->w - 2 * bw, th, GFX_PAT_WHITE);
 
-        gfx_hline(w->x + bw, title_y + th, w->w - 2 * bw);
+        if (!w->shaded)
+            gfx_hline(w->x + bw, title_y + th, w->w - 2 * bw);
 
-        if (w->flags & UI_WF_CLOSE_BTN) {
-            title_btn_rect(w, BTN_CLOSE, &br);
-            left_x = br.x + br.w + UI_TITLE_PAD_X;
-        }
-        if (w->flags & UI_WF_SHADE_BTN) {
-            title_btn_rect(w, BTN_SHADE, &br);
-            right_x = br.x - UI_TITLE_PAD_X;
-        } else if (w->flags & UI_WF_MIN_BTN) {
-            title_btn_rect(w, BTN_MIN, &br);
-            right_x = br.x - UI_TITLE_PAD_X;
-        } else if (w->flags & UI_WF_MAX_BTN) {
-            title_btn_rect(w, BTN_MAX, &br);
-            right_x = br.x - UI_TITLE_PAD_X;
+        if (strip_w > 0) {
+            if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
+                right_x = w->x + w->w - bw - strip_w - UI_TITLE_PAD_X;
+            else
+                left_x = w->x + bw + strip_w + UI_TITLE_PAD_X;
         }
 
         avail = right_x - left_x;
         clip_title(w->title, clipped, avail);
         title_w = gfx_measure_text(clipped);
         text_x = w->x + (w->w - title_w) / 2;
+        if (text_x < left_x)
+            text_x = left_x;
+        if (text_x + title_w > right_x)
+            text_x = right_x - title_w;
         if (text_x < left_x)
             text_x = left_x;
 
@@ -821,11 +841,15 @@ static void redraw_title_only(int win)
     th = win_title_h(w);
     if (th <= 0)
         return;
-    bw = win_border_w(w);
-    tr.x = w->x;
-    tr.y = w->y;
-    tr.w = w->w;
-    tr.h = (int16_t)(bw + th + 1);
+    if (w->shaded) {
+        win_damage_rect(w, &tr);
+    } else {
+        bw = win_border_w(w);
+        tr.x = w->x;
+        tr.y = w->y;
+        tr.w = w->w;
+        tr.h = (int16_t)(bw + th + 1);
+    }
 
     n = build_visible_pieces(win, &tr);
     gfx_set_origin(0, 0);
@@ -858,10 +882,18 @@ static void expose_screen_rect(const gfx_rect_t *r)
 
     /* Mark any visible window intersecting the exposed area */
     for (i = 0; i < (int)g_order_n; i++) {
-        ui_win_t *w = &g_wins[g_order[i]];
+        int slot = (int)g_order[i];
+        ui_win_t *w = &g_wins[slot];
         if (!w->used || w->minimized)
             continue;
-        win_mark_dirty(w, &area, 1);
+        if (w->shaded) {
+            gfx_rect_t wr, hit;
+            win_damage_rect(w, &wr);
+            if (rect_intersect(&hit, &wr, &area))
+                redraw_title_only(slot + 1);
+        } else {
+            win_mark_dirty(w, &area, 1);
+        }
     }
 
     /* Immediately restore & present uncovered desktop background */
@@ -924,8 +956,12 @@ static void raise_win_smart(int win)
     }
 
     order_insert_layer(slot);
-    if (uncovered)
-        post_redraw();
+    if (uncovered) {
+        if (w->shaded)
+            redraw_title_only(win);
+        else
+            post_redraw();
+    }
 }
 
 static void post_redraw(void)
@@ -1062,6 +1098,36 @@ void ui_get_metrics(ui_metrics_t *out)
     out->grow_size = UI_GROW_SIZE;
     out->pad = UI_PAD;
     out->scrollbar_w = UI_SCROLLBAR_W;
+}
+
+int ui_set_title_btn_side(int side)
+{
+    int i;
+    int next = (side == UI_TITLE_BTNS_RIGHT) ? UI_TITLE_BTNS_RIGHT : UI_TITLE_BTNS_LEFT;
+    if (next == g_title_btn_side)
+        return 0;
+    g_title_btn_side = next;
+    for (i = 0; i < (int)g_order_n; i++) {
+        int slot = (int)g_order[i];
+        ui_win_t *w = &g_wins[slot];
+        if (!w->used || w->minimized)
+            continue;
+        if (win_title_h(w) > 0) {
+            redraw_title_only(slot + 1);
+        } else if (w->flags & UI_WF_CLOSE_BTN) {
+            damage_win(w);
+            post_redraw();
+        }
+    }
+    return 0;
+}
+
+int ui_set_title_dblclick(int action)
+{
+    if (action < UI_DBLCLICK_NONE || action > UI_DBLCLICK_MAXIMIZE)
+        return -1;
+    g_title_dblclick = action;
+    return 0;
 }
 
 static void cancel_win_timers(int win)
@@ -1355,8 +1421,12 @@ int ui_win_move(int win, int x, int y)
     win_damage_rect(w, &old_r);
     win_clamp_pos(w, x, y);
     expose_screen_rect(&old_r);
-    damage_win(w);
-    post_redraw();
+    if (w->shaded) {
+        redraw_title_only(win);
+    } else {
+        damage_win(w);
+        post_redraw();
+    }
     return 0;
 }
 
@@ -1568,8 +1638,10 @@ static int win_shade_internal(int win, int shaded)
     win_damage_rect(w, &old_r);
     if (shaded) {
         w->unshaded_h = w->h;
-        w->h = (int16_t)(2 * bw + th + 1);
+        w->h = (int16_t)(2 * bw + th);
         w->shaded = 1;
+        w->dirty_on = 0;
+        w->chrome_dirty = 0;
         expose_screen_rect(&old_r);
         redraw_title_only(win);
     } else {
@@ -2196,14 +2268,35 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         g_drag_h = w->h;
                         drag_draw_outline();
                     } else if ((w->flags & UI_WF_MOVABLE) && hit_title(w, x, y)) {
-                        g_drag_win = win;
-                        g_drag_dx = (int16_t)(x - w->x);
-                        g_drag_dy = (int16_t)(y - w->y);
-                        g_drag_x = w->x;
-                        g_drag_y = w->y;
-                        g_drag_w = w->w;
-                        g_drag_h = w->h;
-                        drag_draw_outline();
+                        uint32_t now = via_get_ticks();
+                        int dx = x - g_last_title_x;
+                        int dy = y - g_last_title_y;
+                        if (dx < 0) dx = -dx;
+                        if (dy < 0) dy = -dy;
+                        if (g_last_title_win == win &&
+                            (now - g_last_title_tick) <= 24U &&
+                            dx <= 6 && dy <= 6 &&
+                            g_title_dblclick != UI_DBLCLICK_NONE) {
+                            g_last_title_win = 0;
+                            if (g_title_dblclick == UI_DBLCLICK_SHADE)
+                                win_shade_internal(win, !w->shaded);
+                            else if (g_title_dblclick == UI_DBLCLICK_MAXIMIZE &&
+                                     (w->flags & UI_WF_MAX_BTN))
+                                win_maximize_internal(win, !w->maximized);
+                        } else {
+                            g_last_title_win = win;
+                            g_last_title_tick = now;
+                            g_last_title_x = x;
+                            g_last_title_y = y;
+                            g_drag_win = win;
+                            g_drag_dx = (int16_t)(x - w->x);
+                            g_drag_dy = (int16_t)(y - w->y);
+                            g_drag_x = w->x;
+                            g_drag_y = w->y;
+                            g_drag_w = w->w;
+                            g_drag_h = w->h;
+                            drag_draw_outline();
+                        }
                     } else {
                         g_implicit_cap = win;
                         to_content_coords(win, x, y, &lx, &ly);
@@ -2238,17 +2331,23 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                     handle_title_btn_action(aw, ab, x, y);
             } else if (g_drag_win) {
                 ui_win_t *w = win_get(g_drag_win);
+                int dw = g_drag_win;
                 drag_erase_outline();
+                g_drag_win = 0;
                 if (w && (w->x != g_drag_x || w->y != g_drag_y)) {
                     gfx_rect_t old_r;
                     win_damage_rect(w, &old_r);
                     w->maximized = 0;
                     win_clamp_pos(w, g_drag_x, g_drag_y);
                     expose_screen_rect(&old_r);
-                    damage_win(w);
-                    post_redraw();
+                    if (w->shaded) {
+                        redraw_title_only(dw);
+                        post_redraw();
+                    } else {
+                        damage_win(w);
+                        post_redraw();
+                    }
                 }
-                g_drag_win = 0;
             } else if (g_resize_win) {
                 ui_win_t *w = win_get(g_resize_win);
                 int rw = g_resize_win;

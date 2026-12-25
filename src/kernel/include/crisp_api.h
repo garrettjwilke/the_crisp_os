@@ -66,6 +66,8 @@
 #define API_UI_WIN_SET_TITLE  51
 #define API_UI_DRAW_SCROLLBAR 52
 #define API_UI_SCROLLBAR_EV   53
+#define API_UI_SET_BTN_SIDE   54
+#define API_UI_SET_DBLCLICK   55
 
 #define GFX_PAT_WHITE      0
 #define GFX_PAT_BLACK      1
@@ -88,6 +90,13 @@
 
 #define UI_SB_VERTICAL     0
 #define UI_SB_HORIZONTAL   1
+
+#define UI_TITLE_BTNS_LEFT  0
+#define UI_TITLE_BTNS_RIGHT 1
+
+#define UI_DBLCLICK_NONE     0
+#define UI_DBLCLICK_SHADE    1
+#define UI_DBLCLICK_MAXIMIZE 2
 
 /* Window type presets (z-layer + default chrome/behavior flags) */
 #define UI_WIN_DOCUMENT    0
