@@ -149,6 +149,8 @@ MISSING_PORTS := $(filter-out $(PORT_NAMES),$(PORT_CANDIDATES))
 BIN_NAMES   := $(APP_NAMES) $(PORT_NAMES)
 APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BIN_NAMES))
 HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md) $(wildcard ports/*/help.md)
+FONT_SRCS   := $(wildcard assets/fonts/*.bdf) $(wildcard assets/fonts/*.hex)
+FONTS_DIR   := $(VARIANT_DIR)/fonts
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
@@ -310,7 +312,12 @@ $(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LI
 
 # ---- Unified Disk Images (68000 + 68020/Radius in one HDA) ----
 
-$(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
+$(FONTS_DIR)/.stamp: scripts/mkcfnt.py $(FONT_SRCS) | $(VARIANT_DIR)
+	@rm -rf $(FONTS_DIR)
+	python3 scripts/mkcfnt.py --src-dir assets/fonts --out-dir $(FONTS_DIR)
+	@touch $@
+
+$(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) $(FONTS_DIR)/.stamp \
                $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BIN_NAMES)) \
                $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BIN_NAMES)) \
                $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
@@ -329,7 +336,8 @@ $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) \
 		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
 		--help-dir docs/help \
 		--apps-dir src/apps \
-		--ports-dir ports
+		--ports-dir ports \
+		--fonts-dir $(FONTS_DIR)
 
 $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
                          $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
@@ -372,7 +380,7 @@ smoke:
 
 # clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
 clean:
-	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/src $(BUILD)/bin \
+	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/fonts $(BUILD)/src $(BUILD)/bin \
 		$(BUILD)/*.o $(BUILD)/*.bin $(BUILD)/*.elf $(BUILD)/*.map \
 		$(BUILD)/rootfs.crispfs $(BUILD)/the_crisp_os*.dsk $(BUILD)/HD00_the_crisp_os*.hda
 
