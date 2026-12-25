@@ -223,6 +223,16 @@ int ui_set_title_dblclick(int action)
     return (int)api_call1(API_UI_SET_DBLCLICK, (uint32_t)action);
 }
 
+int ui_frame_begin(void)
+{
+    return (int)api_call0(API_UI_FRAME_BEGIN);
+}
+
+int ui_frame_end(void)
+{
+    return (int)api_call0(API_UI_FRAME_END);
+}
+
 int ui_capture_set(int win)
 {
     return (int)api_call1(API_UI_CAPTURE_SET, (uint32_t)win);

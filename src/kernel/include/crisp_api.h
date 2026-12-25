@@ -68,6 +68,8 @@
 #define API_UI_SCROLLBAR_EV   53
 #define API_UI_SET_BTN_SIDE   54
 #define API_UI_SET_DBLCLICK   55
+#define API_UI_FRAME_BEGIN    56
+#define API_UI_FRAME_END      57
 
 #define GFX_PAT_WHITE      0
 #define GFX_PAT_BLACK      1

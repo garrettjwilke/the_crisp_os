@@ -316,14 +316,34 @@ invr_mid:
 	| if x1 is aligned the last byte is full and is included here.
 	move.w	%d0,%d1
 	andi.w	#7,%d1
-	bne.s	invr_mid_loop
-	| x1 aligned: include last byte in the full-byte run
+	bne.s	invr_mid_cnt
 	addq.l	#1,%a0
-invr_mid_loop:
-	cmpa.l	%a0,%a1
-	bcc.s	invr_tail
+invr_mid_cnt:
+	move.l	%a0,%d1
+	sub.l	%a1,%d1
+	ble.s	invr_tail
+	| Align to even address for 68000-safe longword ops
+	move.l	%a1,%d2
+	btst	#0,%d2
+	beq.s	invr_mid_even
 	eori.b	#0xFF,(%a1)+
-	bra.s	invr_mid_loop
+	subq.l	#1,%d1
+	beq.s	invr_tail
+invr_mid_even:
+	move.l	%d1,%d2
+	lsr.l	#2,%d2
+	beq.s	invr_mid_rem
+	subq.w	#1,%d2
+invr_mid_long:
+	not.l	(%a1)+
+	dbra	%d2,invr_mid_long
+invr_mid_rem:
+	andi.w	#3,%d1
+	beq.s	invr_tail
+	subq.w	#1,%d1
+invr_mid_byte:
+	eori.b	#0xFF,(%a1)+
+	dbra	%d1,invr_mid_byte
 
 invr_tail:
 	move.w	%d0,%d1
@@ -427,15 +447,42 @@ fillr_head_clear:
 fillr_mid:
 	move.w	%d0,%d1
 	andi.w	#7,%d1
-	bne.s	fillr_mid_go
+	bne.s	fillr_mid_cnt
 	addq.l	#1,%a0
-fillr_mid_go:
+fillr_mid_cnt:
+	move.l	%a0,%d2
+	sub.l	%a1,%d2
+	ble.s	fillr_tail
 	move.l	%a3,%d1
-fillr_mid_loop:
-	cmpa.l	%a0,%a1
-	bcc.s	fillr_tail
+	tst.b	%d1
+	beq.s	fillr_pat_ok
+	moveq	#-1,%d1			| 0xFFFFFFFF
+fillr_pat_ok:
+	| Align to even address for 68000-safe longword store
+	move.l	%a1,%d0
+	btst	#0,%d0
+	beq.s	fillr_mid_even
 	move.b	%d1,(%a1)+
-	bra.s	fillr_mid_loop
+	subq.l	#1,%d2
+	beq.s	fillr_mid_done_reload
+fillr_mid_even:
+	move.l	%d2,%d0
+	lsr.l	#2,%d0
+	beq.s	fillr_mid_rem
+	subq.w	#1,%d0
+fillr_mid_long:
+	move.l	%d1,(%a1)+
+	dbra	%d0,fillr_mid_long
+fillr_mid_rem:
+	andi.w	#3,%d2
+	beq.s	fillr_mid_done_reload
+	subq.w	#1,%d2
+fillr_mid_byte:
+	move.b	%d1,(%a1)+
+	dbra	%d2,fillr_mid_byte
+fillr_mid_done_reload:
+	move.l	%d5,%d0
+	add.l	%d3,%d0			| restore x1 for fillr_tail
 
 fillr_tail:
 	move.w	%d0,%d1
@@ -643,5 +690,415 @@ fcb_row:
 	adda.l	%d7,%a0
 	dbra	%d5,fcb_row
 	movem.l	(%sp)+,%d2-%d7/%a2-%a3
+	rts
+
+| void fb_fill_pat_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+|                           uint32_t w, uint32_t h, const uint8_t *pat8)
+| Caller has clipped rect to framebuffer. Uses aligned 32-bit stores for speed.
+	.globl	fb_fill_pat_rect_asm
+fb_fill_pat_rect_asm:
+	movem.l	%d2-%d7/%a2-%a4,-(%sp)
+	movea.l	40(%sp),%a2		| base
+	move.l	44(%sp),%d7		| stride
+	move.l	48(%sp),%d5		| x
+	move.l	52(%sp),%d6		| y
+	move.l	56(%sp),%d3		| w
+	move.l	60(%sp),%d4		| h
+	movea.l	64(%sp),%a4		| pat8
+	tst.l	%d4
+	beq	fpat_done
+	tst.l	%d3
+	beq	fpat_done
+	move.w	%d6,%d0
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a2			| row base
+
+	| Precompute byte offsets and edge masks once for all rows
+	| a3 = first_off, d2.w = nmid (full bytes), d5/d3 reused for masks
+	move.l	%d5,%d0			| x
+	move.l	%d0,%d1
+	add.l	%d3,%d1			| x1 = x + w
+	move.l	%d0,%d2
+	lsr.l	#3,%d2
+	adda.l	%d2,%a2			| a2 = &row[x >> 3]
+	move.l	%d1,%d2
+	subq.l	#1,%d2
+	lsr.l	#3,%d2			| bx1 = (x1 - 1) >> 3
+	move.l	%d0,%a3
+	move.l	%a3,%d3
+	lsr.l	#3,%d3			| bx0 = x >> 3
+	sub.l	%d3,%d2			| d2 = bx1 - bx0 (0 if single byte)
+
+	| Head mask in d5 (0xFF if x aligned)
+	moveq	#-1,%d5
+	andi.w	#7,%d0
+	lsr.b	%d0,%d5
+	| Tail mask in d3 (0xFF if x1 aligned)
+	moveq	#-1,%d3
+	andi.w	#7,%d1
+	beq.s	fpat_tail_full
+	moveq	#8,%d0
+	sub.w	%d1,%d0
+	lsl.b	%d0,%d3
+fpat_tail_full:
+	tst.l	%d2
+	bne.s	fpat_multi_setup
+	and.b	%d3,%d5			| combined single-byte mask in d5
+	move.b	%d5,%d3
+	not.b	%d3			| keep mask in d3
+fpat_single_row:
+	move.l	%d6,%d0
+	andi.w	#7,%d0
+	move.b	(%a4,%d0.w),%d1
+	and.b	%d5,%d1
+	move.b	(%a2),%d0
+	and.b	%d3,%d0
+	or.b	%d1,%d0
+	move.b	%d0,(%a2)
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne.s	fpat_single_row
+	bra	fpat_done
+
+fpat_multi_setup:
+	| d5.b = head mask, d3.b = tail mask, d2.l = bx1 - bx0 (>= 1)
+	movea.l	%d2,%a3			| save span offset in a3
+fpat_row:
+	movea.l	%a2,%a0
+	move.l	%a3,%d2			| d2 = bx1 - bx0
+	move.l	%d6,%d0
+	andi.w	#7,%d0
+	moveq	#0,%d1
+	move.b	(%a4,%d0.w),%d1		| pattern byte
+	move.l	%d1,%d0
+	lsl.w	#8,%d0
+	or.w	%d0,%d1
+	move.l	%d1,%d0
+	swap	%d0
+	or.l	%d0,%d1			| d1 = pat repeated 4x
+
+	| Leading byte
+	cmpi.b	#0xFF,%d5
+	beq.s	fpat_no_head
+	move.b	%d5,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	move.b	%d1,%d2
+	and.b	%d5,%d2
+	or.b	%d2,%d0
+	move.b	%d0,(%a0)+
+	move.l	%a3,%d2
+	subq.l	#1,%d2
+fpat_no_head:
+	| If tail mask != 0xFF, last byte is partial; otherwise include it in mid
+	cmpi.b	#0xFF,%d3
+	bne.s	fpat_mid_go
+	addq.l	#1,%d2
+fpat_mid_go:
+	tst.l	%d2
+	ble.s	fpat_do_tail
+	move.l	%a0,%d0
+	btst	#0,%d0
+	beq.s	fpat_mid_even
+	move.b	%d1,(%a0)+
+	subq.l	#1,%d2
+	beq.s	fpat_do_tail
+fpat_mid_even:
+	move.l	%d2,%d0
+	lsr.l	#2,%d0
+	beq.s	fpat_mid_rem
+	subq.w	#1,%d0
+fpat_mid_long:
+	move.l	%d1,(%a0)+
+	dbra	%d0,fpat_mid_long
+fpat_mid_rem:
+	andi.w	#3,%d2
+	beq.s	fpat_do_tail
+	subq.w	#1,%d2
+fpat_mid_byte:
+	move.b	%d1,(%a0)+
+	dbra	%d2,fpat_mid_byte
+
+fpat_do_tail:
+	cmpi.b	#0xFF,%d3
+	beq.s	fpat_next
+	move.b	%d3,%d0
+	not.b	%d0
+	and.b	(%a0),%d0
+	and.b	%d3,%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)
+
+fpat_next:
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne	fpat_row
+
+fpat_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4
+	rts
+
+| void fb_dim_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
+|                      uint32_t w, uint32_t h, const uint8_t *pat8)
+| ORs the 8-row repeating pattern into [x, x+w) using 32-bit aligned or.l.
+	.globl	fb_dim_rect_asm
+fb_dim_rect_asm:
+	movem.l	%d2-%d7/%a2-%a4,-(%sp)
+	movea.l	40(%sp),%a2		| base
+	move.l	44(%sp),%d7		| stride
+	move.l	48(%sp),%d5		| x
+	move.l	52(%sp),%d6		| y
+	move.l	56(%sp),%d3		| w
+	move.l	60(%sp),%d4		| h
+	movea.l	64(%sp),%a4		| pat8
+	tst.l	%d4
+	beq	fdim_done
+	tst.l	%d3
+	beq	fdim_done
+	move.w	%d6,%d0
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a2
+
+	move.l	%d5,%d0			| x
+	move.l	%d0,%d1
+	add.l	%d3,%d1			| x1
+	move.l	%d0,%d2
+	lsr.l	#3,%d2
+	adda.l	%d2,%a2			| &row[bx0]
+	move.l	%d1,%d2
+	subq.l	#1,%d2
+	lsr.l	#3,%d2
+	move.l	%d0,%d3
+	lsr.l	#3,%d3
+	sub.l	%d3,%d2			| bx1 - bx0
+
+	moveq	#-1,%d5
+	andi.w	#7,%d0
+	lsr.b	%d0,%d5			| head mask
+	moveq	#-1,%d3
+	andi.w	#7,%d1
+	beq.s	fdim_tail_full
+	moveq	#8,%d0
+	sub.w	%d1,%d0
+	lsl.b	%d0,%d3			| tail mask
+fdim_tail_full:
+	tst.l	%d2
+	bne.s	fdim_multi_setup
+	and.b	%d3,%d5
+fdim_single_row:
+	move.l	%d6,%d0
+	andi.w	#7,%d0
+	move.b	(%a4,%d0.w),%d1
+	and.b	%d5,%d1
+	or.b	%d1,(%a2)
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne.s	fdim_single_row
+	bra	fdim_done
+
+fdim_multi_setup:
+	movea.l	%d2,%a3			| save bx1 - bx0
+fdim_row:
+	movea.l	%a2,%a0
+	move.l	%a3,%d2
+	move.l	%d6,%d0
+	andi.w	#7,%d0
+	moveq	#0,%d1
+	move.b	(%a4,%d0.w),%d1
+	move.l	%d1,%d0
+	lsl.w	#8,%d0
+	or.w	%d0,%d1
+	move.l	%d1,%d0
+	swap	%d0
+	or.l	%d0,%d1			| d1 = pat repeated 4x
+
+	cmpi.b	#0xFF,%d5
+	beq.s	fdim_no_head
+	move.b	%d1,%d0
+	and.b	%d5,%d0
+	or.b	%d0,(%a0)+
+	subq.l	#1,%d2
+fdim_no_head:
+	cmpi.b	#0xFF,%d3
+	bne.s	fdim_mid_go
+	addq.l	#1,%d2
+fdim_mid_go:
+	tst.l	%d2
+	ble.s	fdim_do_tail
+	move.l	%a0,%d0
+	btst	#0,%d0
+	beq.s	fdim_mid_even
+	or.b	%d1,(%a0)+
+	subq.l	#1,%d2
+	beq.s	fdim_do_tail
+fdim_mid_even:
+	move.l	%d2,%d0
+	lsr.l	#2,%d0
+	beq.s	fdim_mid_rem
+	subq.w	#1,%d0
+fdim_mid_long:
+	or.l	%d1,(%a0)+
+	dbra	%d0,fdim_mid_long
+fdim_mid_rem:
+	andi.w	#3,%d2
+	beq.s	fdim_do_tail
+	subq.w	#1,%d2
+fdim_mid_byte:
+	or.b	%d1,(%a0)+
+	dbra	%d2,fdim_mid_byte
+
+fdim_do_tail:
+	cmpi.b	#0xFF,%d3
+	beq.s	fdim_next
+	and.b	%d3,%d1
+	or.b	%d1,(%a0)
+
+fdim_next:
+	adda.l	%d7,%a2
+	addq.l	#1,%d6
+	subq.l	#1,%d4
+	bne	fdim_row
+
+fdim_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4
+	rts
+
+| void fb_copy_rect_asm(uint8_t *dst_base, const uint8_t *src_base, uint32_t stride,
+|                       uint32_t x, uint32_t y_dst, uint32_t y_src,
+|                       uint32_t w, uint32_t h, int32_t row_step)
+| Same-x bit-masked rectangle copy using aligned 32-bit move.l for interior bytes.
+	.globl	fb_copy_rect_asm
+fb_copy_rect_asm:
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)
+	movea.l	44(%sp),%a2		| dst_base
+	movea.l	48(%sp),%a3		| src_base
+	move.l	52(%sp),%d0		| stride
+	move.l	56(%sp),%d5		| x
+	move.l	60(%sp),%d1		| y_dst
+	move.l	64(%sp),%d2		| y_src
+	move.l	68(%sp),%d3		| w
+	move.l	72(%sp),%d4		| h
+	move.l	76(%sp),%d7		| row_step (+stride or -stride)
+	tst.l	%d4
+	beq	fcpy_done
+	tst.l	%d3
+	beq	fcpy_done
+
+	mulu.w	%d0,%d1
+	adda.l	%d1,%a2			| dst row 0
+	mulu.w	%d0,%d2
+	adda.l	%d2,%a3			| src row 0
+
+	move.l	%d5,%d0			| x
+	move.l	%d0,%d1
+	add.l	%d3,%d1			| x1
+	move.l	%d0,%d2
+	lsr.l	#3,%d2
+	adda.l	%d2,%a2			| &dst[bx0]
+	adda.l	%d2,%a3			| &src[bx0]
+	move.l	%d1,%d2
+	subq.l	#1,%d2
+	lsr.l	#3,%d2
+	move.l	%d0,%d3
+	lsr.l	#3,%d3
+	sub.l	%d3,%d2			| bx1 - bx0
+
+	moveq	#-1,%d5
+	andi.w	#7,%d0
+	lsr.b	%d0,%d5			| head mask
+	moveq	#-1,%d3
+	andi.w	#7,%d1
+	beq.s	fcpy_tail_full
+	moveq	#8,%d0
+	sub.w	%d1,%d0
+	lsl.b	%d0,%d3			| tail mask
+fcpy_tail_full:
+	tst.l	%d2
+	bne.s	fcpy_multi_setup
+	and.b	%d3,%d5
+	move.b	%d5,%d3
+	not.b	%d3
+fcpy_single_row:
+	move.b	(%a3),%d0
+	and.b	%d5,%d0
+	move.b	(%a2),%d1
+	and.b	%d3,%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a2)
+	adda.l	%d7,%a2
+	adda.l	%d7,%a3
+	subq.l	#1,%d4
+	bne.s	fcpy_single_row
+	bra	fcpy_done
+
+fcpy_multi_setup:
+	movea.l	%d2,%a4			| save bx1 - bx0
+	move.b	%d5,%d6
+	not.b	%d6			| d6.b = ~head_mask
+fcpy_row:
+	movea.l	%a2,%a0			| dst ptr
+	movea.l	%a3,%a1			| src ptr
+	move.l	%a4,%d2			| bx1 - bx0
+
+	cmpi.b	#0xFF,%d5
+	beq.s	fcpy_no_head
+	move.b	(%a1)+,%d0
+	and.b	%d5,%d0
+	move.b	(%a0),%d1
+	and.b	%d6,%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)+
+	subq.l	#1,%d2
+fcpy_no_head:
+	cmpi.b	#0xFF,%d3
+	bne.s	fcpy_mid_go
+	addq.l	#1,%d2
+fcpy_mid_go:
+	tst.l	%d2
+	ble.s	fcpy_do_tail
+	move.l	%a0,%d0
+	btst	#0,%d0
+	beq.s	fcpy_mid_even
+	move.b	(%a1)+,(%a0)+
+	subq.l	#1,%d2
+	beq.s	fcpy_do_tail
+fcpy_mid_even:
+	move.l	%d2,%d0
+	lsr.l	#2,%d0
+	beq.s	fcpy_mid_rem
+	subq.w	#1,%d0
+fcpy_mid_long:
+	move.l	(%a1)+,(%a0)+
+	dbra	%d0,fcpy_mid_long
+fcpy_mid_rem:
+	andi.w	#3,%d2
+	beq.s	fcpy_do_tail
+	subq.w	#1,%d2
+fcpy_mid_byte:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d2,fcpy_mid_byte
+
+fcpy_do_tail:
+	cmpi.b	#0xFF,%d3
+	beq.s	fcpy_next
+	move.b	(%a1),%d0
+	and.b	%d3,%d0
+	move.b	%d3,%d1
+	not.b	%d1
+	and.b	(%a0),%d1
+	or.b	%d1,%d0
+	move.b	%d0,(%a0)
+
+fcpy_next:
+	adda.l	%d7,%a2
+	adda.l	%d7,%a3
+	subq.l	#1,%d4
+	bne	fcpy_row
+
+fcpy_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a5
 	rts
 
