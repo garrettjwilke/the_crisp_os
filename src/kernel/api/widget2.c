@@ -350,6 +350,8 @@ void ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st)
 void ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
 {
     int i, x, n, fh = body_font_h();
+    int sp_w = measure_body(" ");
+    int sl_w = measure_body("/");
     if (!r || !bc)
         return;
     n = bc->count;
@@ -360,10 +362,15 @@ void ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
         int tw = measure_body(lab);
         uint32_t st = (i == bc->selected) ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL;
         draw_body(x, r->y + (r->h - fh) / 2, lab, -1, st);
-        x += tw + 4;
+        x += tw;
         if (i + 1 < n) {
-            draw_body(x, r->y + (r->h - fh) / 2, ">", -1, GFX_TEXT_DIM);
-            x += 10;
+            if (lab[0] == '/' && lab[1] == '\0') {
+                x += sp_w;
+            } else {
+                x += sp_w;
+                draw_body(x, r->y + (r->h - fh) / 2, "/", -1, GFX_TEXT_NORMAL);
+                x += sl_w + sp_w;
+            }
         }
     }
 }
@@ -371,6 +378,8 @@ void ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
 int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
 {
     int i, x, n;
+    int sp_w = measure_body(" ");
+    int sl_w = measure_body("/");
     if (!r || !bc || !ev || ev->type != UI_EV_MOUSE_DOWN || !pt_in(r, ev->x, ev->y))
         return 0;
     n = bc->count;
@@ -379,11 +388,18 @@ int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_eve
     for (i = 0; i < n; i++) {
         const char *lab = (bc->parts && bc->parts[i]) ? bc->parts[i] : "";
         int tw = measure_body(lab);
-        if (ev->x >= x && ev->x < x + tw) {
+        int hit_w = tw < 8 ? 8 : tw;
+        if (ev->x >= x && ev->x < x + hit_w) {
             bc->selected = (int16_t)i;
             return 1;
         }
-        x += tw + 14;
+        x += tw;
+        if (i + 1 < n) {
+            if (lab[0] == '/' && lab[1] == '\0')
+                x += sp_w;
+            else
+                x += sp_w + sl_w + sp_w;
+        }
     }
     return 0;
 }

@@ -48,7 +48,6 @@ static int g_icon_view = 1;
 static char g_cwd[PATH_MAX_F];
 static char g_clip[1024];
 static int g_clip_cut;
-static char g_status[48];
 static int g_up_pressed;
 static int g_marquee;
 static int g_marquee_moved;
@@ -166,12 +165,6 @@ static int is_dir_mode(uint16_t mode)
     return S_ISDIR(mode);
 }
 
-static void set_status(const char *s)
-{
-    strncpy(g_status, s, sizeof(g_status) - 1);
-    g_status[sizeof(g_status) - 1] = '\0';
-}
-
 static void fit_icon_label(char *out, size_t cap, const char *name, int max_w);
 
 static void fill_breadcrumb(void)
@@ -227,10 +220,8 @@ static void load_dir(void)
     memset(g_sel_map, 0, sizeof(g_sel_map));
     g_top = 0;
     d = opendir(g_cwd);
-    if (!d) {
-        set_status("Cannot open folder");
+    if (!d)
         return;
-    }
     while ((ent = readdir(d)) != NULL && g_nents < FILES_MAX) {
         if (ent->d_name[0] == '.')
             continue;
@@ -245,7 +236,6 @@ static void load_dir(void)
     closedir(d);
     sync_sidebar();
     fill_breadcrumb();
-    set_status(g_cwd);
 }
 
 static void go_place(int idx)
@@ -291,10 +281,8 @@ static void go_path(const char *path)
 
     if (!path || path[0] != '/')
         return;
-    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        set_status("Cannot open folder");
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
         return;
-    }
     strncpy(g_cwd, path, sizeof(g_cwd) - 1);
     g_cwd[sizeof(g_cwd) - 1] = '\0';
     sync_sidebar();
@@ -330,13 +318,20 @@ static const gfx_icon_set_t *icon_for(const file_ent_t *e)
     return &g_icon_file_bin;
 }
 
-static void layout(const gfx_rect_t *c, gfx_rect_t *tb, gfx_rect_t *bc,
-                   gfx_rect_t *side, gfx_rect_t *list, gfx_rect_t *sb, gfx_rect_t *st)
+static void layout(const gfx_rect_t *c, gfx_rect_t *up_btn, gfx_rect_t *bc,
+                   gfx_rect_t *side, gfx_rect_t *list, gfx_rect_t *sb)
 {
     gfx_rect_t rem = *c;
-    *tb = gfx_rect_split_top(&rem, 20, 2);
-    *bc = gfx_rect_split_top(&rem, 14, 2);
-    *st = gfx_rect_split_bottom(&rem, 14, 2);
+    gfx_rect_t top = gfx_rect_split_top(&rem, 16, 2);
+    up_btn->x = (int16_t)(top.x + 2);
+    up_btn->y = (int16_t)(top.y + 1);
+    up_btn->w = 13;
+    up_btn->h = 13;
+    *bc = top;
+    bc->x = (int16_t)(up_btn->x + up_btn->w + 4);
+    bc->w = (int16_t)(top.x + top.w - bc->x);
+    if (bc->w < 0)
+        bc->w = 0;
     *side = rem;
     side->w = 72;
     *list = rem;
@@ -388,12 +383,25 @@ static void fit_icon_label(char *out, size_t cap, const char *name, int max_w)
     }
 }
 
-static void up_btn_rect(const gfx_rect_t *tb, gfx_rect_t *br)
+static void draw_up_button(const gfx_rect_t *r, int pressed)
 {
-    br->x = (int16_t)(tb->x + 2);
-    br->y = tb->y;
-    br->w = 22;
-    br->h = 18;
+    int cx = r->x + r->w / 2;
+    int ay = r->y + 2;
+    gfx_rect_t fill = *r;
+
+    gfx_fill_rect(&fill, GFX_PAT_WHITE);
+    gfx_frame_rect(r);
+    /* Crisp 7x8 upward arrow */
+    gfx_hline(cx, ay, 1);
+    gfx_hline(cx - 1, ay + 1, 3);
+    gfx_hline(cx - 2, ay + 2, 5);
+    gfx_hline(cx - 3, ay + 3, 7);
+    gfx_hline(cx - 1, ay + 4, 3);
+    gfx_hline(cx - 1, ay + 5, 3);
+    gfx_hline(cx - 1, ay + 6, 3);
+    gfx_hline(cx - 1, ay + 7, 3);
+    if (pressed)
+        gfx_invert_rect(r);
 }
 
 static int sel_count(void)
@@ -414,16 +422,6 @@ static int sel_first(void)
             return i;
     }
     return -1;
-}
-
-static void update_sel_status(void)
-{
-    int n = sel_count();
-    if (n > 1) {
-        snprintf(g_status, sizeof(g_status), "%d items selected", n);
-    } else {
-        set_status(g_cwd);
-    }
 }
 
 static void refresh_menus(void)
@@ -561,7 +559,6 @@ static void select_all(const gfx_rect_t *list)
     for (i = 0; i < g_nents; i++)
         next[i] = 1;
     sel_apply_map(list, next, g_nents > 0 ? 0 : -1);
-    update_sel_status();
 }
 
 static void marquee_rect(const gfx_rect_t *list, int x0, int y0, int x1, int y1,
@@ -595,7 +592,7 @@ static void marquee_rect(const gfx_rect_t *list, int x0, int y0, int x1, int y1,
 
 static void draw(void)
 {
-    gfx_rect_t c, tb, bc, side, list, sb, st, br;
+    gfx_rect_t c, br, bc, side, list, sb;
     int i, y, rows;
 
     if (ui_win_begin_draw(g_win) != 0)
@@ -605,14 +602,12 @@ static void draw(void)
         return;
     }
     do {
-        layout(&c, &tb, &bc, &side, &list, &sb, &st);
+        layout(&c, &br, &bc, &side, &list, &sb);
         {
             gfx_rect_t fill = c;
             gfx_fill_rect(&fill, GFX_PAT_WHITE);
         }
-        up_btn_rect(&tb, &br);
-        ui_draw_button(&br, "", g_up_pressed ? UI_BUTTON_PRESSED : 0);
-        gfx_draw_icon_size(br.x + 3, br.y + 1, &g_icon_up, GFX_ICON_SMALL);
+        draw_up_button(&br, g_up_pressed);
         ui_w_breadcrumb_draw(&bc, &g_bc);
         ui_w_sidebar_draw(&side, &g_sb);
         {
@@ -655,7 +650,6 @@ static void draw(void)
         }
         sync_scroll(&list);
         ui_draw_scrollbar(&sb, &g_list_sb);
-        gfx_draw_text(st.x, st.y, g_status);
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
 }
@@ -687,16 +681,14 @@ static void open_sel(void)
     if (nsel == 1) {
         int idx = sel_first();
         join_path(path, sizeof(path), g_cwd, g_ents[idx].name);
-        if (stat(path, &st) != 0) {
-            set_status("Cannot open");
+        if (stat(path, &st) != 0)
             return;
-        }
         if (S_ISDIR(st.st_mode) || is_dir_mode(g_ents[idx].mode)) {
             strncpy(g_cwd, path, sizeof(g_cwd) - 1);
             g_cwd[sizeof(g_cwd) - 1] = '\0';
             load_dir();
-        } else if (crisp_open_file(path) != 0) {
-            set_status("Cannot open file");
+        } else {
+            crisp_open_file(path);
         }
         return;
     }
@@ -754,10 +746,6 @@ static void copy_sel(int cut)
         return;
     g_clip_cut = cut;
     ui_clip_set(UI_CLIP_URI, g_clip, (uint16_t)pos);
-    if (count == 1)
-        set_status(cut ? "Cut" : "Copied");
-    else
-        snprintf(g_status, sizeof(g_status), "%s %d items", cut ? "Cut" : "Copied", count);
 }
 
 static int copy_file(const char *src, const char *dst)
@@ -820,7 +808,7 @@ static void paste_clip(void)
     char dst[PATH_MAX_F];
     char src[PATH_MAX_F];
     char *p;
-    int ok = 0, fail = 0;
+    int ok = 0;
 
     if (!g_clip[0]) {
         int n = ui_clip_get(UI_CLIP_URI, g_clip, sizeof(g_clip) - 1);
@@ -848,13 +836,9 @@ static void paste_clip(void)
                 if (g_clip_cut) {
                     if (rename(src, dst) == 0)
                         ok++;
-                    else
-                        fail++;
                 } else {
                     if (copy_tree(src, dst) == 0)
                         ok++;
-                    else
-                        fail++;
                 }
             }
         }
@@ -866,14 +850,8 @@ static void paste_clip(void)
         g_clip[0] = '\0';
         g_clip_cut = 0;
     }
+    (void)ok;
     load_dir();
-    if (fail && !ok)
-        set_status("Paste failed");
-    else if (ok > 1)
-        snprintf(g_status, sizeof(g_status), "%s %d items",
-                 fail ? "Partial" : "Pasted", ok);
-    else if (ok == 1)
-        set_status("Pasted");
 }
 
 static void write_origin(const char *name, const char *src)
@@ -911,7 +889,7 @@ static int read_origin(const char *name, char *out, size_t cap)
 static void trash_sel(void)
 {
     char src[PATH_MAX_F], dst[PATH_MAX_F], files[PATH_MAX_F];
-    int i, ok = 0, fail = 0;
+    int i;
 
     if (sel_count() <= 0 || in_trash())
         return;
@@ -922,26 +900,16 @@ static void trash_sel(void)
             continue;
         join_path(src, sizeof(src), g_cwd, g_ents[i].name);
         join_path(dst, sizeof(dst), files, g_ents[i].name);
-        if (rename(src, dst) != 0) {
-            fail++;
-        } else {
+        if (rename(src, dst) == 0)
             write_origin(g_ents[i].name, src);
-            ok++;
-        }
     }
     load_dir();
-    if (fail && !ok)
-        set_status("Trash failed");
-    else if (ok > 1)
-        snprintf(g_status, sizeof(g_status), "Moved %d items to Trash", ok);
-    else if (ok == 1)
-        set_status("Moved to Trash");
 }
 
 static void put_back(void)
 {
     char src[PATH_MAX_F], dst[PATH_MAX_F], inf[PATH_MAX_F], ipath[PATH_MAX_F];
-    int i, ok = 0, fail = 0;
+    int i;
 
     if (sel_count() <= 0 || !in_trash())
         return;
@@ -950,25 +918,14 @@ static void put_back(void)
         if (!g_sel_map[i])
             continue;
         join_path(src, sizeof(src), g_cwd, g_ents[i].name);
-        if (read_origin(g_ents[i].name, dst, sizeof(dst)) != 0) {
-            fail++;
+        if (read_origin(g_ents[i].name, dst, sizeof(dst)) != 0)
             continue;
-        }
-        if (rename(src, dst) != 0) {
-            fail++;
-        } else {
+        if (rename(src, dst) == 0) {
             join_path(ipath, sizeof(ipath), inf, g_ents[i].name);
             unlink(ipath);
-            ok++;
         }
     }
     load_dir();
-    if (fail && !ok)
-        set_status("Put Back failed");
-    else if (ok > 1)
-        snprintf(g_status, sizeof(g_status), "Put Back %d items", ok);
-    else if (ok == 1)
-        set_status("Put Back");
 }
 
 static int remove_tree(const char *path)
@@ -1030,7 +987,6 @@ static void empty_trash(void)
         }
         closedir(d);
     }
-    set_status("Trash emptied");
     load_dir();
 }
 
@@ -1040,26 +996,18 @@ static void rename_sel(void)
     char src[PATH_MAX_F], dst[PATH_MAX_F];
     int idx;
 
-    if (sel_count() != 1) {
-        if (sel_count() > 1)
-            set_status("Select 1 item to rename");
+    if (sel_count() != 1)
         return;
-    }
     idx = sel_first();
     strncpy(name, g_ents[idx].name, sizeof(name) - 1);
     name[sizeof(name) - 1] = '\0';
     if (ui_prompt("Rename", "New name:", name, (int)sizeof(name)) != 0)
         return;
-    if (!name[0] || strchr(name, '/')) {
-        set_status("Invalid name");
+    if (!name[0] || strchr(name, '/'))
         return;
-    }
     join_path(src, sizeof(src), g_cwd, g_ents[idx].name);
     join_path(dst, sizeof(dst), g_cwd, name);
-    if (rename(src, dst) != 0)
-        set_status("Rename failed");
-    else
-        set_status("Renamed");
+    rename(src, dst);
     load_dir();
 }
 
@@ -1159,7 +1107,7 @@ int main(int argc, char **argv)
 {
     ui_win_desc_t d;
     ui_event_t ev;
-    gfx_rect_t wa, c, tb, bc, side, list, sb, st;
+    gfx_rect_t wa, c, br, bc, side, list, sb;
     int rows;
 
     if (crisp_maybe_help(argc, argv, "files"))
@@ -1245,7 +1193,7 @@ int main(int argc, char **argv)
         }
         if (ui_win_content(g_win, &c) != 0)
             continue;
-        layout(&c, &tb, &bc, &side, &list, &sb, &st);
+        layout(&c, &br, &bc, &side, &list, &sb);
         if (g_marquee && ev.win == (uint16_t)g_win) {
             if (ev.type == UI_EV_MOUSE_MOVE) {
                 if (!(ev.buttons & 1)) {
@@ -1253,9 +1201,7 @@ int main(int argc, char **argv)
                     ui_capture_release();
                     g_marquee = 0;
                     g_marquee_moved = 0;
-                    update_sel_status();
                     refresh_menus();
-                    ui_win_invalidate(g_win, &st);
                 } else {
                     gfx_rect_t box;
                     uint8_t next[FILES_MAX];
@@ -1295,9 +1241,7 @@ int main(int argc, char **argv)
                             select_entry(&list, row_hit);
                     }
                 }
-                update_sel_status();
                 refresh_menus();
-                ui_win_invalidate(g_win, &st);
                 continue;
             }
         }
@@ -1322,9 +1266,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (ev.type == UI_EV_MOUSE_DOWN && ev.win == (uint16_t)g_win) {
-            gfx_rect_t br;
             int hit;
-            up_btn_rect(&tb, &br);
             if (gfx_rect_contains(&br, ev.x, ev.y)) {
                 g_up_pressed = 1;
                 ui_win_invalidate(g_win, &br);
@@ -1336,9 +1278,7 @@ int main(int argc, char **argv)
                         select_toggle(&list, hit);
                     else
                         select_entry(&list, hit);
-                    update_sel_status();
                     refresh_menus();
-                    ui_win_invalidate(g_win, &st);
                 } else {
                     g_marquee = 1;
                     g_marquee_moved = 0;
@@ -1349,16 +1289,12 @@ int main(int argc, char **argv)
                     } else {
                         memset(g_marquee_base, 0, sizeof(g_marquee_base));
                         select_entry(&list, -1);
-                        update_sel_status();
-                        ui_win_invalidate(g_win, &st);
                     }
                     ui_capture_set(g_win);
                 }
             }
         }
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
-            gfx_rect_t br;
-            up_btn_rect(&tb, &br);
             if (g_up_pressed) {
                 g_up_pressed = 0;
                 if (gfx_rect_contains(&br, ev.x, ev.y))
@@ -1408,10 +1344,8 @@ int main(int argc, char **argv)
             } else if (ev.key == UI_KEY_BACK) {
                 go_up();
             }
-            if (nav) {
+            if (nav)
                 select_entry(&list, next_sel);
-                update_sel_status();
-            }
             if (g_sel >= 0 && g_sel < g_top)
                 g_top = g_icon_view ? (g_sel / cols) * cols : g_sel;
             if (g_sel >= g_top + rows * cols)
