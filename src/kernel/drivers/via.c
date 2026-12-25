@@ -58,6 +58,7 @@ void via_irq_handler(void)
         g_vbl_fired = true;
         mouse_poll_tick();
         cursor_vbl();
+        snd_vbl();
         kbd_poll_tick();
     }
     if (ifr & VIA_INT_CA2) {

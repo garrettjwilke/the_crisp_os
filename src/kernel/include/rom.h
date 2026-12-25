@@ -33,5 +33,7 @@ bool rom_load_font(int16_t res_id, uint8_t *advance_out, uint8_t *bitmap_out,
                    uint8_t row_bytes, uint8_t height);
 bool rom_load_arrow(uint16_t ink[16], uint16_t mask[16],
                     int16_t *hotx, int16_t *hoty);
+bool rom_load_curs(int16_t id, uint16_t ink[16], uint16_t mask[16],
+                   int16_t *hotx, int16_t *hoty);
 
 #endif /* THE_CRISP_ROM_H */

@@ -205,6 +205,9 @@ void mouse_poll_tick(void)
             poll_plus();
         poll_snow_absolute();
 
+        if (ui_gui_defer_mouse())
+            break;
+
         while (g_x != g_posted_x || g_y != g_posted_y ||
                g_buttons != g_prev_buttons) {
             int16_t x = g_x;

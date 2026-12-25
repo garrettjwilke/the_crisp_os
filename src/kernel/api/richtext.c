@@ -43,6 +43,8 @@ static uint32_t rt_span_style(const rt_block_t *blk, const rt_span_t *sp, uint16
     }
     if (sp->flags & RT_SPAN_BADGE)
         st |= GFX_TEXT_INVERT;
+    if (sp->flags & RT_SPAN_SEARCH)
+        st |= GFX_TEXT_INVERT;
     return st;
 }
 
@@ -476,7 +478,11 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
             f = font_acquire(fid, gfx_get_font());
             gy = sy + (int)ln->ascent - (int)f->ascent;
 
-            if (draw_len > 0) {
+            if (sp->flags & RT_SPAN_ICON) {
+                if (doc->icons && sp->link_id < doc->icon_count)
+                    gfx_draw_icon(x, sy, &doc->icons[sp->link_id]);
+                x += 18;
+            } else if (draw_len > 0) {
                 treq.x = (int16_t)x;
                 treq.y = (int16_t)gy;
                 treq.font_id = (int16_t)fid;
@@ -491,6 +497,33 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
 
     if (sel_lo >= 0 && sel_hi > sel_lo)
         rt_invert_range(doc, view, scroll_y, sel_lo, sel_hi);
+
+    if (doc->search && doc->search_len > 0) {
+        int32_t pos = 0;
+        uint16_t si;
+        for (si = 0; si < doc->span_count; si++) {
+            uint16_t j;
+            for (j = 0; j < doc->spans[si].len; j++, pos++) {
+                uint16_t k = 0, s2 = si, o2 = j;
+                while (k < doc->search_len && s2 < doc->span_count) {
+                    if (o2 >= doc->spans[s2].len) {
+                        s2++;
+                        o2 = 0;
+                        continue;
+                    }
+                    if (doc->spans[s2].text[o2] != doc->search[k])
+                        break;
+                    o2++;
+                    k++;
+                }
+                if (k == doc->search_len)
+                    rt_invert_range(doc, view, scroll_y, pos, pos + (int32_t)doc->search_len);
+            }
+        }
+    }
+
+    if (doc->caret >= 0)
+        rt_invert_range(doc, view, scroll_y, doc->caret, doc->caret + 1);
 
     gfx_pop_clip();
 }
@@ -648,4 +681,137 @@ int rt_hit_test(const rt_hit_req_t *req)
     req->out->char_off = ln->end_off;
     req->out->char_index = cpos;
     return 0;
+}
+
+static int32_t rt_doc_len(const rt_doc_t *doc)
+{
+    int32_t n = 0;
+    uint16_t i;
+    if (!doc)
+        return 0;
+    for (i = 0; i < doc->span_count; i++)
+        n += (int32_t)doc->spans[i].len;
+    return n;
+}
+
+int rt_copy_selection(rt_doc_t *doc)
+{
+    char tmp[UI_CLIP_TEXT_MAX];
+    int32_t lo, hi, pos = 0;
+    uint16_t i;
+    uint16_t n = 0;
+    ui_clip_req_t req;
+
+    if (!doc || doc->sel_start < 0 || doc->sel_end < 0 || doc->sel_start == doc->sel_end)
+        return 0;
+    if (doc->sel_start < doc->sel_end) {
+        lo = doc->sel_start;
+        hi = doc->sel_end;
+    } else {
+        lo = doc->sel_end;
+        hi = doc->sel_start;
+    }
+    for (i = 0; i < doc->span_count && n + 1 < UI_CLIP_TEXT_MAX; i++) {
+        uint16_t j;
+        for (j = 0; j < doc->spans[i].len && n + 1 < UI_CLIP_TEXT_MAX; j++, pos++) {
+            if (pos >= lo && pos < hi)
+                tmp[n++] = doc->spans[i].text[j];
+        }
+    }
+    req.mime = UI_CLIP_TEXT;
+    req.len = n;
+    req.data = tmp;
+    req.out = 0;
+    req.cap = 0;
+    req.pad = 0;
+    return ui_clip_set(&req);
+}
+
+int rt_handle_key(const rt_key_req_t *req)
+{
+    rt_doc_t *doc;
+    int32_t len, caret, anchor;
+
+    if (!req || !req->doc)
+        return 0;
+    doc = req->doc;
+    len = rt_doc_len(doc);
+    caret = doc->caret;
+    if (caret < 0)
+        caret = (doc->sel_end >= 0) ? doc->sel_end : 0;
+    if (caret > len)
+        caret = len;
+    anchor = (doc->sel_start >= 0) ? doc->sel_start : caret;
+
+    if ((req->mods & UI_MOD_CMD) && (req->key == 'c' || req->key == 'C'))
+        return rt_copy_selection(doc) > 0;
+
+    if (req->key == UI_KEY_LEFT) {
+        if (caret > 0) caret--;
+    } else if (req->key == UI_KEY_RIGHT) {
+        if (caret < len) caret++;
+    } else if (req->key == UI_KEY_HOME) {
+        caret = 0;
+    } else if (req->key == UI_KEY_END) {
+        caret = len;
+    } else {
+        return 0;
+    }
+
+    doc->caret = caret;
+    if (req->mods & UI_MOD_SHIFT) {
+        doc->sel_start = anchor;
+        doc->sel_end = caret;
+    } else {
+        doc->sel_start = caret;
+        doc->sel_end = caret;
+    }
+    return 1;
+}
+
+int rt_search(rt_doc_t *doc, const char *needle)
+{
+    int32_t pos = 0;
+    uint16_t i;
+    uint16_t nlen;
+
+    if (!doc)
+        return -1;
+    doc->search = needle;
+    nlen = 0;
+    if (needle) {
+        while (needle[nlen])
+            nlen++;
+    }
+    doc->search_len = nlen;
+    if (!needle || nlen == 0)
+        return -1;
+
+    for (i = 0; i < doc->span_count; i++) {
+        uint16_t j;
+        for (j = 0; j < doc->spans[i].len; j++, pos++) {
+            uint16_t k = 0;
+            uint16_t si = i;
+            uint16_t sj = j;
+            int32_t p = pos;
+            while (k < nlen && si < doc->span_count) {
+                if (sj >= doc->spans[si].len) {
+                    si++;
+                    sj = 0;
+                    continue;
+                }
+                if (doc->spans[si].text[sj] != needle[k])
+                    break;
+                sj++;
+                k++;
+            }
+            if (k == nlen) {
+                doc->sel_start = p;
+                doc->sel_end = p + (int32_t)nlen;
+                doc->caret = doc->sel_end;
+                return (int)p;
+            }
+        }
+    }
+    return -1;
 }

@@ -97,12 +97,25 @@ static ui_win_t   g_wins[UI_WIN_MAX];
 static uint8_t    g_order[UI_WIN_MAX];
 static uint8_t    g_order_n;
 static ui_timer_t g_timers[UI_TIMER_MAX];
-static ui_event_t g_evq[UI_EV_QDEPTH];
-static uint8_t    g_ev_head;
-static uint8_t    g_ev_tail;
-static uint8_t    g_ev_count;
+
+typedef struct {
+    ui_event_t q[UI_EV_QDEPTH];
+    uint8_t    head;
+    uint8_t    tail;
+    uint8_t    count;
+    uint8_t    redraw_queued;
+    uint8_t    redraw_live;
+    uint8_t    attached;
+    uint8_t    waiting;
+    uint16_t   pid;
+} ui_client_t;
+
+static ui_client_t g_cli[PROC_MAX];
 static bool       g_active;
 static uint16_t   g_owner;
+static uint16_t   g_gui_lock_pid;
+static int        g_gui_lock_depth;
+static uint8_t    g_in_pump;
 static uint8_t   *g_console_save;
 static uint32_t   g_console_save_bytes;
 
@@ -124,6 +137,20 @@ static int        g_flash_win;
 static uint32_t   g_flash_until;
 static int        g_title_btn_side = UI_TITLE_BTN_SIDE;
 static int        g_title_dblclick = UI_TITLE_DBLCLICK;
+
+typedef struct {
+    uint16_t pid;
+    uint16_t key;
+    uint16_t mods;
+    uint16_t used;
+} ui_hotkey_t;
+
+static ui_hotkey_t g_hotkeys[UI_HOTKEY_MAX];
+static ui_scrollbar_t *g_sb_hold;
+static uint32_t        g_sb_hold_next;
+static int             g_dnd_src_win;
+static int             g_dnd_over_win;
+static void sb_clamp_pos(ui_scrollbar_t *sb);
 static int        g_last_title_win;
 static uint32_t   g_last_title_tick;
 static int16_t    g_last_title_x;
@@ -155,6 +182,7 @@ static int        g_piece_i;
 static int        g_draw_win;
 static int        g_draw_preserve;
 
+static ui_win_t *win_get(int id);
 static void drag_erase_outline(void);
 static void post_redraw(void);
 static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
@@ -253,55 +281,182 @@ static int win_border_w(const ui_win_t *w)
     return 0;
 }
 
-static void ev_push(const ui_event_t *ev)
+static int ui_slot_of_pid(uint16_t pid)
 {
-    uint16_t sr = irq_save();
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        proc_t *p = proc_get(i);
+        if (p && p->state != PROC_UNUSED && p->pid == pid)
+            return i;
+    }
+    return -1;
+}
 
-    ui_event_t stamped = *ev;
-    stamped.mods = kbd_mods();
+static ui_client_t *ui_client_pid(uint16_t pid)
+{
+    int s = ui_slot_of_pid(pid);
+    if (s < 0)
+        return NULL;
+    return &g_cli[s];
+}
 
-    /* Coalesce consecutive mouse-move or resize events for the same window */
-    if (g_ev_count > 0 &&
-        (stamped.type == UI_EV_MOUSE_MOVE || stamped.type == UI_EV_RESIZE)) {
-        uint8_t last = (uint8_t)((g_ev_head + UI_EV_QDEPTH - 1U) % UI_EV_QDEPTH);
-        if (g_evq[last].type == stamped.type && g_evq[last].win == stamped.win &&
-            (stamped.type != UI_EV_MOUSE_MOVE || g_evq[last].buttons == stamped.buttons)) {
-            g_evq[last] = stamped;
+static ui_client_t *ui_client_cur(void)
+{
+    proc_t *cur = proc_current();
+    if (!cur)
+        return NULL;
+    return ui_client_pid(cur->pid);
+}
+
+static uint16_t ev_target_pid(const ui_event_t *ev)
+{
+    ui_win_t *w;
+    if (ev->win) {
+        w = win_get(ev->win);
+        if (w)
+            return w->pid;
+    }
+    return g_owner;
+}
+
+static int any_redraw_queued(void)
+{
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        if (g_cli[i].attached && g_cli[i].redraw_queued)
+            return 1;
+    }
+    return 0;
+}
+
+static void ui_wake_client(ui_client_t *c)
+{
+    if (c && c->waiting) {
+        c->waiting = 0;
+        proc_wake(c->pid);
+    }
+}
+
+void ui_gui_lock(void)
+{
+    proc_t *cur = proc_current();
+    uint16_t pid = cur ? cur->pid : 0;
+
+    for (;;) {
+        uint16_t sr = irq_save();
+        if (g_gui_lock_depth == 0 || g_gui_lock_pid == pid) {
+            g_gui_lock_pid = pid;
+            g_gui_lock_depth++;
             irq_restore(sr);
+            return;
+        }
+        irq_restore(sr);
+        proc_yield();
+    }
+}
+
+void ui_gui_unlock(void)
+{
+    if (g_gui_lock_depth <= 0)
+        return;
+    g_gui_lock_depth--;
+    if (g_gui_lock_depth == 0)
+        g_gui_lock_pid = 0;
+}
+
+int ui_gui_defer_mouse(void)
+{
+    /* VBL can interrupt a locked draw on the same process. Keep mouse
+     * deltas pending until the pump path runs with a stable clip/origin. */
+    return g_active && g_gui_lock_depth > 0 && !g_in_pump;
+}
+
+static void ui_gui_drop_pid(uint16_t pid)
+{
+    if (g_gui_lock_pid != pid || g_gui_lock_depth <= 0)
+        return;
+    while (g_gui_lock_depth > 0)
+        ui_gui_unlock();
+}
+
+static void ui_raise_gui_prio(uint16_t pid)
+{
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        proc_t *p = proc_get(i);
+        if (p && p->state != PROC_UNUSED && p->pid == pid &&
+            p->priority < PRIO_NORMAL)
+            p->priority = PRIO_NORMAL;
+    }
+}
+
+static void ev_push_client(ui_client_t *c, const ui_event_t *ev)
+{
+    uint16_t sr;
+    ui_event_t stamped;
+
+    if (!c || !c->attached)
+        return;
+    stamped = *ev;
+    stamped.mods = kbd_mods();
+    sr = irq_save();
+
+    if (c->count > 0 &&
+        (stamped.type == UI_EV_MOUSE_MOVE || stamped.type == UI_EV_RESIZE)) {
+        uint8_t last = (uint8_t)((c->head + UI_EV_QDEPTH - 1U) % UI_EV_QDEPTH);
+        if (c->q[last].type == stamped.type && c->q[last].win == stamped.win &&
+            (stamped.type != UI_EV_MOUSE_MOVE || c->q[last].buttons == stamped.buttons)) {
+            c->q[last] = stamped;
+            irq_restore(sr);
+            ui_wake_client(c);
             return;
         }
     }
 
-    if (g_ev_count >= UI_EV_QDEPTH) {
-        if (g_evq[g_ev_tail].type == UI_EV_MOUSE_MOVE) {
-            g_ev_tail = (uint8_t)((g_ev_tail + 1U) % UI_EV_QDEPTH);
-            g_ev_count--;
+    if (c->count >= UI_EV_QDEPTH) {
+        if (c->q[c->tail].type == UI_EV_MOUSE_MOVE) {
+            c->tail = (uint8_t)((c->tail + 1U) % UI_EV_QDEPTH);
+            c->count--;
         } else {
             irq_restore(sr);
             return;
         }
     }
-    g_evq[g_ev_head] = stamped;
-    g_ev_head = (uint8_t)((g_ev_head + 1U) % UI_EV_QDEPTH);
-    g_ev_count++;
+    c->q[c->head] = stamped;
+    c->head = (uint8_t)((c->head + 1U) % UI_EV_QDEPTH);
+    c->count++;
     irq_restore(sr);
+    ui_wake_client(c);
+}
+
+static void ev_push(const ui_event_t *ev)
+{
+    ev_push_client(ui_client_pid(ev_target_pid(ev)), ev);
 }
 
 static int ev_pop(ui_event_t *out)
 {
-    uint16_t sr = irq_save();
-    if (g_ev_count == 0) {
+    ui_client_t *c = ui_client_cur();
+    uint16_t sr;
+
+    if (!c)
+        return 0;
+    sr = irq_save();
+    if (c->count == 0) {
         irq_restore(sr);
         return 0;
     }
-    *out = g_evq[g_ev_tail];
-    g_ev_tail = (uint8_t)((g_ev_tail + 1U) % UI_EV_QDEPTH);
-    g_ev_count--;
+    *out = c->q[c->tail];
+    c->tail = (uint8_t)((c->tail + 1U) % UI_EV_QDEPTH);
+    c->count--;
     irq_restore(sr);
     if (out->type == UI_EV_REDRAW) {
-        g_redraw_queued = 0;
+        c->redraw_queued = 0;
+        c->redraw_live = 1;
+        g_redraw_queued = any_redraw_queued();
         g_redraw_live = 1;
     } else {
+        c->redraw_live = 0;
         g_redraw_live = 0;
     }
     return 1;
@@ -1118,7 +1273,7 @@ static void expose_screen_rect(const gfx_rect_t *r)
         }
     }
 
-    /* Immediately restore & present uncovered desktop background */
+    /* Uncovered pixels belong to the desktop window when one exists. */
     desk[0] = area;
     n = 1;
     for (i = 0; i < (int)g_order_n && n > 0; i++) {
@@ -1138,6 +1293,24 @@ static void expose_screen_rect(const gfx_rect_t *r)
         n = m;
         for (p = 0; p < n; p++)
             desk[p] = next[p];
+    }
+
+    {
+        int desk_win = 0;
+        for (i = 0; i < UI_WIN_MAX; i++) {
+            if (g_wins[i].used && !g_wins[i].minimized &&
+                g_wins[i].type == UI_WIN_DESKTOP) {
+                desk_win = i + 1;
+                break;
+            }
+        }
+        if (desk_win) {
+            for (p = 0; p < n; p++)
+                win_mark_dirty(&g_wins[desk_win - 1], &desk[p], 0);
+            if (n > 0)
+                post_redraw();
+            return;
+        }
     }
 
     gfx_set_origin(0, 0);
@@ -1212,18 +1385,36 @@ static void raise_with_pair(int win)
     raise_win_smart(win);
 }
 
+static int pid_has_dirty(uint16_t pid)
+{
+    int i;
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        if (g_wins[i].used && g_wins[i].pid == pid &&
+            (g_wins[i].dirty_on || g_wins[i].chrome_dirty))
+            return 1;
+    }
+    return 0;
+}
+
 static void post_redraw(void)
 {
     ui_event_t ev;
+    int i;
 
-    if (g_redraw_queued)
-        return;
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_REDRAW;
     ev.x = mouse_x();
     ev.y = mouse_y();
-    ev_push(&ev);
-    g_redraw_queued = 1;
+    for (i = 0; i < PROC_MAX; i++) {
+        ui_client_t *c = &g_cli[i];
+        if (!c->attached || c->redraw_queued)
+            continue;
+        if (!pid_has_dirty(c->pid))
+            continue;
+        ev_push_client(c, &ev);
+        c->redraw_queued = 1;
+    }
+    g_redraw_queued = any_redraw_queued();
 }
 
 static void set_active_win(int win)
@@ -1307,6 +1498,7 @@ static void flash_modal(int win)
     }
     g_flash_win = win;
     g_flash_until = via_get_ticks() + 6;
+    snd_beep();
 }
 
 void ui_get_work_area(gfx_rect_t *out)
@@ -1406,19 +1598,88 @@ static void cancel_win_timers(int win)
     }
 }
 
+int ui_hotkey_register(uint16_t key, uint16_t mods)
+{
+    int i;
+    proc_t *cur = proc_current();
+    uint16_t pid = cur ? cur->pid : 0;
+    for (i = 0; i < UI_HOTKEY_MAX; i++) {
+        if (g_hotkeys[i].used && g_hotkeys[i].pid == pid &&
+            g_hotkeys[i].key == key && g_hotkeys[i].mods == mods)
+            return 0;
+    }
+    for (i = 0; i < UI_HOTKEY_MAX; i++) {
+        if (!g_hotkeys[i].used) {
+            g_hotkeys[i].used = 1;
+            g_hotkeys[i].pid = pid;
+            g_hotkeys[i].key = key;
+            g_hotkeys[i].mods = mods;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int ui_hotkey_unregister(uint16_t key, uint16_t mods)
+{
+    int i;
+    proc_t *cur = proc_current();
+    uint16_t pid = cur ? cur->pid : 0;
+    for (i = 0; i < UI_HOTKEY_MAX; i++) {
+        if (g_hotkeys[i].used && g_hotkeys[i].pid == pid &&
+            g_hotkeys[i].key == key && g_hotkeys[i].mods == mods) {
+            g_hotkeys[i].used = 0;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void ui_sb_repeat_tick(void)
+{
+    uint32_t now = via_get_ticks();
+    int32_t step;
+    if (!g_sb_hold)
+        return;
+    if (!(mouse_buttons() & 1)) {
+        g_sb_hold->drag_part = 0;
+        g_sb_hold = 0;
+        return;
+    }
+    if ((int32_t)(now - g_sb_hold_next) < 0)
+        return;
+    step = g_sb_hold->step > 0 ? g_sb_hold->step : 1;
+    if (g_sb_hold->drag_part == 1)
+        g_sb_hold->pos -= step;
+    else if (g_sb_hold->drag_part == 2)
+        g_sb_hold->pos += step;
+    else {
+        g_sb_hold = 0;
+        return;
+    }
+    sb_clamp_pos(g_sb_hold);
+    g_sb_hold_next = now + 4;
+    if (g_active_win)
+        ui_win_invalidate(g_active_win, 0);
+}
+
 void ui_kernel_init(void)
 {
     kmemset(g_wins, 0, sizeof(g_wins));
     kmemset(g_timers, 0, sizeof(g_timers));
+    kmemset(g_hotkeys, 0, sizeof(g_hotkeys));
+    g_sb_hold = 0;
     kmemset(g_menus, 0, sizeof(g_menus));
     g_menu_open = 0;
     g_menu_win = 0;
     g_menu_idx = -1;
     g_menu_hover = -1;
     g_order_n = 0;
-    g_ev_head = g_ev_tail = g_ev_count = 0;
+    kmemset(g_cli, 0, sizeof(g_cli));
     g_active = false;
     g_owner = 0;
+    g_gui_lock_pid = 0;
+    g_gui_lock_depth = 0;
     g_console_save = NULL;
     g_active_win = 0;
     g_capture_win = 0;
@@ -1448,8 +1709,18 @@ int ui_init(void)
 
     if (!cur)
         return -1;
-    if (g_active && g_owner != cur->pid)
-        return -1;
+    if (g_active) {
+        ui_client_t *c = ui_client_pid(cur->pid);
+        if (!c)
+            return -1;
+        if (c->attached)
+            return 0;
+        kmemset(c, 0, sizeof(*c));
+        c->attached = 1;
+        c->pid = cur->pid;
+        ui_raise_gui_prio(cur->pid);
+        return 0;
+    }
 
     bytes = (uint32_t)fb->stride * fb->height;
     if (!g_console_save) {
@@ -1462,7 +1733,15 @@ int ui_init(void)
 
     g_active = true;
     g_owner = cur->pid;
-    g_ev_head = g_ev_tail = g_ev_count = 0;
+    kmemset(g_cli, 0, sizeof(g_cli));
+    {
+        ui_client_t *c = ui_client_pid(cur->pid);
+        if (c) {
+            c->attached = 1;
+            c->pid = cur->pid;
+        }
+    }
+    ui_raise_gui_prio(cur->pid);
     kmemset(g_timers, 0, sizeof(g_timers));
     g_active_win = 0;
     g_capture_win = 0;
@@ -1481,10 +1760,12 @@ int ui_init(void)
 
     fb_console_suspend();
     gfx_backbuffer_enable(cur->pid);
+    ui_gui_lock();
     gfx_set_origin(0, 0);
     gfx_reset_clip();
     redraw_all();
     cursor_enable(true);
+    ui_gui_unlock();
     return 0;
 }
 
@@ -1496,8 +1777,10 @@ int ui_shutdown(void)
 
     if (!g_active)
         return 0;
-    if (cur && g_owner != cur->pid)
-        return -1;
+    if (cur && g_owner != cur->pid) {
+        ui_proc_exit(cur->pid);
+        return 0;
+    }
 
     drag_erase_outline();
     g_drag_win = 0;
@@ -1611,6 +1894,12 @@ int ui_win_create(const ui_win_desc_t *desc)
 
     if (!g_active || !desc || !cur)
         return -1;
+    {
+        ui_client_t *cli = ui_client_pid(cur->pid);
+        if (!cli || !cli->attached)
+            return -1;
+    }
+    ui_gui_lock();
     for (i = 0; i < UI_WIN_MAX; i++) {
         if (!g_wins[i].used) {
             w = &g_wins[i];
@@ -1685,9 +1974,11 @@ int ui_win_create(const ui_win_desc_t *desc)
             if (!(w->flags & UI_WF_NO_ACTIVATE))
                 set_active_win(i + 1);
             post_redraw();
+            ui_gui_unlock();
             return i + 1;
         }
     }
+    ui_gui_unlock();
     return -1;
 }
 
@@ -1702,6 +1993,7 @@ int ui_win_destroy(int win)
     uint16_t parent_id;
     if (!w || !cur || w->pid != cur->pid)
         return -1;
+    ui_gui_lock();
     if (g_drag_win == win || g_resize_win == win) {
         drag_erase_outline();
         g_drag_win = 0;
@@ -1725,6 +2017,7 @@ int ui_win_destroy(int win)
             g_sys_snap_ok = 0;
             g_active_win = find_next_activatable();
             gfx_present_all();
+            ui_gui_unlock();
             return 0;
         } else {
             gfx_rect_t full;
@@ -1749,6 +2042,7 @@ int ui_win_destroy(int win)
             set_active_win(find_next_activatable());
     }
     post_redraw();
+    ui_gui_unlock();
     return 0;
 }
 
@@ -2096,17 +2390,21 @@ int ui_win_begin_draw(int win)
     if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
+    ui_gui_lock();
     g_draw_preserve = 0;
-    if (g_redraw_live) {
+    if (ui_client_cur() && ui_client_cur()->redraw_live) {
         /* Automatically skip windows that have no dirty region! */
-        if (!w->dirty_on)
+        if (!w->dirty_on) {
+            ui_gui_unlock();
             return -1;
+        }
         g_piece_n = build_visible_pieces(win, &w->dirty);
         g_piece_i = 0;
         g_draw_win = win;
         if (g_piece_n <= 0 || !apply_draw_piece(win)) {
             w->dirty_on = 0;
             w->chrome_dirty = 0;
+            ui_gui_unlock();
             return -1;
         }
         return 0;
@@ -2116,8 +2414,10 @@ int ui_win_begin_draw(int win)
     g_piece_n = build_visible_pieces(win, w->dirty_on ? &w->dirty : &sr);
     g_piece_i = 0;
     g_draw_win = win;
-    if (g_piece_n <= 0 || !apply_draw_piece(win))
+    if (g_piece_n <= 0 || !apply_draw_piece(win)) {
+        ui_gui_unlock();
         return -1;
+    }
     return 0;
 }
 
@@ -2132,17 +2432,20 @@ int ui_win_begin_scroll(int win)
 
     if (!w || !cur || w->pid != cur->pid || w->minimized || w->shaded)
         return -1;
-    if (g_redraw_live || w->dirty_on || w->chrome_dirty || win_is_dimmed(win))
+    if ((ui_client_cur() && ui_client_cur()->redraw_live) ||
+        w->dirty_on || w->chrome_dirty || win_is_dimmed(win))
         return -1;
     win_content_screen(w, &sr);
     if (sr.w <= 0 || sr.h <= 0)
         return -1;
 
+    ui_gui_lock();
     g_piece_n = build_visible_pieces(win, &sr);
     if (g_piece_n != 1 ||
         g_pieces[0].x != sr.x || g_pieces[0].y != sr.y ||
         g_pieces[0].w != sr.w || g_pieces[0].h != sr.h) {
         g_piece_n = 0;
+        ui_gui_unlock();
         return -1;
     }
 
@@ -2153,6 +2456,7 @@ int ui_win_begin_scroll(int win)
         g_draw_preserve = 0;
         g_draw_win = 0;
         g_piece_n = 0;
+        ui_gui_unlock();
         return -1;
     }
     gfx_dirty_begin();
@@ -2208,8 +2512,9 @@ void ui_win_end_draw(void)
     g_draw_preserve = 0;
     gfx_set_origin(0, 0);
     gfx_reset_clip();
-    if (!g_redraw_live && g_frame_depth == 0)
+    if (!(ui_client_cur() && ui_client_cur()->redraw_live) && g_frame_depth == 0)
         gfx_flush_present();
+    ui_gui_unlock();
 }
 
 int ui_win_order(int *ids, int max)
@@ -2226,6 +2531,81 @@ int ui_win_order(int *ids, int max)
             ids[n++] = (int)g_order[i] + 1;
     }
     return n;
+}
+
+int ui_win_list(int *ids, int max)
+{
+    proc_t *cur = proc_current();
+    int i;
+    int n = 0;
+
+    if (!cur || !ids || max <= 0 || cur->pid != g_owner)
+        return -1;
+    for (i = 0; i < (int)g_order_n && n < max; i++) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized)
+            ids[n++] = (int)g_order[i] + 1;
+    }
+    return n;
+}
+
+int ui_app_launch(const char *path)
+{
+    proc_t *cur = proc_current();
+    char *argv[2];
+    int pid;
+    int i;
+
+    if (!path || !cur || cur->pid != g_owner)
+        return -1;
+    {
+        const char *bn = kstrrchr(path, '/');
+        bn = bn ? (bn + 1) : path;
+        for (i = 0; i < PROC_MAX; i++) {
+            proc_t *p = proc_get(i);
+            if (p && p->state != PROC_UNUSED && p->state != PROC_ZOMBIE &&
+                kstrcmp(p->name, bn) == 0) {
+                ui_app_focus(p->pid);
+                return (int)p->pid;
+            }
+        }
+    }
+    argv[0] = (char *)path;
+    argv[1] = NULL;
+    pid = proc_spawn(path, 1, argv, false);
+    if (pid > 0)
+        ui_raise_gui_prio((uint16_t)pid);
+    return pid;
+}
+
+int ui_app_focus(uint16_t pid)
+{
+    proc_t *cur = proc_current();
+    int i;
+    int found = 0;
+
+    if (!cur || (cur->pid != g_owner && cur->pid != pid))
+        return -1;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        int win = (int)g_order[i] + 1;
+        if (!w->used || w->pid != pid)
+            continue;
+        if (w->minimized) {
+            w->minimized = 0;
+            order_insert_layer(win - 1);
+            damage_win(w);
+        } else {
+            raise_win_smart(win);
+        }
+        if (!(w->flags & UI_WF_NO_ACTIVATE))
+            set_active_win(win);
+        found = win;
+        break;
+    }
+    if (found)
+        post_redraw();
+    return found ? 0 : -1;
 }
 
 int ui_win_front(void)
@@ -2466,6 +2846,8 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
     if (ev->type == UI_EV_MOUSE_UP) {
         if (sb->drag_part != 0) {
             sb->drag_part = 0;
+            if (g_sb_hold == sb)
+                g_sb_hold = 0;
             return 1;
         }
         return 0;
@@ -2497,12 +2879,16 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
         sb->drag_part = 1;
         sb->pos -= step;
         sb_clamp_pos(sb);
+        g_sb_hold = sb;
+        g_sb_hold_next = via_get_ticks() + 18;
         return 1;
     }
     if (p >= track0 + track_len) {
         sb->drag_part = 2;
         sb->pos += step;
         sb_clamp_pos(sb);
+        g_sb_hold = sb;
+        g_sb_hold_next = via_get_ticks() + 18;
         return 1;
     }
     if (thumb_len > 0 && p >= thumb0 && p < thumb0 + thumb_len) {
@@ -2526,6 +2912,31 @@ void ui_post_key(uint16_t key)
     ui_event_t ev;
     if (!g_active)
         return;
+
+    /* Global hotkeys run before menu accelerators and widget keys. */
+    {
+        int i;
+        uint16_t mods = kbd_mods();
+        uint16_t k = key;
+        if (k >= 'A' && k <= 'Z')
+            k = (uint16_t)(k - 'A' + 'a');
+        for (i = 0; i < UI_HOTKEY_MAX; i++) {
+            uint16_t hk = g_hotkeys[i].key;
+            if (!g_hotkeys[i].used)
+                continue;
+            if (hk >= 'A' && hk <= 'Z')
+                hk = (uint16_t)(hk - 'A' + 'a');
+            if (hk == k && g_hotkeys[i].mods == (mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT))) {
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_HOTKEY;
+                ev.win = (uint16_t)g_active_win;
+                ev.key = key;
+                ev.mods = mods;
+                ev_push(&ev);
+                return;
+            }
+        }
+    }
 
     if (menu_handle_key(key, 0))
         return;
@@ -3218,6 +3629,72 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     win = hit_win(x, y);
 
+    if (ui_dnd_active()) {
+        int16_t dlx, dly;
+        if (!g_dnd_src_win)
+            g_dnd_src_win = g_active_win;
+        if (moved) {
+            if (g_dnd_over_win && g_dnd_over_win != win) {
+                to_content_coords(g_dnd_over_win, x, y, &dlx, &dly);
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_DRAG_LEAVE;
+                ev.win = (uint16_t)g_dnd_over_win;
+                ev.x = dlx;
+                ev.y = dly;
+                ev_push(&ev);
+            }
+            if (win && win != g_dnd_over_win) {
+                to_content_coords(win, x, y, &dlx, &dly);
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_DRAG_ENTER;
+                ev.win = (uint16_t)win;
+                ev.x = dlx;
+                ev.y = dly;
+                ev_push(&ev);
+            }
+            g_dnd_over_win = win;
+            if (win) {
+                to_content_coords(win, x, y, &dlx, &dly);
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_DRAG_OVER;
+                ev.win = (uint16_t)win;
+                ev.x = dlx;
+                ev.y = dly;
+                ev.buttons = buttons;
+                ev_push(&ev);
+            }
+        }
+        if (btn_changed && !(buttons & 1) && (g_last_buttons & 1)) {
+            if (win) {
+                to_content_coords(win, x, y, &dlx, &dly);
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_DROP;
+                ev.win = (uint16_t)win;
+                ev.x = dlx;
+                ev.y = dly;
+                ev_push(&ev);
+            }
+            ui_dnd_end();
+            g_dnd_over_win = 0;
+            g_dnd_src_win = 0;
+            g_last_buttons = buttons;
+            return;
+        }
+        if (btn_changed)
+            g_last_buttons = buttons;
+        return;
+    }
+
+    if (moved && !g_drag_win && !g_resize_win) {
+        ui_win_t *hw = win_get(win);
+        if (hw && hit_grow(hw, x, y))
+            ui_set_cursor(UI_CURSOR_RESIZE_D);
+        else if (cursor_get_shape() == UI_CURSOR_RESIZE_D ||
+                 cursor_get_shape() == UI_CURSOR_RESIZE_H ||
+                 cursor_get_shape() == UI_CURSOR_RESIZE_V)
+            ui_set_cursor(UI_CURSOR_ARROW);
+    }
+
     if (moved) {
         if (g_drag_win && (buttons & 1)) {
             ui_win_t *w = win_get(g_drag_win);
@@ -3525,10 +4002,11 @@ static void ui_pump_input(void)
     uint16_t key;
     uint16_t mods;
     int up;
-    int c;
 
+    g_in_pump = 1;
     mouse_poll_tick();
     ui_pump_timers();
+    ui_sb_repeat_tick();
     while (kbd_gui_poll(&key, &mods, &up)) {
         (void)mods;
         if (up)
@@ -3536,9 +4014,8 @@ static void ui_pump_input(void)
         else
             ui_post_key(key);
     }
-    /* Serial console keys still arrive through the TTY ring. */
-    while ((c = kbd_getc_nonblock()) >= 0)
-        ui_post_key((uint16_t)c);
+    /* Serial belongs to the shell/TTY. GUI apps read ADB via kbd_gui_poll. */
+    g_in_pump = 0;
 }
 
 static void ui_flush_frame(void)
@@ -3552,11 +4029,13 @@ int ui_poll_event(ui_event_t *out)
 {
     if (!out)
         return -1;
+    ui_gui_lock();
     if (g_frame_depth == 0 && !g_redraw_queued)
         ui_flush_frame();
     ui_pump_input();
     if (g_frame_depth == 0 && !g_redraw_queued)
         ui_flush_frame();
+    ui_gui_unlock();
     if (!ev_pop(out)) {
         kmemset(out, 0, sizeof(*out));
         return 0;
@@ -3564,27 +4043,126 @@ int ui_poll_event(ui_event_t *out)
     return 1;
 }
 
+static uint32_t ui_wait_ticks(void)
+{
+    uint32_t now = via_get_ticks();
+    uint32_t best = 60;
+    int i;
+
+    if (g_flash_win) {
+        int32_t d = (int32_t)(g_flash_until - now);
+        if (d < 1)
+            d = 1;
+        if ((uint32_t)d < best)
+            best = (uint32_t)d;
+    }
+    for (i = 0; i < UI_TIMER_MAX; i++) {
+        int32_t d;
+        if (!g_timers[i].used)
+            continue;
+        d = (int32_t)(g_timers[i].fire_tick - now);
+        if (d < 1)
+            d = 1;
+        if ((uint32_t)d < best)
+            best = (uint32_t)d;
+    }
+    return best;
+}
+
 int ui_wait_event(ui_event_t *out)
 {
+    ui_client_t *c;
     if (!out)
         return -1;
     for (;;) {
+        /* Let a runnable shell/peer run even if this GUI task is busy. */
+        proc_yield();
+        ui_gui_lock();
         if (g_frame_depth == 0 && !g_redraw_queued)
             ui_flush_frame();
         ui_pump_input();
         if (g_frame_depth == 0 && !g_redraw_queued)
             ui_flush_frame();
-        if (ev_pop(out))
+        ui_gui_unlock();
+        if (ev_pop(out)) {
+            proc_yield();
             return 1;
-        proc_sleep_ticks(1);
+        }
+        c = ui_client_cur();
+        if (c)
+            c->waiting = 1;
+        if (ev_pop(out)) {
+            if (c)
+                c->waiting = 0;
+            proc_yield();
+            return 1;
+        }
+        /* Block until input/redraw/timer wake instead of polling every VBL. */
+        proc_sleep_ticks(ui_wait_ticks());
+        if (c)
+            c->waiting = 0;
+    }
+}
+
+static void ui_drop_pid_windows(uint16_t pid)
+{
+    int i;
+    for (i = UI_WIN_MAX - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[i];
+        gfx_rect_t old_r;
+        int win = i + 1;
+        if (!w->used || w->pid != pid)
+            continue;
+        if (g_drag_win == win || g_resize_win == win) {
+            drag_erase_outline();
+            g_drag_win = 0;
+            g_resize_win = 0;
+        }
+        if (g_capture_win == win) g_capture_win = 0;
+        if (g_implicit_cap == win) g_implicit_cap = 0;
+        if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
+        if (g_flash_win == win) g_flash_win = 0;
+        cancel_win_timers(win);
+        menu_free_win(win);
+        win_damage_rect(w, &old_r);
+        w->used = false;
+        order_remove(i);
+        expose_screen_rect(&old_r);
+        if (g_active_win == win)
+            set_active_win(find_next_activatable());
     }
 }
 
 void ui_proc_exit(uint16_t pid)
 {
     int i;
-    if (!g_active || g_owner != pid)
+    ui_client_t *c;
+
+    if (!g_active)
         return;
+
+    for (i = 0; i < UI_HOTKEY_MAX; i++) {
+        if (g_hotkeys[i].used && g_hotkeys[i].pid == pid)
+            g_hotkeys[i].used = 0;
+    }
+    if (ui_dnd_active())
+        ui_dnd_end();
+
+    if (g_owner != pid) {
+        c = ui_client_pid(pid);
+        if (!c || !c->attached)
+            return;
+        ui_gui_drop_pid(pid);
+        ui_gui_lock();
+        ui_drop_pid_windows(pid);
+        kmemset(c, 0, sizeof(*c));
+        post_redraw();
+        gfx_flush_present();
+        ui_gui_unlock();
+        return;
+    }
+
+    ui_gui_drop_pid(pid);
     for (i = 0; i < UI_WIN_MAX; i++) {
         if (g_wins[i].used && g_wins[i].pid == pid) {
             menu_free_win(i + 1);
@@ -3594,6 +4172,7 @@ void ui_proc_exit(uint16_t pid)
     g_order_n = 0;
     g_menu_open = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
+    kmemset(g_cli, 0, sizeof(g_cli));
     drag_erase_outline();
     g_drag_win = 0;
     g_resize_win = 0;

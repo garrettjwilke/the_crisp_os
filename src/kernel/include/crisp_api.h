@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  4
+#define CRISP_API_VERSION  6
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -100,6 +100,43 @@
 #define API_UI_W_DROPDOWN_DR  85
 #define API_UI_W_DROPDOWN_POP 86
 #define API_UI_W_DROPDOWN_EV  87
+#define API_GFX_BITBLT        88
+#define API_GFX_DRAW_ICON     89
+#define API_UI_WIN_LIST       90
+#define API_UI_APP_LAUNCH     91
+#define API_UI_APP_FOCUS      92
+#define API_UI_W_BUTTON_DR    93
+#define API_UI_W_BUTTON_EV    94
+#define API_UI_W_TEXTVIEW_DR  95
+#define API_UI_W_TEXTVIEW_EV  96
+#define API_UI_W_TABLE_DR     97
+#define API_UI_W_TABLE_EV     98
+#define API_UI_W_SIDEBAR_DR   99
+#define API_UI_W_SIDEBAR_EV   100
+#define API_UI_W_TABS_DR      101
+#define API_UI_W_TABS_EV      102
+#define API_UI_W_SPLIT_DR     103
+#define API_UI_W_SPLIT_EV     104
+#define API_UI_W_TOOLBAR_DR   105
+#define API_UI_W_TOOLBAR_EV   106
+#define API_UI_W_STATUS_DR    107
+#define API_UI_W_CRUMB_DR     108
+#define API_UI_W_CRUMB_EV     109
+#define API_UI_W_DISCLOSE_DR  110
+#define API_UI_W_DISCLOSE_EV  111
+#define API_UI_SET_CURSOR     112
+#define API_UI_CLIP_SET       113
+#define API_UI_CLIP_GET       114
+#define API_UI_CLIP_HAS       115
+#define API_UI_HOTKEY_REG     116
+#define API_UI_HOTKEY_UNREG   117
+#define API_UI_DND_BEGIN      118
+#define API_UI_DND_GET        119
+#define API_RT_COPY_SEL       120
+#define API_RT_HANDLE_KEY     121
+#define API_RT_SEARCH         122
+#define API_SND_BEEP          123
+#define API_SND_PLAY          124
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -145,6 +182,14 @@
 
 /* Rich text span flags */
 #define RT_SPAN_BADGE         (1U << 0)
+#define RT_SPAN_ICON          (1U << 1)
+#define RT_SPAN_SEARCH        (1U << 2)
+
+#define GFX_BLIT_COPY      0
+#define GFX_BLIT_OR        1
+#define GFX_BLIT_XOR       2
+#define GFX_BLIT_AND       3
+#define GFX_BLIT_BIC       4
 
 #define GFX_PAT_WHITE      0
 #define GFX_PAT_BLACK      1
@@ -164,6 +209,9 @@
 
 #define UI_BUTTON_PRESSED  1
 #define UI_BUTTON_DEFAULT  2
+#define UI_BUTTON_CANCEL   4
+#define UI_BUTTON_TOGGLE   8
+#define UI_BUTTON_ON       16
 
 #define UI_SB_VERTICAL     0
 #define UI_SB_HORIZONTAL   1
@@ -227,6 +275,11 @@
 #define UI_EV_DOUBLE_CLICK 13
 #define UI_EV_MENU         14
 #define UI_EV_CONTEXT      15
+#define UI_EV_HOTKEY       16
+#define UI_EV_DRAG_ENTER   17
+#define UI_EV_DRAG_OVER    18
+#define UI_EV_DRAG_LEAVE   19
+#define UI_EV_DROP         20
 
 #define UI_KEY_TAB     9
 #define UI_KEY_ESC     27
@@ -247,6 +300,32 @@
 #define UI_W_DISABLED  (1U << 1)
 #define UI_W_PRESSED   (1U << 2)
 #define UI_W_DEFAULT   (1U << 3)
+#define UI_W_CANCEL    (1U << 4)
+#define UI_W_TOGGLE    (1U << 5)
+#define UI_W_VERTICAL  (1U << 6)
+#define UI_W_CLOSABLE  (1U << 7)
+#define UI_W_RIGHT     (1U << 8)
+#define UI_W_COLLAPSED (1U << 9)
+
+#define UI_CURSOR_ARROW     0
+#define UI_CURSOR_IBEAM     1
+#define UI_CURSOR_HAND      2
+#define UI_CURSOR_WAIT      3
+#define UI_CURSOR_RESIZE_H  4
+#define UI_CURSOR_RESIZE_V  5
+#define UI_CURSOR_RESIZE_D  6
+
+#define UI_CLIP_TEXT        0   /* text/plain */
+#define UI_CLIP_URI         1   /* text/uri-list */
+#define UI_CLIP_TEXT_MAX    4096
+#define UI_CLIP_URI_MAX     1024
+
+#define UI_TAB_MAX          8
+#define UI_SIDEBAR_MAX      16
+#define UI_TOOLBAR_MAX      8
+#define UI_CRUMB_MAX        6
+#define UI_TABLE_COLS_MAX   4
+#define UI_HOTKEY_MAX       8
 
 #define UI_MOD_SHIFT   0x0001
 #define UI_MOD_CTRL    0x0002
@@ -413,6 +492,8 @@ typedef struct {
     int32_t     char_start;
 } rt_line_t;
 
+typedef struct gfx_icon gfx_icon_t;
+
 typedef struct {
     const rt_block_t *blocks;
     uint16_t          block_count;
@@ -428,6 +509,11 @@ typedef struct {
     int32_t           sel_end;
     uint16_t          hover_link;
     uint16_t          pad;
+    int32_t           caret;
+    const char       *search;
+    uint16_t          search_len;
+    uint16_t          icon_count;
+    const gfx_icon_t *icons;
 } rt_doc_t;
 
 typedef struct {
@@ -454,6 +540,27 @@ typedef struct {
     int32_t           new_start;
     int32_t           new_end;
 } rt_sel_req_t;
+
+typedef struct {
+    const uint8_t *src;
+    uint16_t       src_stride;
+    int16_t        sx;
+    int16_t        sy;
+    int16_t        dx;
+    int16_t        dy;
+    int16_t        w;
+    int16_t        h;
+    uint16_t       mode;     /* GFX_BLIT_* */
+} gfx_bitblt_req_t;
+
+struct gfx_icon {
+    uint16_t       w;
+    uint16_t       h;
+    uint16_t       stride;
+    uint16_t       reserved;
+    const uint8_t *bits;
+    const uint8_t *mask;     /* optional; 1 = opaque */
+};
 
 /* Phase 5A retained-lite widget structs (app-owned, zero kernel heap) */
 typedef struct {
@@ -486,6 +593,7 @@ typedef struct {
     uint16_t    flags;
     uint8_t     caret_on;
     uint8_t     pad;
+    uint16_t    sel;       /* selection anchor; == cursor means no selection */
 } ui_textfield_t;
 
 typedef struct {
@@ -513,5 +621,128 @@ typedef struct {
     uint8_t            pressed;
     uint16_t           flags;
 } ui_dropdown_t;
+
+typedef struct {
+    const char *label;
+    uint16_t    flags;
+    uint8_t     pressed;
+    uint8_t     on;
+} ui_button_t;
+
+typedef struct {
+    char          *buf;
+    uint16_t       cap;
+    uint16_t       len;
+    uint16_t       cursor;
+    uint16_t       sel;
+    int32_t        scroll_y;
+    uint16_t       flags;
+    uint8_t        caret_on;
+    uint8_t        dragging;
+    ui_scrollbar_t sb;
+} ui_textview_t;
+
+typedef struct {
+    const char *const *cells; /* row-major, rows * cols */
+    const char *const *headers;
+    int16_t            rows;
+    int16_t            cols;
+    int16_t            selected;
+    int16_t            row_h;
+    uint16_t           flags;
+    ui_scrollbar_t     sb;
+} ui_table_t;
+
+typedef struct {
+    const char *label;
+    uint8_t     header; /* 1 = section header, not selectable */
+    uint8_t     pad;
+} ui_sidebar_item_t;
+
+typedef struct {
+    const ui_sidebar_item_t *items;
+    int16_t                  count;
+    int16_t                  selected;
+    int16_t                  width;
+    uint16_t                 flags;
+    ui_scrollbar_t           sb;
+} ui_sidebar_t;
+
+typedef struct {
+    const char *const *labels;
+    int16_t            count;
+    int16_t            selected;
+    int16_t            first; /* overflow scroll */
+    uint16_t           flags;
+} ui_tabs_t;
+
+typedef struct {
+    int16_t  pos;     /* divider offset from left/top */
+    int16_t  min_a;
+    int16_t  min_b;
+    uint8_t  dragging;
+    uint8_t  pad;
+    uint16_t flags;   /* UI_W_VERTICAL = stacked panes */
+} ui_split_t;
+
+typedef struct {
+    const char *const *labels;
+    int16_t            count;
+    int16_t            pressed;
+    uint16_t           flags;
+} ui_toolbar_t;
+
+typedef struct {
+    const char *text;
+    uint16_t    flags;
+} ui_statusbar_t;
+
+typedef struct {
+    const char *const *parts;
+    int16_t            count;
+    int16_t            selected;
+    uint16_t           flags;
+} ui_breadcrumb_t;
+
+typedef struct {
+    const char *label;
+    uint8_t     open;
+    uint8_t     pressed;
+    uint16_t    flags;
+} ui_disclose_t;
+
+typedef struct {
+    int16_t  selected;
+    int16_t  count;
+} ui_pages_t;
+
+typedef struct {
+    uint16_t    mime; /* UI_CLIP_TEXT / UI_CLIP_URI */
+    uint16_t    len;
+    const void *data;
+    void       *out;
+    uint16_t    cap;
+    uint16_t    pad;
+} ui_clip_req_t;
+
+typedef struct {
+    uint16_t    mime;
+    uint16_t    len;
+    const void *data;
+} ui_dnd_req_t;
+
+typedef struct {
+    const uint8_t *pcm;
+    uint16_t       len;
+    uint16_t       pad;
+} snd_play_req_t;
+
+typedef struct {
+    rt_doc_t         *doc;
+    const gfx_rect_t *view;
+    int32_t           scroll_y;
+    uint16_t          key;
+    uint16_t          mods;
+} rt_key_req_t;
 
 #endif /* THE_CRISP_API_H */

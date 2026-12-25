@@ -550,8 +550,14 @@ void fb_console_putc(char c)
 
 void fb_console_write(const char *buf, uint32_t len)
 {
-    if (!g_fb.base || g_suspended || len == 0)
+    if (!buf || len == 0)
         return;
+    /* GUI owns the framebuffer, but the shell still talks over serial. */
+    if (!g_fb.base || g_suspended) {
+        for (uint32_t i = 0; i < len; i++)
+            fb_console_putc(buf[i]);
+        return;
+    }
     if (g_cursor_drawn)
         draw_cursor_cell(false);
     begin_batch();
@@ -564,8 +570,13 @@ void fb_console_write(const char *buf, uint32_t len)
 
 void fb_console_puts(const char *s)
 {
-    if (!g_fb.base || g_suspended)
+    if (!s)
         return;
+    if (!g_fb.base || g_suspended) {
+        while (*s)
+            fb_console_putc(*s++);
+        return;
+    }
     if (g_cursor_drawn)
         draw_cursor_cell(false);
     begin_batch();

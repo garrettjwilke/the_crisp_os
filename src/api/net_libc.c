@@ -242,6 +242,61 @@ int crisp_config_get(const char *path, const char *key, char *val, size_t cap)
     return found;
 }
 
+int crisp_config_app_path(const char *app, const char *rel, char *out, size_t cap)
+{
+    char tmp[96];
+    if (!app || !out || cap == 0)
+        return -1;
+    if (rel && rel[0])
+        snprintf(tmp, sizeof(tmp), "%s/%s", app, rel);
+    else
+        snprintf(tmp, sizeof(tmp), "%s", app);
+    return crisp_config_path(tmp, out, cap);
+}
+
+int crisp_config_set(const char *path, const char *key, const char *val)
+{
+    char buf[1024];
+    char line[128];
+    size_t n = 0;
+    size_t klen;
+    int replaced = 0;
+    FILE *fp;
+
+    if (!path || !key)
+        return -1;
+    klen = strlen(key);
+    buf[0] = '\0';
+    fp = fopen(path, "r");
+    if (fp) {
+        while (fgets(line, sizeof(line), fp)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (strncmp(p, key, klen) == 0 && (p[klen] == '=' || p[klen] == ' ')) {
+                int w = snprintf(buf + n, sizeof(buf) - n, "%s=%s\n", key, val ? val : "");
+                if (w > 0)
+                    n += (size_t)w;
+                replaced = 1;
+            } else {
+                size_t ln = strlen(line);
+                if (n + ln + 1 < sizeof(buf)) {
+                    memcpy(buf + n, line, ln);
+                    n += ln;
+                    buf[n] = '\0';
+                }
+            }
+        }
+        fclose(fp);
+    }
+    if (!replaced) {
+        int w = snprintf(buf + n, sizeof(buf) - n, "%s=%s\n", key, val ? val : "");
+        if (w > 0)
+            n += (size_t)w;
+    }
+    return crisp_config_write(path, buf);
+}
+
 int crisp_config_write(const char *path, const char *contents)
 {
     if (!path)

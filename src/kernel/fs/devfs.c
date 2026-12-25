@@ -8,6 +8,7 @@
 #include "vfs.h"
 #include "kstring.h"
 #include "floppy.h"
+#include "gui.h"
 
 enum {
     DEV_INO_ROOT = 1,
@@ -17,6 +18,7 @@ enum {
     DEV_INO_TTYS0 = 5,
     DEV_INO_FD0 = 6,
     DEV_INO_FD1 = 7,
+    DEV_INO_DSP = 8,
     DEV_INO_BLK_BASE = 16
 };
 
@@ -61,6 +63,12 @@ static int devfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
     if (kstrcmp(rel, "ttyS0") == 0) {
         st->ino = DEV_INO_TTYS0;
         st->mode = S_IFCHR | 0620U;
+        st->links = 1;
+        return 0;
+    }
+    if (kstrcmp(rel, "dsp") == 0) {
+        st->ino = DEV_INO_DSP;
+        st->mode = S_IFCHR | 0666U;
         st->links = 1;
         return 0;
     }
@@ -111,9 +119,10 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         { "ttyS0", DEV_INO_TTYS0, S_IFCHR | 0620U },
         { "fd0",   DEV_INO_FD0,   S_IFBLK | 0660U },
         { "fd1",   DEV_INO_FD1,   S_IFBLK | 0660U },
+        { "dsp",   DEV_INO_DSP,   S_IFCHR | 0666U },
     };
 
-    if (index < 6) {
+    if (index < 7) {
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
         out->size = 0;
@@ -121,7 +130,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         return 0;
     }
 
-    int bi = (int)(index - 6);
+    int bi = (int)(index - 7);
     blk_dev_t *b = blk_get(bi);
     if (!b)
         return -1;
@@ -149,6 +158,8 @@ static int devfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf
         ((char *)buf)[0] = kbd_getc();
         return 1;
     }
+    if (ino == DEV_INO_DSP)
+        return 0;
     if (ino == DEV_INO_TTYS0) {
         int c = scc_getc_poll();
         if (c < 0)
@@ -189,6 +200,8 @@ static int devfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const vo
         fb_console_write((const char *)buf, len);
         return (int)len;
     }
+    if (ino == DEV_INO_DSP)
+        return snd_write(buf, len);
     if (ino == DEV_INO_TTYS0) {
         const char *s = (const char *)buf;
         for (uint32_t i = 0; i < len; i++)

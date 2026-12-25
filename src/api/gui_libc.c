@@ -172,6 +172,17 @@ int gfx_pop_clip(void)
     return (int)api_call0(API_GFX_POP_CLIP);
 }
 
+int gfx_bitblt(const gfx_bitblt_req_t *req)
+{
+    return (int)api_call1(API_GFX_BITBLT, (uint32_t)(uintptr_t)req);
+}
+
+int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)
+{
+    return (int)api_call3(API_GFX_DRAW_ICON, (uint32_t)x, (uint32_t)y,
+                          (uint32_t)(uintptr_t)icon);
+}
+
 int gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
 {
     return (int)api_call3(API_GFX_SCROLL_RECT, (uint32_t)(uintptr_t)r,
@@ -302,6 +313,21 @@ int ui_win_end_draw(void)
 int ui_win_order(int *ids, int max)
 {
     return (int)api_call2(API_UI_WIN_ORDER, (uint32_t)(uintptr_t)ids, (uint32_t)max);
+}
+
+int ui_win_list(int *ids, int max)
+{
+    return (int)api_call2(API_UI_WIN_LIST, (uint32_t)(uintptr_t)ids, (uint32_t)max);
+}
+
+int ui_app_launch(const char *path)
+{
+    return (int)api_call1(API_UI_APP_LAUNCH, (uint32_t)(uintptr_t)path);
+}
+
+int ui_app_focus(uint16_t pid)
+{
+    return (int)api_call1(API_UI_APP_FOCUS, (uint32_t)pid);
 }
 
 int ui_get_work_area(gfx_rect_t *out)
@@ -448,6 +474,214 @@ int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t
 {
     return (int)api_call3(API_UI_W_DROPDOWN_EV, (uint32_t)(uintptr_t)r,
                           (uint32_t)(uintptr_t)dd, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt)
+{
+    return (int)api_call2(API_UI_W_BUTTON_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)bt);
+}
+
+int ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_BUTTON_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)bt, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
+{
+    return (int)api_call2(API_UI_W_TEXTVIEW_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)tv);
+}
+
+int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TEXTVIEW_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tv, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
+{
+    return (int)api_call2(API_UI_W_TABLE_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)tb);
+}
+
+int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TABLE_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tb, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
+{
+    return (int)api_call2(API_UI_W_SIDEBAR_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)sb);
+}
+
+int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_SIDEBAR_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)sb, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
+{
+    return (int)api_call2(API_UI_W_TABS_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)tb);
+}
+
+int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TABS_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tb, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_split_draw(const gfx_rect_t *r, const ui_split_t *sp)
+{
+    return (int)api_call2(API_UI_W_SPLIT_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)sp);
+}
+
+int ui_w_split_event(const gfx_rect_t *r, ui_split_t *sp, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_SPLIT_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)sp, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_toolbar_draw(const gfx_rect_t *r, const ui_toolbar_t *tb)
+{
+    return (int)api_call2(API_UI_W_TOOLBAR_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)tb);
+}
+
+int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TOOLBAR_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)tb, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st)
+{
+    return (int)api_call2(API_UI_W_STATUS_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)st);
+}
+
+int ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
+{
+    return (int)api_call2(API_UI_W_CRUMB_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)bc);
+}
+
+int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_CRUMB_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)bc, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds)
+{
+    return (int)api_call2(API_UI_W_DISCLOSE_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)ds);
+}
+
+int ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_DISCLOSE_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)ds, (uint32_t)(uintptr_t)ev);
+}
+
+int ui_set_cursor(int shape)
+{
+    return (int)api_call1(API_UI_SET_CURSOR, (uint32_t)shape);
+}
+
+int ui_clip_set(int mime, const void *data, uint16_t len)
+{
+    ui_clip_req_t req;
+    req.mime = (uint16_t)mime;
+    req.len = len;
+    req.data = data;
+    req.out = 0;
+    req.cap = 0;
+    req.pad = 0;
+    return (int)api_call1(API_UI_CLIP_SET, (uint32_t)(uintptr_t)&req);
+}
+
+int ui_clip_get(int mime, void *out, uint16_t cap)
+{
+    ui_clip_req_t req;
+    req.mime = (uint16_t)mime;
+    req.len = 0;
+    req.data = 0;
+    req.out = out;
+    req.cap = cap;
+    req.pad = 0;
+    return (int)api_call1(API_UI_CLIP_GET, (uint32_t)(uintptr_t)&req);
+}
+
+int ui_clip_has(int mime)
+{
+    return (int)api_call1(API_UI_CLIP_HAS, (uint32_t)mime);
+}
+
+int ui_hotkey_register(uint16_t key, uint16_t mods)
+{
+    return (int)api_call2(API_UI_HOTKEY_REG, (uint32_t)key, (uint32_t)mods);
+}
+
+int ui_hotkey_unregister(uint16_t key, uint16_t mods)
+{
+    return (int)api_call2(API_UI_HOTKEY_UNREG, (uint32_t)key, (uint32_t)mods);
+}
+
+int ui_dnd_begin(int mime, const void *data, uint16_t len)
+{
+    ui_dnd_req_t req;
+    req.mime = (uint16_t)mime;
+    req.len = len;
+    req.data = data;
+    return (int)api_call1(API_UI_DND_BEGIN, (uint32_t)(uintptr_t)&req);
+}
+
+int ui_dnd_get(void *out, uint16_t cap, uint16_t *mime)
+{
+    ui_clip_req_t req;
+    int n;
+    req.mime = 0;
+    req.len = 0;
+    req.data = 0;
+    req.out = out;
+    req.cap = cap;
+    req.pad = 0;
+    n = (int)api_call1(API_UI_DND_GET, (uint32_t)(uintptr_t)&req);
+    if (mime)
+        *mime = req.mime;
+    return n;
+}
+
+int rt_copy_selection(rt_doc_t *doc)
+{
+    return (int)api_call1(API_RT_COPY_SEL, (uint32_t)(uintptr_t)doc);
+}
+
+int rt_handle_key(rt_doc_t *doc, uint16_t key, uint16_t mods)
+{
+    rt_key_req_t req;
+    req.doc = doc;
+    req.view = 0;
+    req.scroll_y = 0;
+    req.key = key;
+    req.mods = mods;
+    return (int)api_call1(API_RT_HANDLE_KEY, (uint32_t)(uintptr_t)&req);
+}
+
+int rt_search(rt_doc_t *doc, const char *needle)
+{
+    return (int)api_call2(API_RT_SEARCH, (uint32_t)(uintptr_t)doc, (uint32_t)(uintptr_t)needle);
+}
+
+int crisp_beep(void)
+{
+    return (int)api_call0(API_SND_BEEP);
+}
+
+int crisp_snd_play(const uint8_t *pcm, uint16_t len)
+{
+    snd_play_req_t req;
+    req.pcm = pcm;
+    req.len = len;
+    req.pad = 0;
+    return (int)api_call1(API_SND_PLAY, (uint32_t)(uintptr_t)&req);
 }
 
 int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)

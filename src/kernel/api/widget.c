@@ -245,8 +245,23 @@ void ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
 
     if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
         if (tf->buf && tf->len > 0) {
+            uint16_t a = tf->sel;
+            uint16_t b = tf->cursor;
             draw_body(inner.x - (int)tf->scroll_x, ty, tf->buf, (int)tf->len,
                       disabled ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
+            if (!disabled && a != b) {
+                int x0, x1;
+                if (a > b) {
+                    uint16_t t = a;
+                    a = b;
+                    b = t;
+                }
+                if (b > tf->len) b = tf->len;
+                x0 = inner.x - (int)tf->scroll_x + measure_body(tf->buf, (int)a, GFX_TEXT_NORMAL);
+                x1 = inner.x - (int)tf->scroll_x + measure_body(tf->buf, (int)b, GFX_TEXT_NORMAL);
+                if (x1 > x0)
+                    gfx_invert_rect(x0, inner.y, x1 - x0, inner.h);
+            }
         } else if (tf->placeholder && !(tf->flags & UI_W_FOCUSED)) {
             draw_body(inner.x, ty, tf->placeholder, -1, GFX_TEXT_DIM);
         }
@@ -271,7 +286,28 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
     if (!r || !tf || !tf->buf || tf->cap < 2 || !ev || (tf->flags & UI_W_DISABLED))
         return 0;
 
+    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(r, ev->x, ev->y) && !(ev->buttons & 1))
+        ui_set_cursor(UI_CURSOR_IBEAM);
+
     if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
+        int rel_x = (int)ev->x - (r->x + 4) + (int)tf->scroll_x;
+        int acc = 0;
+        uint16_t pos = tf->len;
+        for (i = 0; i < tf->len; i++) {
+            int cw = measure_body(tf->buf + i, 1, GFX_TEXT_NORMAL);
+            if (rel_x < acc + (cw >> 1)) {
+                pos = i;
+                break;
+            }
+            acc += cw;
+        }
+        tf->cursor = pos;
+        tf->sel = pos;
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
+    }
+    if (ev->type == UI_EV_MOUSE_MOVE && (ev->buttons & 1) && pt_in(r, ev->x, ev->y)) {
         int rel_x = (int)ev->x - (r->x + 4) + (int)tf->scroll_x;
         int acc = 0;
         uint16_t pos = tf->len;
@@ -295,46 +331,126 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
     if (ev->key == UI_KEY_ENTER || ev->key == '\n')
         return 2;
 
-    if (ev->key == UI_KEY_LEFT) {
-        if (tf->cursor > 0) {
-            tf->cursor--;
-            tf->caret_on = 1;
-            tf_ensure_visible(r, tf);
+    if ((ev->mods & UI_MOD_CMD) && (ev->key == 'c' || ev->key == 'C' ||
+                                    ev->key == 'x' || ev->key == 'X')) {
+        uint16_t a = tf->sel, b = tf->cursor;
+        ui_clip_req_t req;
+        if (a > b) { uint16_t t = a; a = b; b = t; }
+        if (b > a) {
+            req.mime = UI_CLIP_TEXT;
+            req.len = (uint16_t)(b - a);
+            req.data = tf->buf + a;
+            req.out = 0;
+            req.cap = 0;
+            req.pad = 0;
+            ui_clip_set(&req);
+            if (ev->key == 'x' || ev->key == 'X') {
+                for (i = a; i + (b - a) <= tf->len; i++)
+                    tf->buf[i] = tf->buf[i + (b - a)];
+                tf->len = (uint16_t)(tf->len - (b - a));
+                tf->cursor = a;
+                tf->sel = a;
+            }
             return 1;
         }
         return 0;
+    }
+    if ((ev->mods & UI_MOD_CMD) && (ev->key == 'v' || ev->key == 'V')) {
+        char tmp[128];
+        ui_clip_req_t req;
+        uint16_t a = tf->sel, b = tf->cursor;
+        int n;
+        req.mime = UI_CLIP_TEXT;
+        req.out = tmp;
+        req.cap = (uint16_t)(sizeof(tmp) - 1);
+        req.len = 0;
+        req.data = 0;
+        req.pad = 0;
+        n = ui_clip_get(&req);
+        if (n <= 0)
+            return 0;
+        tmp[n] = '\0';
+        if (a > b) { uint16_t t = a; a = b; b = t; }
+        if (b > a) {
+            for (i = a; i + (b - a) <= tf->len; i++)
+                tf->buf[i] = tf->buf[i + (b - a)];
+            tf->len = (uint16_t)(tf->len - (b - a));
+            tf->cursor = a;
+        }
+        for (i = 0; i < (uint16_t)n && tf->len + 1 < tf->cap; i++) {
+            uint16_t j;
+            if (tmp[i] < 0x20)
+                continue;
+            for (j = tf->len + 1; j > tf->cursor; j--)
+                tf->buf[j] = tf->buf[j - 1];
+            tf->buf[tf->cursor] = tmp[i];
+            tf->cursor++;
+            tf->len++;
+        }
+        tf->sel = tf->cursor;
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
+    }
+    if ((ev->mods & UI_MOD_CMD) && (ev->key == 'a' || ev->key == 'A')) {
+        tf->sel = 0;
+        tf->cursor = tf->len;
+        return 1;
+    }
+
+    if (ev->key == UI_KEY_LEFT) {
+        if (ev->mods & UI_MOD_SHIFT) {
+            if (tf->cursor > 0) tf->cursor--;
+        } else if (tf->sel != tf->cursor) {
+            tf->cursor = tf->sel < tf->cursor ? tf->sel : tf->cursor;
+            tf->sel = tf->cursor;
+        } else if (tf->cursor > 0) {
+            tf->cursor--;
+            tf->sel = tf->cursor;
+        } else {
+            return 0;
+        }
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
     }
     if (ev->key == UI_KEY_RIGHT) {
-        if (tf->cursor < tf->len) {
+        if (ev->mods & UI_MOD_SHIFT) {
+            if (tf->cursor < tf->len) tf->cursor++;
+        } else if (tf->sel != tf->cursor) {
+            tf->cursor = tf->sel > tf->cursor ? tf->sel : tf->cursor;
+            tf->sel = tf->cursor;
+        } else if (tf->cursor < tf->len) {
             tf->cursor++;
-            tf->caret_on = 1;
-            tf_ensure_visible(r, tf);
-            return 1;
+            tf->sel = tf->cursor;
+        } else {
+            return 0;
         }
-        return 0;
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
     }
-    if (ev->key == UI_KEY_HOME || ev->key == 1 /* Ctrl-A */) {
-        if (tf->cursor != 0) {
-            tf->cursor = 0;
-            tf->caret_on = 1;
-            tf_ensure_visible(r, tf);
-            return 1;
-        }
-        return 0;
+    if (ev->key == UI_KEY_HOME || (ev->key == 1 && !(ev->mods & UI_MOD_CMD))) {
+        tf->cursor = 0;
+        if (!(ev->mods & UI_MOD_SHIFT))
+            tf->sel = 0;
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
     }
     if (ev->key == UI_KEY_END || ev->key == 5 /* Ctrl-E */) {
-        if (tf->cursor != tf->len) {
-            tf->cursor = tf->len;
-            tf->caret_on = 1;
-            tf_ensure_visible(r, tf);
-            return 1;
-        }
-        return 0;
+        tf->cursor = tf->len;
+        if (!(ev->mods & UI_MOD_SHIFT))
+            tf->sel = tf->cursor;
+        tf->caret_on = 1;
+        tf_ensure_visible(r, tf);
+        return 1;
     }
     if (ev->key == 21 /* Ctrl-U */) {
         if (tf->len > 0) {
             tf->len = 0;
             tf->cursor = 0;
+            tf->sel = 0;
             tf->scroll_x = 0;
             tf->buf[0] = '\0';
             tf->caret_on = 1;
@@ -342,23 +458,37 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
         }
         return 0;
     }
-    if (ev->key == UI_KEY_BACK || ev->key == 127) {
+    if (ev->key == UI_KEY_BACK || ev->key == 127 || ev->key == UI_KEY_DEL) {
+        uint16_t a = tf->sel, b = tf->cursor;
+        if (a > b) { uint16_t t = a; a = b; b = t; }
+        if (b > a) {
+            for (i = a; i + (b - a) <= tf->len; i++)
+                tf->buf[i] = tf->buf[i + (b - a)];
+            tf->len = (uint16_t)(tf->len - (b - a));
+            tf->cursor = a;
+            tf->sel = a;
+            tf->caret_on = 1;
+            tf_ensure_visible(r, tf);
+            return 1;
+        }
+        if (ev->key == UI_KEY_DEL) {
+            if (tf->cursor < tf->len) {
+                for (i = tf->cursor; i < tf->len; i++)
+                    tf->buf[i] = tf->buf[i + 1];
+                tf->len--;
+                tf->sel = tf->cursor;
+                tf->caret_on = 1;
+                tf_ensure_visible(r, tf);
+                return 1;
+            }
+            return 0;
+        }
         if (tf->cursor > 0) {
             for (i = tf->cursor - 1; i < tf->len; i++)
                 tf->buf[i] = tf->buf[i + 1];
             tf->cursor--;
             tf->len--;
-            tf->caret_on = 1;
-            tf_ensure_visible(r, tf);
-            return 1;
-        }
-        return 0;
-    }
-    if (ev->key == UI_KEY_DEL) {
-        if (tf->cursor < tf->len) {
-            for (i = tf->cursor; i < tf->len; i++)
-                tf->buf[i] = tf->buf[i + 1];
-            tf->len--;
+            tf->sel = tf->cursor;
             tf->caret_on = 1;
             tf_ensure_visible(r, tf);
             return 1;
@@ -367,12 +497,21 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
     }
 
     if (ev->key >= 0x20 && ev->key <= 0x7E && !(ev->mods & (UI_MOD_CTRL | UI_MOD_CMD))) {
+        uint16_t a = tf->sel, b = tf->cursor;
+        if (a > b) { uint16_t t = a; a = b; b = t; }
+        if (b > a) {
+            for (i = a; i + (b - a) <= tf->len; i++)
+                tf->buf[i] = tf->buf[i + (b - a)];
+            tf->len = (uint16_t)(tf->len - (b - a));
+            tf->cursor = a;
+        }
         if (tf->len + 1 < tf->cap) {
             for (i = tf->len + 1; i > tf->cursor; i--)
                 tf->buf[i] = tf->buf[i - 1];
             tf->buf[tf->cursor] = (char)ev->key;
             tf->cursor++;
             tf->len++;
+            tf->sel = tf->cursor;
             tf->caret_on = 1;
             tf_ensure_visible(r, tf);
             return 1;
@@ -675,6 +814,438 @@ int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t
             dd->open = 1;
             return 1;
         }
+    }
+    return 0;
+}
+
+/* ---- Retained Button ---- */
+
+void ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt)
+{
+    uint32_t fl = 0;
+    if (!r || !bt)
+        return;
+    if (bt->pressed || (bt->flags & UI_W_PRESSED))
+        fl |= UI_BUTTON_PRESSED;
+    if (bt->flags & UI_W_DEFAULT)
+        fl |= UI_BUTTON_DEFAULT;
+    if ((bt->flags & UI_W_TOGGLE) && bt->on)
+        fl |= UI_BUTTON_PRESSED;
+    ui_draw_button(r, bt->label, fl);
+    if (bt->flags & UI_W_DISABLED)
+        gfx_dim_rect(r->x, r->y, r->w, r->h);
+    if ((bt->flags & UI_W_FOCUSED) && !(bt->flags & UI_W_DISABLED))
+        ui_w_focus_ring(r);
+}
+
+int ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev)
+{
+    if (!r || !bt || !ev || (bt->flags & UI_W_DISABLED))
+        return 0;
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
+        bt->pressed = 1;
+        return 1;
+    }
+    if (ev->type == UI_EV_MOUSE_UP && bt->pressed) {
+        bt->pressed = 0;
+        if (pt_in(r, ev->x, ev->y)) {
+            if (bt->flags & UI_W_TOGGLE)
+                bt->on = bt->on ? 0 : 1;
+            return 2;
+        }
+        return 1;
+    }
+    if (ev->type == UI_EV_KEY && (bt->flags & UI_W_FOCUSED)) {
+        if (ev->key == ' ' || ev->key == UI_KEY_ENTER || ev->key == '\n') {
+            if (bt->flags & UI_W_TOGGLE)
+                bt->on = bt->on ? 0 : 1;
+            return 2;
+        }
+    }
+    return 0;
+}
+
+/* ---- Multiline Text View ---- */
+
+static int tv_line_h(void)
+{
+    int h = body_font_h();
+    return h > 0 ? h + 1 : 13;
+}
+
+static int tv_cols_fit(const char *s, int len, int width)
+{
+    int i, acc = 0, last_sp = -1;
+    if (width < 8)
+        width = 8;
+    for (i = 0; i < len; i++) {
+        int cw;
+        if (s[i] == '\n')
+            return i;
+        cw = measure_body(s + i, 1, GFX_TEXT_NORMAL);
+        if (acc + cw > width && i > 0)
+            return last_sp >= 0 ? last_sp + 1 : i;
+        acc += cw;
+        if (s[i] == ' ')
+            last_sp = i;
+    }
+    return len;
+}
+
+static int tv_line_count(const ui_textview_t *tv, int width)
+{
+    int i = 0, lines = 1;
+    if (!tv->buf || tv->len == 0)
+        return 1;
+    while (i < (int)tv->len) {
+        int n = tv_cols_fit(tv->buf + i, (int)tv->len - i, width);
+        if (n <= 0)
+            n = 1;
+        i += n;
+        if (i < (int)tv->len)
+            lines++;
+        if (tv->buf[i - 1] == '\n' && i < (int)tv->len)
+            lines++;
+    }
+    return lines;
+}
+
+static int tv_index_at(const ui_textview_t *tv, int width, int x, int y, int inner_x, int inner_y)
+{
+    int i = 0, line = 0;
+    int lh = tv_line_h();
+    int target = (y - inner_y + (int)tv->scroll_y) / lh;
+    if (target < 0)
+        target = 0;
+    if (!tv->buf)
+        return 0;
+    while (i < (int)tv->len) {
+        int n = tv_cols_fit(tv->buf + i, (int)tv->len - i, width);
+        int j, acc = 0;
+        if (n <= 0)
+            n = 1;
+        if (line == target) {
+            for (j = 0; j < n; j++) {
+                int cw = (tv->buf[i + j] == '\n') ? 0 : measure_body(tv->buf + i + j, 1, GFX_TEXT_NORMAL);
+                if (x < inner_x + acc + (cw >> 1))
+                    return i + j;
+                acc += cw;
+            }
+            return i + n - ((n > 0 && tv->buf[i + n - 1] == '\n') ? 1 : 0);
+        }
+        i += n;
+        line++;
+    }
+    return (int)tv->len;
+}
+
+void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
+{
+    gfx_rect_t box, sb, inner;
+    int lh = tv_line_h();
+    int i, y, line;
+    uint16_t a, b;
+
+    if (!r || !tv || r->w < UI_SCROLLBAR_W + 12 || r->h < 20)
+        return;
+
+    sb.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sb.y = r->y;
+    sb.w = UI_SCROLLBAR_W;
+    sb.h = r->h;
+    box.x = r->x;
+    box.y = r->y;
+    box.w = (int16_t)(r->w - UI_SCROLLBAR_W + 1);
+    box.h = r->h;
+    inner.x = (int16_t)(box.x + 3);
+    inner.y = (int16_t)(box.y + 2);
+    inner.w = (int16_t)(box.w - 6);
+    inner.h = (int16_t)(box.h - 4);
+
+    tv->sb.content = tv_line_count(tv, inner.w);
+    tv->sb.viewport = inner.h / lh;
+    if (tv->sb.viewport < 1) tv->sb.viewport = 1;
+    if (tv->sb.step <= 0) tv->sb.step = 1;
+    tv->scroll_y = tv->sb.pos * lh;
+
+    gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
+    a = tv->sel;
+    b = tv->cursor;
+    if (a > b) { uint16_t t = a; a = b; b = t; }
+
+    if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
+        i = 0;
+        line = 0;
+        y = inner.y - (int)tv->scroll_y;
+        while (tv->buf && i <= (int)tv->len) {
+            int n = (i < (int)tv->len) ? tv_cols_fit(tv->buf + i, (int)tv->len - i, inner.w) : 0;
+            int draw_n = n;
+            if (n <= 0 && i < (int)tv->len)
+                n = 1;
+            if (draw_n > 0 && tv->buf[i + draw_n - 1] == '\n')
+                draw_n--;
+            if (y + lh >= inner.y && y < inner.y + inner.h) {
+                if (draw_n > 0)
+                    draw_body(inner.x, y, tv->buf + i, draw_n,
+                              (tv->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
+                if (a != b) {
+                    int s0 = (int)a > i ? (int)a : i;
+                    int s1 = (int)b < i + draw_n ? (int)b : i + draw_n;
+                    if (s1 > s0) {
+                        int x0 = inner.x + measure_body(tv->buf + i, s0 - i, GFX_TEXT_NORMAL);
+                        int x1 = inner.x + measure_body(tv->buf + i, s1 - i, GFX_TEXT_NORMAL);
+                        gfx_invert_rect(x0, y, x1 - x0, lh);
+                    }
+                }
+                if ((tv->flags & UI_W_FOCUSED) && tv->caret_on &&
+                    (int)tv->cursor >= i && (int)tv->cursor <= i + n) {
+                    int cx = inner.x + measure_body(tv->buf + i, (int)tv->cursor - i, GFX_TEXT_NORMAL);
+                    gfx_vline(cx, y, lh);
+                }
+            }
+            if (i >= (int)tv->len)
+                break;
+            i += n;
+            line++;
+            y += lh;
+        }
+        gfx_pop_clip();
+    }
+
+    ui_draw_scrollbar(&sb, &tv->sb);
+    if ((tv->flags & UI_W_FOCUSED) && !(tv->flags & UI_W_DISABLED))
+        ui_w_focus_ring(r);
+}
+
+int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
+{
+    gfx_rect_t box, sb, inner;
+    int lh = tv_line_h();
+
+    if (!r || !tv || !tv->buf || tv->cap < 2 || !ev || (tv->flags & UI_W_DISABLED))
+        return 0;
+
+    sb.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sb.y = r->y;
+    sb.w = UI_SCROLLBAR_W;
+    sb.h = r->h;
+    box = *r;
+    box.w = (int16_t)(r->w - UI_SCROLLBAR_W + 1);
+    inner.x = (int16_t)(box.x + 3);
+    inner.y = (int16_t)(box.y + 2);
+    inner.w = (int16_t)(box.w - 6);
+    inner.h = (int16_t)(box.h - 4);
+
+    if (ui_scrollbar_event(&sb, &tv->sb, ev)) {
+        tv->scroll_y = tv->sb.pos * lh;
+        return 1;
+    }
+
+    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(&box, ev->x, ev->y) && !(ev->buttons & 1))
+        ui_set_cursor(UI_CURSOR_IBEAM);
+
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(&box, ev->x, ev->y)) {
+        int idx = tv_index_at(tv, inner.w, ev->x, ev->y, inner.x, inner.y);
+        tv->cursor = (uint16_t)idx;
+        tv->sel = tv->cursor;
+        tv->dragging = 1;
+        tv->caret_on = 1;
+        return 1;
+    }
+    if (ev->type == UI_EV_MOUSE_MOVE && tv->dragging) {
+        tv->cursor = (uint16_t)tv_index_at(tv, inner.w, ev->x, ev->y, inner.x, inner.y);
+        tv->caret_on = 1;
+        return 1;
+    }
+    if (ev->type == UI_EV_MOUSE_UP && tv->dragging) {
+        tv->dragging = 0;
+        return 1;
+    }
+
+    if (ev->type != UI_EV_KEY || !(tv->flags & UI_W_FOCUSED))
+        return 0;
+
+    /* Reuse single-line editing semantics on the shared buffer fields. */
+    {
+        ui_textfield_t tf;
+        gfx_rect_t fake;
+        int rc;
+        tf.buf = tv->buf;
+        tf.cap = tv->cap;
+        tf.len = tv->len;
+        tf.cursor = tv->cursor;
+        tf.scroll_x = 0;
+        tf.placeholder = 0;
+        tf.flags = tv->flags;
+        tf.caret_on = tv->caret_on;
+        tf.pad = 0;
+        tf.sel = tv->sel;
+        fake.x = inner.x;
+        fake.y = inner.y;
+        fake.w = inner.w;
+        fake.h = lh;
+        if (ev->key == UI_KEY_ENTER || ev->key == '\n') {
+            rc = 0;
+            if (tf.len + 1 < tf.cap) {
+                uint16_t i;
+                for (i = tf.len + 1; i > tf.cursor; i--)
+                    tf.buf[i] = tf.buf[i - 1];
+                tf.buf[tf.cursor] = '\n';
+                tf.cursor++;
+                tf.len++;
+                tf.sel = tf.cursor;
+                rc = 1;
+            }
+        } else if (ev->key == UI_KEY_UP || ev->key == UI_KEY_DOWN) {
+            int width = inner.w;
+            int i = 0, line = 0, col = 0, target;
+            while (i < (int)tf.cursor && i < (int)tf.len) {
+                int n = tv_cols_fit(tf.buf + i, (int)tf.len - i, width);
+                if (n <= 0) n = 1;
+                if (i + n > (int)tf.cursor) {
+                    col = (int)tf.cursor - i;
+                    break;
+                }
+                i += n;
+                line++;
+            }
+            target = line + (ev->key == UI_KEY_DOWN ? 1 : -1);
+            if (target < 0) target = 0;
+            i = 0;
+            line = 0;
+            while (i < (int)tf.len) {
+                int n = tv_cols_fit(tf.buf + i, (int)tf.len - i, width);
+                if (n <= 0) n = 1;
+                if (line == target) {
+                    int dest = i + col;
+                    if (dest > i + n) dest = i + n;
+                    if (dest > 0 && tf.buf[dest - 1] == '\n' && dest > i)
+                        dest--;
+                    tf.cursor = (uint16_t)dest;
+                    break;
+                }
+                i += n;
+                line++;
+            }
+            if (line < target)
+                tf.cursor = tf.len;
+            if (!(ev->mods & UI_MOD_SHIFT))
+                tf.sel = tf.cursor;
+            rc = 1;
+        } else {
+            rc = ui_w_textfield_event(&fake, &tf, ev);
+        }
+        tv->len = tf.len;
+        tv->cursor = tf.cursor;
+        tv->sel = tf.sel;
+        tv->caret_on = tf.caret_on;
+        return rc;
+    }
+}
+
+/* ---- Table ---- */
+
+static void table_geom(const gfx_rect_t *r, ui_table_t *tb,
+                       gfx_rect_t *box_r, gfx_rect_t *sb_r, int *row_h_out, int *head_h_out)
+{
+    int rh = tb->row_h > 0 ? (int)tb->row_h : 14;
+    int hh = tb->headers ? 16 : 0;
+    sb_r->x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sb_r->y = r->y;
+    sb_r->w = UI_SCROLLBAR_W;
+    sb_r->h = r->h;
+    box_r->x = r->x;
+    box_r->y = r->y;
+    box_r->w = (int16_t)(r->w - UI_SCROLLBAR_W + 1);
+    box_r->h = r->h;
+    tb->sb.content = tb->rows;
+    tb->sb.viewport = (r->h - 4 - hh) / rh;
+    if (tb->sb.viewport < 1) tb->sb.viewport = 1;
+    if (tb->sb.step <= 0) tb->sb.step = 1;
+    if (row_h_out) *row_h_out = rh;
+    if (head_h_out) *head_h_out = hh;
+}
+
+void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
+{
+    gfx_rect_t box, sb, inner;
+    int rh, hh, i, c, y, cols, cw;
+    int fh = body_font_h();
+
+    if (!r || !tb || r->w < UI_SCROLLBAR_W + 16 || r->h < 24)
+        return;
+    table_geom(r, tb, &box, &sb, &rh, &hh);
+    cols = tb->cols;
+    if (cols < 1) cols = 1;
+    if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
+    cw = (box.w - 4) / cols;
+
+    gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
+    if (hh) {
+        gfx_fill_rect(box.x + 1, box.y + 1, box.w - 2, hh, GFX_PAT_LTGRAY);
+        gfx_hline(box.x, box.y + hh, box.w);
+        for (c = 0; c < cols; c++) {
+            if (tb->headers && tb->headers[c])
+                draw_body(box.x + 4 + c * cw, box.y + (hh - fh) / 2, tb->headers[c], -1, GFX_TEXT_BOLD);
+        }
+    }
+
+    inner.x = (int16_t)(box.x + 2);
+    inner.y = (int16_t)(box.y + 2 + hh);
+    inner.w = (int16_t)(box.w - 4);
+    inner.h = (int16_t)(box.h - 4 - hh);
+    if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
+        y = inner.y;
+        for (i = (int)tb->sb.pos; i < (int)tb->rows && y < inner.y + inner.h; i++, y += rh) {
+            int sel = (i == (int)tb->selected);
+            if (sel)
+                gfx_fill_rect(inner.x, y, inner.w, rh, GFX_PAT_BLACK);
+            for (c = 0; c < cols; c++) {
+                const char *cell = 0;
+                if (tb->cells)
+                    cell = tb->cells[i * tb->cols + c];
+                if (cell)
+                    draw_body(inner.x + 2 + c * cw, y + (rh - fh) / 2, cell, -1,
+                              sel ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL);
+            }
+        }
+        gfx_pop_clip();
+    }
+    ui_draw_scrollbar(&sb, &tb->sb);
+    if ((tb->flags & UI_W_FOCUSED) && !(tb->flags & UI_W_DISABLED))
+        ui_w_focus_ring(r);
+}
+
+int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
+{
+    gfx_rect_t box, sb;
+    int rh, hh;
+
+    if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
+        return 0;
+    table_geom(r, tb, &box, &sb, &rh, &hh);
+    if (ui_scrollbar_event(&sb, &tb->sb, ev))
+        return 1;
+    if ((ev->type == UI_EV_MOUSE_DOWN || ev->type == UI_EV_DOUBLE_CLICK) &&
+        pt_in(&box, ev->x, ev->y) && ev->y >= box.y + hh) {
+        int row = ((int)ev->y - (box.y + 2 + hh)) / rh;
+        int idx = (int)tb->sb.pos + row;
+        if (idx >= 0 && idx < (int)tb->rows) {
+            tb->selected = (int16_t)idx;
+            return (ev->type == UI_EV_DOUBLE_CLICK) ? 2 : 1;
+        }
+    }
+    if (ev->type == UI_EV_KEY && (tb->flags & UI_W_FOCUSED) && tb->rows > 0) {
+        if (ev->key == UI_KEY_UP && tb->selected > 0) {
+            tb->selected--;
+            return 1;
+        }
+        if (ev->key == UI_KEY_DOWN && tb->selected + 1 < tb->rows) {
+            tb->selected++;
+            return 1;
+        }
+        if (ev->key == UI_KEY_ENTER || ev->key == '\n')
+            return 2;
     }
     return 0;
 }

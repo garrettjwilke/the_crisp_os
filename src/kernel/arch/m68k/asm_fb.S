@@ -1417,3 +1417,167 @@ fcpy_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a5
 	rts
 
+| void fb_bitblt_asm(const fb_bitblt_req_t *req)
+| 1-bit rectangle blit with arbitrary src/dst x and COPY/OR/XOR/AND/BIC.
+| Request layout (see crisp.h):
+|   0 dst, 4 src, 8 dst_stride, 10 src_stride,
+|   12 dx, 14 dy, 16 sx, 18 sy, 20 w, 22 h, 24 mode
+	.globl	fb_bitblt_asm
+fb_bitblt_asm:
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)
+	movea.l	44(%sp),%a5		| req
+	movea.l	(%a5),%a2		| dst row
+	movea.l	4(%a5),%a3		| src row
+	moveq	#0,%d6
+	move.w	8(%a5),%d6		| dst_stride
+	moveq	#0,%d7
+	move.w	10(%a5),%d7
+	movea.l	%d7,%a4			| src_stride
+	move.w	14(%a5),%d0		| dy
+	mulu.w	%d6,%d0
+	adda.l	%d0,%a2
+	move.w	18(%a5),%d0		| sy
+	mulu.w	%d7,%d0
+	adda.l	%d0,%a3
+	move.w	22(%a5),%d5		| h
+	ble	bblt_done
+	tst.w	20(%a5)
+	ble	bblt_done
+
+bblt_row:
+	move.w	12(%a5),%d0		| dx
+	move.w	%d0,%d1
+	add.w	20(%a5),%d1		| dx + w
+	movea.l	%a2,%a0
+	move.w	%d0,%d2
+	lsr.w	#3,%d2
+	adda.w	%d2,%a0			| first dest byte
+
+bblt_byte:
+	cmp.w	%d1,%d0
+	bge	bblt_next_row
+
+	| Mask bits of this dest byte that lie in [dx, dx+w).
+	moveq	#0,%d7
+	move.w	%d0,%d2
+bblt_mk:
+	cmp.w	%d1,%d2
+	bge.s	bblt_mkdone
+	move.w	%d2,%d3
+	andi.w	#7,%d3
+	neg.w	%d3
+	addq.w	#7,%d3			| 7 - (x & 7)
+	bset	%d3,%d7
+	addq.w	#1,%d2
+	move.w	%d2,%d3
+	andi.w	#7,%d3
+	bne.s	bblt_mk
+bblt_mkdone:
+
+	| Extract 8 src bits that map onto this dest byte (pixels byte_x..+7).
+	| src_x = sx + (byte_x - dx)
+	move.w	%d0,%d2
+	andi.w	#0xFFF8,%d2		| byte_x
+	sub.w	12(%a5),%d2
+	add.w	16(%a5),%d2		| src_x for dest byte start
+	moveq	#0,%d3
+	tst.w	%d2
+	bmi.s	bblt_src_neg
+	move.w	%d5,-(%sp)		| preserve row count
+	move.w	%d2,%d4
+	lsr.w	#3,%d4
+	movea.l	%a3,%a1
+	adda.w	%d4,%a1
+	move.b	(%a1),%d3
+	lsl.w	#8,%d3
+	move.w	%d2,%d4
+	andi.w	#7,%d4
+	beq.s	bblt_src_shift
+	| Fetch the next source byte only when a needed pixel lands in it.
+	move.w	%d1,%d5
+	subq.w	#1,%d5			| last dest x in the blit
+	move.w	%d0,%d4
+	ori.w	#7,%d4			| last x in this dest byte
+	cmp.w	%d4,%d5
+	ble.s	bblt_src_last
+	move.w	%d4,%d5
+bblt_src_last:
+	move.w	%d0,%d4
+	andi.w	#0xFFF8,%d4
+	sub.w	%d4,%d5
+	add.w	%d2,%d5			| last src x used by this dest byte
+	move.w	%d2,%d4
+	lsr.w	#3,%d4
+	lsr.w	#3,%d5
+	cmp.w	%d4,%d5
+	ble.s	bblt_src_noshift2
+	move.b	1(%a1),%d3
+bblt_src_noshift2:
+	move.w	%d2,%d4
+	andi.w	#7,%d4
+bblt_src_shift:
+	lsl.w	%d4,%d3
+	lsr.w	#8,%d3
+	move.w	(%sp)+,%d5
+	bra.s	bblt_got_src
+bblt_src_neg:
+	| Dest-byte start is left of the source origin; unused bits stay 0.
+	move.b	(%a3),%d3
+	neg.w	%d2
+	lsr.w	%d2,%d3
+bblt_got_src:
+
+	move.b	(%a0),%d4		| dest byte
+	move.w	24(%a5),%d2		| mode
+	tst.w	%d2
+	beq.s	bblt_copy
+	cmpi.w	#1,%d2
+	beq.s	bblt_or
+	cmpi.w	#2,%d2
+	beq.s	bblt_xor
+	cmpi.w	#3,%d2
+	beq.s	bblt_and
+	and.b	%d7,%d3
+	not.b	%d3
+	and.b	%d3,%d4
+	bra.s	bblt_store
+bblt_copy:
+	move.b	%d7,%d2
+	not.b	%d2
+	and.b	%d2,%d4
+	and.b	%d7,%d3
+	or.b	%d3,%d4
+	bra.s	bblt_store
+bblt_or:
+	and.b	%d7,%d3
+	or.b	%d3,%d4
+	bra.s	bblt_store
+bblt_xor:
+	and.b	%d7,%d3
+	eor.b	%d3,%d4
+	bra.s	bblt_store
+bblt_and:
+	move.b	%d7,%d2
+	not.b	%d2
+	or.b	%d3,%d2
+	and.b	%d2,%d4
+bblt_store:
+	move.b	%d4,(%a0)+
+	| Advance to next dest byte
+	move.w	%d0,%d2
+	andi.w	#7,%d2
+	moveq	#8,%d3
+	sub.w	%d2,%d3
+	add.w	%d3,%d0
+	bra	bblt_byte
+
+bblt_next_row:
+	adda.l	%d6,%a2
+	adda.l	%a4,%a3
+	subq.w	#1,%d5
+	bne	bblt_row
+
+bblt_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	rts
+

@@ -161,7 +161,6 @@ int gfx_back_restore_snapshot(void)
 /* Atomically copy a dirty rectangle from backbuffer to live framebuffer */
 void gfx_present_rect(int x, int y, int w, int h)
 {
-    int sh;
     if (!g_back || !g_fb.base || w <= 0 || h <= 0)
         return;
     if (x < 0) { w += x; x = 0; }
@@ -171,7 +170,8 @@ void gfx_present_rect(int x, int y, int w, int h)
     if (w <= 0 || h <= 0)
         return;
 
-    sh = cursor_shield_rect(x, y, w, h);
+    /* Hide the pointer for the copy so windows never paint over it. */
+    cursor_lock();
     if (x == 0 && w == (int)g_fb.width) {
         uint32_t off = (uint32_t)y * g_fb.stride;
         uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
@@ -181,7 +181,7 @@ void gfx_present_rect(int x, int y, int w, int h)
                          (uint32_t)x, (uint32_t)y, (uint32_t)y,
                          (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
     }
-    cursor_unshield(sh);
+    cursor_unlock();
 }
 
 void gfx_present_all(void)
@@ -245,29 +245,14 @@ void gfx_queue_present(int x, int y, int w, int h)
 void gfx_flush_present(void)
 {
     int i;
-    int ux0, uy0, ux1, uy1;
-    int sh;
 
     if (!g_back || !g_fb.base || g_pq_n <= 0) {
         g_pq_n = 0;
         return;
     }
 
-    ux0 = g_pq[0].x;
-    uy0 = g_pq[0].y;
-    ux1 = g_pq[0].x + g_pq[0].w;
-    uy1 = g_pq[0].y + g_pq[0].h;
-    for (i = 1; i < g_pq_n; i++) {
-        int x1 = g_pq[i].x + g_pq[i].w;
-        int y1 = g_pq[i].y + g_pq[i].h;
-        if (g_pq[i].x < ux0) ux0 = g_pq[i].x;
-        if (g_pq[i].y < uy0) uy0 = g_pq[i].y;
-        if (x1 > ux1) ux1 = x1;
-        if (y1 > uy1) uy1 = y1;
-    }
-
-    /* One cursor shield for the entire atomic frame commit */
-    sh = cursor_shield_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+    /* One cursor hide for the entire atomic frame commit */
+    cursor_lock();
     for (i = 0; i < g_pq_n; i++) {
         int x = g_pq[i].x;
         int y = g_pq[i].y;
@@ -283,7 +268,7 @@ void gfx_flush_present(void)
                              (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
         }
     }
-    cursor_unshield(sh);
+    cursor_unlock();
     g_pq_n = 0;
 }
 
@@ -412,23 +397,6 @@ void gfx_clear(uint32_t pattern)
         cursor_unlock();
 }
 
-static void plot_pixel(int x, int y, int black)
-{
-    uint8_t *p;
-    uint8_t mask;
-    if (x < g_clip.x || y < g_clip.y ||
-        x >= g_clip.x + g_clip.w || y >= g_clip.y + g_clip.h)
-        return;
-    if (x < 0 || y < 0 || x >= (int)g_fb.width || y >= (int)g_fb.height)
-        return;
-    p = draw_base() + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3);
-    mask = (uint8_t)(0x80U >> (x & 7));
-    if (black)
-        *p |= mask;
-    else
-        *p &= (uint8_t)~mask;
-}
-
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
     uint8_t byte;
@@ -532,17 +500,6 @@ void gfx_separator(int x, int y, int len, uint32_t flags)
     }
 }
 
-static void xor_pixel(int x, int y)
-{
-    uint8_t *p;
-    uint8_t mask;
-    if (x < 0 || y < 0 || x >= (int)g_fb.width || y >= (int)g_fb.height)
-        return;
-    p = g_fb.base + (uint32_t)y * g_fb.stride + ((uint32_t)x >> 3);
-    mask = (uint8_t)(0x80U >> (x & 7));
-    *p ^= mask;
-}
-
 void gfx_invert_rect(int x, int y, int w, int h)
 {
     int sh = 0;
@@ -626,31 +583,31 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
                          (uint32_t)w, (uint32_t)ch,
                          step * (int32_t)g_fb.stride);
     } else {
+        /* Overlapping horizontal shift: snapshot each source row, then BitBlt. */
+        uint8_t tmp[128];
         int sx0 = dx < 0 ? x - dx : x;
         int dx_start = dx < 0 ? x : x + dx;
+        int nbytes = (int)g_fb.stride;
+        if (nbytes > (int)sizeof(tmp))
+            nbytes = (int)sizeof(tmp);
         for (row = 0; row < ch; row++) {
-            uint8_t *dst = base + (uint32_t)(dy0 + row * step) * g_fb.stride;
             const uint8_t *src = base + (uint32_t)(sy0 + row * step) * g_fb.stride;
-            int col;
-            if (dx > 0) {
-                for (col = cw - 1; col >= 0; col--) {
-                    int spx = sx0 + col;
-                    int dpx = dx_start + col;
-                    uint8_t bit = (uint8_t)((src[spx >> 3] >> (7 - (spx & 7))) & 1U);
-                    uint8_t mask = (uint8_t)(0x80U >> (dpx & 7));
-                    if (bit) dst[dpx >> 3] |= mask;
-                    else     dst[dpx >> 3] &= (uint8_t)~mask;
-                }
-            } else {
-                for (col = 0; col < cw; col++) {
-                    int spx = sx0 + col;
-                    int dpx = dx_start + col;
-                    uint8_t bit = (uint8_t)((src[spx >> 3] >> (7 - (spx & 7))) & 1U);
-                    uint8_t mask = (uint8_t)(0x80U >> (dpx & 7));
-                    if (bit) dst[dpx >> 3] |= mask;
-                    else     dst[dpx >> 3] &= (uint8_t)~mask;
-                }
-            }
+            fb_bitblt_req_t req;
+            kmemcpy(tmp, src, (uint32_t)nbytes);
+            if (nbytes < (int)sizeof(tmp))
+                tmp[nbytes] = 0;
+            req.dst = base;
+            req.src = tmp;
+            req.dst_stride = g_fb.stride;
+            req.src_stride = (uint16_t)nbytes;
+            req.dx = (uint16_t)dx_start;
+            req.dy = (uint16_t)(dy0 + row * step);
+            req.sx = (uint16_t)sx0;
+            req.sy = 0;
+            req.w = (uint16_t)cw;
+            req.h = 1;
+            req.mode = GFX_BLIT_COPY;
+            fb_bitblt_asm(&req);
         }
     }
 
@@ -658,17 +615,118 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
         cursor_unshield(sh);
 }
 
-#define OUTLINE_SAVE_MAX 2048
-#define OL_ROW_BYTES     80
+int gfx_bitblt(const gfx_bitblt_req_t *req)
+{
+    gfx_bitblt_req_t clip;
+    fb_bitblt_req_t hw;
+    uint8_t *base = draw_base();
+    int dx, dy, sx, sy, w, h;
+    int sh = 0;
 
-static uint8_t g_ol_save[OUTLINE_SAVE_MAX];
-static uint8_t g_ol_top[OL_ROW_BYTES];
-static uint8_t g_ol_bot[OL_ROW_BYTES];
+    if (!base || !req || !req->src || req->src_stride == 0 ||
+        req->w <= 0 || req->h <= 0)
+        return -1;
+
+    clip = *req;
+    dx = (int)clip.dx + g_ox;
+    dy = (int)clip.dy + g_oy;
+    sx = (int)clip.sx;
+    sy = (int)clip.sy;
+    w = (int)clip.w;
+    h = (int)clip.h;
+
+    if (dx < g_clip.x) {
+        sx += g_clip.x - dx;
+        w -= g_clip.x - dx;
+        dx = g_clip.x;
+    }
+    if (dy < g_clip.y) {
+        sy += g_clip.y - dy;
+        h -= g_clip.y - dy;
+        dy = g_clip.y;
+    }
+    if (dx + w > g_clip.x + g_clip.w)
+        w = g_clip.x + g_clip.w - dx;
+    if (dy + h > g_clip.y + g_clip.h)
+        h = g_clip.y + g_clip.h - dy;
+    if (dx < 0) {
+        sx -= dx;
+        w += dx;
+        dx = 0;
+    }
+    if (dy < 0) {
+        sy -= dy;
+        h += dy;
+        dy = 0;
+    }
+    if (dx + w > (int)g_fb.width)
+        w = (int)g_fb.width - dx;
+    if (dy + h > (int)g_fb.height)
+        h = (int)g_fb.height - dy;
+    if (sx < 0 || sy < 0)
+        return 0;
+    {
+        int src_w = (int)clip.src_stride * 8;
+        if (sx >= src_w)
+            return 0;
+        if (sx + w > src_w)
+            w = src_w - sx;
+    }
+    if (w <= 0 || h <= 0)
+        return 0;
+
+    dirty_touch(dx, dy, w, h);
+    if (!g_back)
+        sh = cursor_shield_rect(dx, dy, w, h);
+
+    hw.dst = base;
+    hw.src = clip.src;
+    hw.dst_stride = g_fb.stride;
+    hw.src_stride = clip.src_stride;
+    hw.dx = (uint16_t)dx;
+    hw.dy = (uint16_t)dy;
+    hw.sx = (uint16_t)sx;
+    hw.sy = (uint16_t)sy;
+    hw.w = (uint16_t)w;
+    hw.h = (uint16_t)h;
+    hw.mode = clip.mode;
+    fb_bitblt_asm(&hw);
+
+    if (!g_back)
+        cursor_unshield(sh);
+    return 0;
+}
+
+int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)
+{
+    gfx_bitblt_req_t req;
+    if (!icon || !icon->bits || icon->w == 0 || icon->h == 0 || icon->stride == 0)
+        return -1;
+    req.src = icon->bits;
+    req.src_stride = icon->stride;
+    req.sx = 0;
+    req.sy = 0;
+    req.dx = (int16_t)x;
+    req.dy = (int16_t)y;
+    req.w = (int16_t)icon->w;
+    req.h = (int16_t)icon->h;
+    if (icon->mask) {
+        req.src = icon->mask;
+        req.mode = GFX_BLIT_BIC;
+        if (gfx_bitblt(&req) != 0)
+            return -1;
+        req.src = icon->bits;
+        req.mode = GFX_BLIT_OR;
+        return gfx_bitblt(&req);
+    }
+    req.mode = GFX_BLIT_COPY;
+    return gfx_bitblt(&req);
+}
+
 static int     g_ol_x;
 static int     g_ol_y;
 static int     g_ol_w;
 static int     g_ol_h;
-static int     g_ol_nb;
 static int     g_ol_shown;
 
 static int ol_clip_span(int *x, int *y, int *w, int *h)
@@ -690,123 +748,50 @@ static int ol_clip_span(int *x, int *y, int *w, int *h)
     return *w > 0 && *h > 0;
 }
 
-static void ol_save_row(uint8_t *dst, int x, int y, int nbytes)
+static void ol_invert_frame(int x, int y, int w, int h)
 {
-    uint8_t *row;
-    int i;
-    if (y < 0 || y >= (int)g_fb.height || nbytes <= 0)
+    if (!g_fb.base || w <= 0 || h <= 0)
         return;
-    row = g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)(x >> 3);
-    for (i = 0; i < nbytes && i < OL_ROW_BYTES; i++)
-        dst[i] = row[i];
-}
-
-static void ol_restore_row(const uint8_t *src, int x, int y, int nbytes)
-{
-    uint8_t *row;
-    int i;
-    if (y < 0 || y >= (int)g_fb.height || nbytes <= 0)
-        return;
-    row = g_fb.base + (uint32_t)y * g_fb.stride + (uint32_t)(x >> 3);
-    for (i = 0; i < nbytes && i < OL_ROW_BYTES; i++)
-        row[i] = src[i];
-}
-
-static void ol_dither_row(int x, int y, int w)
-{
-    int i;
-    if (y < 0 || y >= (int)g_fb.height)
-        return;
-    for (i = 0; i < w; i++) {
-        int px = x + i;
-        if (px >= 0 && px < (int)g_fb.width && ((px ^ y) & 1))
-            xor_pixel(px, y);
+    fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                       (uint32_t)w, 1);
+    if (h > 1)
+        fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x,
+                           (uint32_t)(y + h - 1), (uint32_t)w, 1);
+    if (h > 2) {
+        fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x,
+                           (uint32_t)(y + 1), 1, (uint32_t)(h - 2));
+        if (w > 1)
+            fb_invert_rect_asm(g_fb.base, g_fb.stride, (uint32_t)(x + w - 1),
+                               (uint32_t)(y + 1), 1, (uint32_t)(h - 2));
     }
 }
 
-static void ol_save_bits(int x, int y, int w, int h)
+static void ol_present_bbox(int x, int y, int w, int h)
 {
-    int i;
-    int idx = 0;
-    for (i = 1; i < h - 1 && idx + 1 < OUTLINE_SAVE_MAX; i++) {
-        int py = y + i;
-        uint8_t *row = g_fb.base + (uint32_t)py * g_fb.stride;
-        if (x >= 0 && x < (int)g_fb.width)
-            g_ol_save[idx] = (uint8_t)((row[x >> 3] >> (7 - (x & 7))) & 1);
-        else
-            g_ol_save[idx] = 0;
-        idx++;
-        if (w > 1) {
-            int rx = x + w - 1;
-            if (rx >= 0 && rx < (int)g_fb.width)
-                g_ol_save[idx] = (uint8_t)((row[rx >> 3] >> (7 - (rx & 7))) & 1);
-            else
-                g_ol_save[idx] = 0;
-            idx++;
-        }
-    }
+    gfx_present_rect(x, y, w, h);
 }
 
-static void ol_restore_bits(int x, int y, int w, int h)
+static void ol_present_union(int x0, int y0, int w0, int h0,
+                             int x1, int y1, int w1, int h1)
 {
-    int i;
-    int idx = 0;
-    for (i = 1; i < h - 1 && idx < OUTLINE_SAVE_MAX; i++) {
-        int py = y + i;
-        uint8_t *row;
-        uint8_t mask;
-        if (py < 0 || py >= (int)g_fb.height) {
-            idx += (w > 1) ? 2 : 1;
-            continue;
-        }
-        row = g_fb.base + (uint32_t)py * g_fb.stride;
-        if (x >= 0 && x < (int)g_fb.width) {
-            mask = (uint8_t)(0x80U >> (x & 7));
-            if (g_ol_save[idx])
-                row[x >> 3] |= mask;
-            else
-                row[x >> 3] &= (uint8_t)~mask;
-        }
-        idx++;
-        if (w > 1 && idx < OUTLINE_SAVE_MAX) {
-            int rx = x + w - 1;
-            if (rx >= 0 && rx < (int)g_fb.width) {
-                mask = (uint8_t)(0x80U >> (rx & 7));
-                if (g_ol_save[idx])
-                    row[rx >> 3] |= mask;
-                else
-                    row[rx >> 3] &= (uint8_t)~mask;
-            }
-            idx++;
-        }
-    }
+    int l = x0 < x1 ? x0 : x1;
+    int t = y0 < y1 ? y0 : y1;
+    int r0 = x0 + w0;
+    int r1 = x1 + w1;
+    int b0 = y0 + h0;
+    int b1 = y1 + h1;
+    int r = r0 > r1 ? r0 : r1;
+    int b = b0 > b1 ? b0 : b1;
+    gfx_present_rect(l, t, r - l, b - t);
 }
 
-static void ol_dither_sides(int x, int y, int w, int h)
-{
-    int i;
-    for (i = 1; i < h - 1; i++) {
-        int py = y + i;
-        if (x >= 0 && x < (int)g_fb.width && ((x ^ py) & 1))
-            xor_pixel(x, py);
-        if (w > 1) {
-            int rx = x + w - 1;
-            if (rx >= 0 && rx < (int)g_fb.width && ((rx ^ py) & 1))
-                xor_pixel(rx, py);
-        }
-    }
-}
-
-/* Classic 1-bit drag outline: XOR a checkerboard frame so a second draw erases it. */
+/* Classic 1-bit drag outline: XOR a 1px frame so a second draw erases it. */
 void gfx_xor_dither_frame(int x, int y, int w, int h)
 {
     if (!g_fb.base || !ol_clip_span(&x, &y, &w, &h))
         return;
     cursor_lock();
-    ol_dither_row(x, y, w);
-    if (h > 1)
-        ol_dither_row(x, y + h - 1, w);
-    ol_dither_sides(x, y, w, h);
+    ol_invert_frame(x, y, w, h);
     cursor_unlock();
 }
 
@@ -818,50 +803,49 @@ void gfx_outline_hide(void)
     if (g_back) {
         /* Restore directly from the up-to-date backbuffer so outline erase can
          * never overwrite newly drawn window borders with stale pixels. */
-        gfx_present_rect(g_ol_x, g_ol_y, g_ol_w, 1);
-        if (g_ol_h > 1)
-            gfx_present_rect(g_ol_x, g_ol_y + g_ol_h - 1, g_ol_w, 1);
-        if (g_ol_h > 2) {
-            gfx_present_rect(g_ol_x, g_ol_y + 1, 1, g_ol_h - 2);
-            if (g_ol_w > 1)
-                gfx_present_rect(g_ol_x + g_ol_w - 1, g_ol_y + 1, 1, g_ol_h - 2);
-        }
+        ol_present_bbox(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
         return;
     }
     cursor_lock();
-    ol_restore_row(g_ol_top, g_ol_x, g_ol_y, g_ol_nb);
-    if (g_ol_h > 1)
-        ol_restore_row(g_ol_bot, g_ol_x, g_ol_y + g_ol_h - 1, g_ol_nb);
-    ol_restore_bits(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
+    ol_invert_frame(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
     cursor_unlock();
 }
 
 void gfx_outline_show(int x, int y, int w, int h)
 {
-    int x1;
+    int sh;
+    int had = 0;
+    int ox = 0, oy = 0, ow = 0, oh = 0;
     if (!g_fb.base || !ol_clip_span(&x, &y, &w, &h))
         return;
-    if (g_ol_shown)
-        gfx_outline_hide();
-    cursor_lock();
+    if (g_ol_shown) {
+        had = 1;
+        ox = g_ol_x;
+        oy = g_ol_y;
+        ow = g_ol_w;
+        oh = g_ol_h;
+        g_ol_shown = 0;
+        if (!g_back) {
+            cursor_lock();
+            ol_invert_frame(ox, oy, ow, oh);
+            cursor_unlock();
+        }
+    }
     g_ol_x = x;
     g_ol_y = y;
     g_ol_w = w;
     g_ol_h = h;
-    x1 = x + w - 1;
-    g_ol_nb = (x1 >> 3) - (x >> 3) + 1;
-    if (g_ol_nb > OL_ROW_BYTES)
-        g_ol_nb = OL_ROW_BYTES;
-    ol_save_row(g_ol_top, x, y, g_ol_nb);
-    if (h > 1)
-        ol_save_row(g_ol_bot, x, y + h - 1, g_ol_nb);
-    ol_save_bits(x, y, w, h);
-    ol_dither_row(x, y, w);
-    if (h > 1)
-        ol_dither_row(x, y + h - 1, w);
-    ol_dither_sides(x, y, w, h);
+    if (g_back) {
+        /* One present of the old+new outline bbox, then XOR the live frame. */
+        if (had)
+            ol_present_union(ox, oy, ow, oh, x, y, w, h);
+        else
+            ol_present_bbox(x, y, w, h);
+    }
+    sh = cursor_shield_rect(x, y, w, h);
+    ol_invert_frame(x, y, w, h);
+    cursor_unshield(sh);
     g_ol_shown = 1;
-    cursor_unlock();
 }
 
 int gfx_font_count(void)
@@ -1103,29 +1087,49 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
             }
         }
 
-        /* Clipped pixel fallback */
+        /* Clipped byte-span fallback: write dest bytes, never per-pixel stores. */
         unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
         {
-            int r, c;
+            int r;
+            int x0 = x;
+            int x1 = x + draw_w;
+            if (x0 < g_clip.x) x0 = g_clip.x;
+            if (x1 > g_clip.x + g_clip.w) x1 = g_clip.x + g_clip.w;
+            if (x0 < 0) x0 = 0;
+            if (x1 > (int)g_fb.width) x1 = (int)g_fb.width;
             for (r = 0; r < th; r++) {
                 int py = y + r;
                 uint32_t bits;
+                int px;
                 if (py < g_clip.y || py >= g_clip.y + g_clip.h)
                     continue;
+                if (py < 0 || py >= (int)g_fb.height)
+                    continue;
                 bits = row32[r];
-                for (c = 0; c < draw_w; c++) {
-                    int px = x + c;
-                    int ink;
-                    if (px < g_clip.x || px >= g_clip.x + g_clip.w)
-                        continue;
-                    ink = (bits & (0x80000000UL >> c)) ? 1 : 0;
-                    if (mode == 0) {
+                px = x0;
+                while (px < x1) {
+                    uint8_t *dst = base + (uint32_t)py * g_fb.stride + ((uint32_t)px >> 3);
+                    uint8_t mask = 0;
+                    uint8_t srcb = 0;
+                    int bit = px & 7;
+                    while (px < x1 && (px & 7) == bit) {
+                        uint8_t m = (uint8_t)(0x80U >> bit);
+                        int ink = (bits & (0x80000000UL >> (px - x))) ? 1 : 0;
+                        mask |= m;
                         if (ink)
-                            plot_pixel(px, py, 1);
+                            srcb |= m;
+                        px++;
+                        bit++;
+                        if (bit == 8)
+                            break;
+                    }
+                    if (mode == 0) {
+                        *dst |= (uint8_t)(srcb & mask);
                     } else if (mode == 1) {
-                        plot_pixel(px, py, ink ? 0 : 1);
+                        uint8_t inv = (uint8_t)((uint8_t)~srcb & mask);
+                        *dst = (uint8_t)((*dst & (uint8_t)~mask) | inv);
                     } else {
-                        plot_pixel(px, py, ink);
+                        *dst = (uint8_t)((*dst & (uint8_t)~mask) | (srcb & mask));
                     }
                 }
             }

@@ -224,6 +224,11 @@ def main():
                 if os.path.isfile(full):
                     fs.add_file(fonts_dir, name, open(full, 'rb').read())
 
+    fs.add_file(etc, 'mime.conf',
+                '# /etc/mime.conf - system MIME associations\n'
+                'text/plain=/bin/edit\n'
+                'text/x-shellscript=/bin/sh\n'
+                'application/x-crisp-exec=/bin/sh\n')
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'
                 'A tiny, bespoke Unix-like OS for 68k Macintosh.\n')

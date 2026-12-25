@@ -197,6 +197,7 @@ void kmain(void)
     gfx_init(&fb);
     mouse_init(use_adb);
     cursor_init();
+    snd_init();
     ipc_init();
     ui_kernel_init();
     irq_enable();

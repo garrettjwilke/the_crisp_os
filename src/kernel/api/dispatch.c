@@ -54,6 +54,12 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return 0;
     case API_UI_WIN_ORDER:
         return ui_win_order((int *)(uintptr_t)a1, (int)a2);
+    case API_UI_WIN_LIST:
+        return ui_win_list((int *)(uintptr_t)a1, (int)a2);
+    case API_UI_APP_LAUNCH:
+        return ui_app_launch((const char *)(uintptr_t)a1);
+    case API_UI_APP_FOCUS:
+        return ui_app_focus((uint16_t)a1);
     case API_UI_GET_WORK_AREA:
         ui_get_work_area((gfx_rect_t *)(uintptr_t)a1);
         return 0;
@@ -153,6 +159,11 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_GFX_SCROLL_RECT:
         gfx_scroll_rect((const gfx_rect_t *)(uintptr_t)a1, (int)(int32_t)a2, (int)(int32_t)a3);
         return 0;
+    case API_GFX_BITBLT:
+        return gfx_bitblt((const gfx_bitblt_req_t *)(uintptr_t)a1);
+    case API_GFX_DRAW_ICON:
+        return gfx_draw_icon((int)(int32_t)a1, (int)(int32_t)a2,
+                             (const gfx_icon_t *)(uintptr_t)a3);
     case API_GFX_SET_ORIGIN:
         gfx_set_origin((int)(int32_t)a1, (int)(int32_t)a2);
         return 0;
@@ -257,6 +268,114 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_w_dropdown_event((const gfx_rect_t *)(uintptr_t)a1,
                                    (ui_dropdown_t *)(uintptr_t)a2,
                                    (const ui_event_t *)(uintptr_t)a3);
+
+    case API_UI_W_BUTTON_DR:
+        ui_w_button_draw((const gfx_rect_t *)(uintptr_t)a1,
+                         (const ui_button_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_BUTTON_EV:
+        return ui_w_button_event((const gfx_rect_t *)(uintptr_t)a1,
+                                 (ui_button_t *)(uintptr_t)a2,
+                                 (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_TEXTVIEW_DR:
+        ui_w_textview_draw((const gfx_rect_t *)(uintptr_t)a1,
+                           (ui_textview_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TEXTVIEW_EV:
+        return ui_w_textview_event((const gfx_rect_t *)(uintptr_t)a1,
+                                   (ui_textview_t *)(uintptr_t)a2,
+                                   (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_TABLE_DR:
+        ui_w_table_draw((const gfx_rect_t *)(uintptr_t)a1,
+                        (ui_table_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TABLE_EV:
+        return ui_w_table_event((const gfx_rect_t *)(uintptr_t)a1,
+                                (ui_table_t *)(uintptr_t)a2,
+                                (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_SIDEBAR_DR:
+        ui_w_sidebar_draw((const gfx_rect_t *)(uintptr_t)a1,
+                          (ui_sidebar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_SIDEBAR_EV:
+        return ui_w_sidebar_event((const gfx_rect_t *)(uintptr_t)a1,
+                                  (ui_sidebar_t *)(uintptr_t)a2,
+                                  (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_TABS_DR:
+        ui_w_tabs_draw((const gfx_rect_t *)(uintptr_t)a1,
+                       (ui_tabs_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TABS_EV:
+        return ui_w_tabs_event((const gfx_rect_t *)(uintptr_t)a1,
+                               (ui_tabs_t *)(uintptr_t)a2,
+                               (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_SPLIT_DR:
+        ui_w_split_draw((const gfx_rect_t *)(uintptr_t)a1,
+                        (const ui_split_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_SPLIT_EV:
+        return ui_w_split_event((const gfx_rect_t *)(uintptr_t)a1,
+                                (ui_split_t *)(uintptr_t)a2,
+                                (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_TOOLBAR_DR:
+        ui_w_toolbar_draw((const gfx_rect_t *)(uintptr_t)a1,
+                          (const ui_toolbar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TOOLBAR_EV:
+        return ui_w_toolbar_event((const gfx_rect_t *)(uintptr_t)a1,
+                                  (ui_toolbar_t *)(uintptr_t)a2,
+                                  (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_STATUS_DR:
+        ui_w_statusbar_draw((const gfx_rect_t *)(uintptr_t)a1,
+                            (const ui_statusbar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_CRUMB_DR:
+        ui_w_breadcrumb_draw((const gfx_rect_t *)(uintptr_t)a1,
+                             (const ui_breadcrumb_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_CRUMB_EV:
+        return ui_w_breadcrumb_event((const gfx_rect_t *)(uintptr_t)a1,
+                                     (ui_breadcrumb_t *)(uintptr_t)a2,
+                                     (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_DISCLOSE_DR:
+        ui_w_disclose_draw((const gfx_rect_t *)(uintptr_t)a1,
+                           (const ui_disclose_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_DISCLOSE_EV:
+        return ui_w_disclose_event((const gfx_rect_t *)(uintptr_t)a1,
+                                   (ui_disclose_t *)(uintptr_t)a2,
+                                   (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_SET_CURSOR:
+        return ui_set_cursor((int)a1);
+    case API_UI_CLIP_SET:
+        return ui_clip_set((const ui_clip_req_t *)(uintptr_t)a1);
+    case API_UI_CLIP_GET:
+        return ui_clip_get((ui_clip_req_t *)(uintptr_t)a1);
+    case API_UI_CLIP_HAS:
+        return ui_clip_has((int)a1);
+    case API_UI_HOTKEY_REG:
+        return ui_hotkey_register((uint16_t)a1, (uint16_t)a2);
+    case API_UI_HOTKEY_UNREG:
+        return ui_hotkey_unregister((uint16_t)a1, (uint16_t)a2);
+    case API_UI_DND_BEGIN:
+        return ui_dnd_begin((const ui_dnd_req_t *)(uintptr_t)a1);
+    case API_UI_DND_GET:
+        return ui_dnd_get((ui_clip_req_t *)(uintptr_t)a1);
+    case API_RT_COPY_SEL:
+        return rt_copy_selection((rt_doc_t *)(uintptr_t)a1);
+    case API_RT_HANDLE_KEY:
+        return rt_handle_key((const rt_key_req_t *)(uintptr_t)a1);
+    case API_RT_SEARCH:
+        return rt_search((rt_doc_t *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
+    case API_SND_BEEP:
+        snd_beep();
+        return 0;
+    case API_SND_PLAY: {
+        const snd_play_req_t *rq = (const snd_play_req_t *)(uintptr_t)a1;
+        if (!rq)
+            return -1;
+        return snd_play(rq->pcm, rq->len);
+    }
 
     case API_IPC_SEND:
         return ipc_send((uint16_t)a1, (const ipc_msg_t *)(uintptr_t)a2);

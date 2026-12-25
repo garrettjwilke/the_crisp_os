@@ -10,8 +10,12 @@
  */
 #include <crisp_user.h>
 #include <crisp_gui.h>
+#include <crisp_xdg.h>
+#include <crisp_config.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 enum {
     WT_DOC = 0,
@@ -27,10 +31,17 @@ enum {
     WT_RICHTEXT,
     WT_CONTROLS,
     WT_SYS_MODAL,
+    WT_DESKTOP,
+    WT_PANEL,
+    WT_BLIT,
+    WT_DIALOGS,
+    WT_CLIP,
+    WT_CURSORS,
+    WT_SOUND,
     WT_COUNT
 };
 
-#define LAUNCHER_COUNT 12
+#define LAUNCHER_COUNT WT_COUNT
 
 #define TIMER_TOAST_HIDE   1
 #define TIMER_TOOLTIP_HIDE 2
@@ -45,6 +56,7 @@ enum {
     CMD_COPY,
     CMD_PASTE,
     CMD_ABOUT,
+    CMD_SPAWN,
     CMD_CTX_INFO,
     CMD_CTX_CLEAR,
     CMD_RECENT_NOTES,
@@ -65,7 +77,14 @@ static const char *g_labels[WT_COUNT] = {
     "Fonts",
     "Rich Text",
     "Controls",
-    "Sys Modal"
+    "Sys Modal",
+    "Desktop",
+    "Panel",
+    "BitBlt",
+    "Dialogs",
+    "Clipboard",
+    "Cursors",
+    "Sound"
 };
 
 static int g_main;
@@ -113,6 +132,46 @@ static ui_progress_t g_ctrl_pb;
 static char g_ctrl_pb_lbl[16];
 static int g_ctrl_ready;
 static int g_pressed_btn = -1;
+static int g_prefs_ready;
+static const ui_sidebar_item_t g_pref_items[] = {
+    { "General", 1, 0 },
+    { "Display", 0, 0 },
+    { "Sound", 0, 0 },
+    { "Network", 0, 0 }
+};
+static ui_sidebar_t g_pref_sb;
+static const char *const g_pref_tabs[] = { "Main", "More", "About" };
+static ui_tabs_t g_pref_tabs_w;
+static ui_split_t g_pref_split;
+static ui_pages_t g_pref_pages;
+static const char *const g_pref_tb[] = { "Apply", "Reset" };
+static ui_toolbar_t g_pref_toolbar;
+static ui_statusbar_t g_pref_status;
+static const char *const g_pref_crumb[] = { "Lab", "Settings" };
+static ui_breadcrumb_t g_pref_bc;
+static ui_disclose_t g_pref_disc = { "Advanced", 1, 0, 0 };
+static ui_checkbox_t g_pref_cb = { "Show hidden files", 0, 0, 0 };
+static char g_pref_tv_buf[128] = "Settings mock rich text.\nDrag the split pane.";
+static ui_textview_t g_pref_tv;
+static const char *const g_pref_headers[] = { "Name", "Value" };
+static const char *const g_pref_cells[] = {
+    "theme", "light",
+    "sound", "on",
+    "home", "/home"
+};
+static ui_table_t g_pref_table;
+static ui_button_t g_dlg_alert = { "Alert", 0, 0, 0 };
+static ui_button_t g_dlg_confirm = { "Confirm", 0, 0, 0 };
+static ui_button_t g_dlg_open = { "Open", 0, 0, 0 };
+static ui_button_t g_dlg_save = { "Save", 0, 0, 0 };
+static ui_button_t g_dlg_prog = { "Progress", 0, 0, 0 };
+static char g_clip_msg[48] = "Copy text, then paste";
+static char g_dnd_row[24] = "notes.txt";
+static int g_dnd_armed;
+static char g_drop_msg[48] = "Drop a file here";
+static int g_cursor_sel;
+static ui_button_t g_snd_beep = { "Beep", 0, 0, 0 };
+static ui_button_t g_snd_pcm = { "PCM", 0, 0, 0 };
 static int g_modal_pressed = -1;    /* 0 = OK, 1 = Cancel */
 static int g_sysmodal_pressed = -1; /* 0 = OK, 1 = Cancel */
 static int g_btn_side = UI_TITLE_BTNS_LEFT;
@@ -154,11 +213,25 @@ static const ui_menu_t g_doc_menus[] = {
 
 static const ui_menu_item_t g_lab_items[] = {
     { CMD_ABOUT, 0, "About", 0, 0, 0, 0 },
+    { CMD_SPAWN, 0, "Spawn Client", 0, 0, 0, 0 },
     { CMD_CLOSE, 0, "Quit",  'q', UI_MOD_CMD, 0, 0 },
 };
 
 static const ui_menu_t g_lab_menus[] = {
-    { "Lab", g_lab_items, 2 },
+    { "Lab", g_lab_items, 3 },
+};
+
+static const uint8_t g_icon_bits[32] = {
+    0x07, 0xE0, 0x1F, 0xF8, 0x3F, 0xFC, 0x7F, 0xFE,
+    0x7F, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFE, 0x7F, 0xFE,
+    0x3F, 0xFC, 0x1F, 0xF8, 0x07, 0xE0, 0x00, 0x00
+};
+static const uint8_t g_icon_mask[32] = {
+    0x07, 0xE0, 0x1F, 0xF8, 0x3F, 0xFC, 0x7F, 0xFE,
+    0x7F, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFE, 0x7F, 0xFE,
+    0x3F, 0xFC, 0x1F, 0xF8, 0x07, 0xE0, 0x00, 0x00
 };
 
 static const ui_menu_item_t g_ctx_more[] = {
@@ -367,19 +440,74 @@ static void settings_btn_rects(const gfx_rect_t *c, gfx_rect_t *side_b, gfx_rect
     sys_b->h = (int16_t)g_m.button_h;
 }
 
+static void prefs_init(void)
+{
+    if (g_prefs_ready)
+        return;
+    memset(&g_pref_sb, 0, sizeof(g_pref_sb));
+    g_pref_sb.items = g_pref_items;
+    g_pref_sb.count = 4;
+    g_pref_sb.selected = 1;
+    memset(&g_pref_tabs_w, 0, sizeof(g_pref_tabs_w));
+    g_pref_tabs_w.labels = g_pref_tabs;
+    g_pref_tabs_w.count = 3;
+    g_pref_tabs_w.flags = UI_W_CLOSABLE;
+    memset(&g_pref_split, 0, sizeof(g_pref_split));
+    g_pref_split.pos = 88;
+    g_pref_split.min_a = 64;
+    g_pref_split.min_b = 80;
+    g_pref_pages.count = 3;
+    g_pref_pages.selected = 0;
+    g_pref_toolbar.labels = g_pref_tb;
+    g_pref_toolbar.count = 2;
+    g_pref_toolbar.pressed = -1;
+    g_pref_status.text = "Settings mock";
+    g_pref_bc.parts = g_pref_crumb;
+    g_pref_bc.count = 2;
+    memset(&g_pref_tv, 0, sizeof(g_pref_tv));
+    g_pref_tv.buf = g_pref_tv_buf;
+    g_pref_tv.cap = sizeof(g_pref_tv_buf);
+    g_pref_tv.len = (uint16_t)strlen(g_pref_tv_buf);
+    g_pref_tv.cursor = g_pref_tv.len;
+    g_pref_tv.sel = g_pref_tv.cursor;
+    g_pref_tv.caret_on = 1;
+    g_pref_tv.flags = UI_W_FOCUSED;
+    memset(&g_pref_table, 0, sizeof(g_pref_table));
+    g_pref_table.cells = g_pref_cells;
+    g_pref_table.headers = g_pref_headers;
+    g_pref_table.rows = 3;
+    g_pref_table.cols = 2;
+    g_pref_table.row_h = 14;
+    g_prefs_ready = 1;
+}
+
+static void prefs_layout(const gfx_rect_t *c, gfx_rect_t *tb, gfx_rect_t *bc,
+                         gfx_rect_t *side, gfx_rect_t *split, gfx_rect_t *tabs,
+                         gfx_rect_t *page, gfx_rect_t *st)
+{
+    gfx_rect_t rem = *c;
+    *tb = gfx_rect_split_top(&rem, 20, 2);
+    *bc = gfx_rect_split_top(&rem, 14, 2);
+    *st = gfx_rect_split_bottom(&rem, 14, 2);
+    gfx_rect_split_bottom(&rem, g_m.button_h + 2, 0);
+    *side = rem;
+    side->w = g_pref_split.pos;
+    *split = rem;
+    split->x = (int16_t)(rem.x + g_pref_split.pos);
+    split->w = 6;
+    rem.x = (int16_t)(split->x + 6);
+    rem.w = (int16_t)(c->w - rem.x);
+    *tabs = gfx_rect_split_top(&rem, 18, 2);
+    *page = rem;
+}
+
 static void draw_settings_window(void)
 {
-    gfx_rect_t c;
-    gfx_rect_t box;
-    gfx_rect_t sw;
-    gfx_rect_t sb, sysb;
-    int i;
-    static const uint32_t pats[4] = {
-        GFX_PAT_WHITE, GFX_PAT_LTGRAY, GFX_PAT_GRAY, GFX_PAT_DKGRAY
-    };
+    gfx_rect_t c, tb, bc, side, split, tabs, page, st, sb, sysb;
 
     if (g_wins[WT_SETTINGS] <= 0)
         return;
+    prefs_init();
     if (ui_win_begin_draw(g_wins[WT_SETTINGS]) != 0)
         return;
     if (ui_win_content(g_wins[WT_SETTINGS], &c) != 0 || c.w <= 0 || c.h <= 0) {
@@ -388,26 +516,26 @@ static void draw_settings_window(void)
     }
 
     do {
-        gfx_draw_header(0, 0, "Fixed Settings: no menu arrow");
-        gfx_separator(0, 18, c.w, GFX_SEP_DOUBLE | GFX_SEP_GRAY);
-
-        box.x = 0;
-        box.y = 26;
-        box.w = c.w;
-        box.h = 44;
-        gfx_box(&box, GFX_BOX_INSET, GFX_PAT_LTGRAY);
-        gfx_draw_bold(8, 34, "Close + Minimize only.");
-        gfx_draw_text(8, 50, "No resize grip.");
-
-        gfx_draw_text(0, 78, "Fill patterns:");
-        for (i = 0; i < 4; i++) {
-            sw.x = (int16_t)(i * 34);
-            sw.y = 96;
-            sw.w = 28;
-            sw.h = 16;
-            gfx_box(&sw, GFX_BOX_FILL, pats[i]);
+        prefs_layout(&c, &tb, &bc, &side, &split, &tabs, &page, &st);
+        ui_w_toolbar_draw(&tb, &g_pref_toolbar);
+        ui_w_breadcrumb_draw(&bc, &g_pref_bc);
+        ui_w_sidebar_draw(&side, &g_pref_sb);
+        ui_w_split_draw(&split, &g_pref_split);
+        ui_w_tabs_draw(&tabs, &g_pref_tabs_w);
+        if (g_pref_pages.selected == 0) {
+            gfx_rect_t row = page;
+            gfx_rect_t cb = gfx_rect_split_top(&row, 16, 2);
+            gfx_rect_t ds = gfx_rect_split_top(&row, 16, 2);
+            ui_w_checkbox_draw(&cb, &g_pref_cb);
+            ui_w_disclose_draw(&ds, &g_pref_disc);
+            if (g_pref_disc.open)
+                gfx_draw_text(page.x + 8, ds.y + 18, "Disclosure body");
+        } else if (g_pref_pages.selected == 1) {
+            ui_w_textview_draw(&page, &g_pref_tv);
+        } else {
+            ui_w_table_draw(&page, &g_pref_table);
         }
-
+        ui_w_statusbar_draw(&st, &g_pref_status);
         settings_btn_rects(&c, &sb, &sysb);
         ui_draw_button(&sb,
                        g_btn_side == UI_TITLE_BTNS_LEFT ? "Btns: Left" : "Btns: Right",
@@ -825,6 +953,7 @@ static void rt_init_doc(void)
     g_rt_doc.line_cap = (uint16_t)(sizeof(g_rt_lines) / sizeof(g_rt_lines[0]));
     g_rt_doc.sel_start = -1;
     g_rt_doc.sel_end = -1;
+    g_rt_doc.caret = -1;
     g_rt_ready = 1;
 }
 
@@ -885,6 +1014,7 @@ static void ctrl_init(void)
     g_ctrl_tf.cap = sizeof(g_ctrl_text);
     g_ctrl_tf.len = (uint16_t)strlen(g_ctrl_text);
     g_ctrl_tf.cursor = g_ctrl_tf.len;
+    g_ctrl_tf.sel = g_ctrl_tf.cursor;
     g_ctrl_tf.placeholder = "Type text here...";
     g_ctrl_tf.caret_on = 1;
 
@@ -999,6 +1129,191 @@ static void draw_controls_window(void)
     ui_win_end_draw();
 }
 
+static void draw_icon_at(int x, int y)
+{
+    gfx_icon_t icon;
+    icon.w = 16;
+    icon.h = 16;
+    icon.stride = 2;
+    icon.reserved = 0;
+    icon.bits = g_icon_bits;
+    icon.mask = g_icon_mask;
+    gfx_draw_icon(x, y, &icon);
+}
+
+static void draw_desktop_window(void)
+{
+    gfx_rect_t c;
+    if (g_wins[WT_DESKTOP] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_DESKTOP]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_DESKTOP], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        {
+            gfx_rect_t fill = { 0, 0, c.w, c.h };
+            gfx_fill_rect(&fill, GFX_PAT_LTGRAY);
+        }
+        draw_icon_at(16, 16);
+        gfx_draw_text(12, 36, "Trash");
+        draw_icon_at(16, 64);
+        gfx_draw_text(8, 84, "Disk");
+    } while (ui_win_more_draw(g_wins[WT_DESKTOP]));
+    ui_win_end_draw();
+}
+
+static void draw_panel_window(void)
+{
+    gfx_rect_t c;
+    if (g_wins[WT_PANEL] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_PANEL]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_PANEL], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        {
+            gfx_rect_t fill = { 0, 0, c.w, c.h };
+            gfx_fill_rect(&fill, GFX_PAT_WHITE);
+        }
+        gfx_hline(0, 0, c.w);
+        draw_icon_at(8, 6);
+        gfx_draw_text(28, 8, "Dock / Panel");
+    } while (ui_win_more_draw(g_wins[WT_PANEL]));
+    ui_win_end_draw();
+}
+
+static void draw_blit_window(void)
+{
+    gfx_rect_t c;
+    gfx_bitblt_req_t req;
+    if (g_wins[WT_BLIT] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_BLIT]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_BLIT], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_draw_text(0, 0, "COPY / OR / XOR icons");
+        draw_icon_at(8, 20);
+        req.src = g_icon_bits;
+        req.src_stride = 2;
+        req.sx = 0;
+        req.sy = 0;
+        req.dx = 32;
+        req.dy = 20;
+        req.w = 16;
+        req.h = 16;
+        req.mode = GFX_BLIT_OR;
+        gfx_bitblt(&req);
+        req.dx = 56;
+        req.mode = GFX_BLIT_XOR;
+        gfx_bitblt(&req);
+    } while (ui_win_more_draw(g_wins[WT_BLIT]));
+    ui_win_end_draw();
+}
+
+static void draw_dialogs_window(void)
+{
+    gfx_rect_t c, r;
+    if (g_wins[WT_DIALOGS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_DIALOGS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_DIALOGS], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        r.x = 8; r.y = 8; r.w = 90; r.h = 18;
+        ui_w_button_draw(&r, &g_dlg_alert);
+        r.y = 30; ui_w_button_draw(&r, &g_dlg_confirm);
+        r.y = 52; ui_w_button_draw(&r, &g_dlg_open);
+        r.y = 74; ui_w_button_draw(&r, &g_dlg_save);
+        r.y = 96; ui_w_button_draw(&r, &g_dlg_prog);
+        gfx_draw_text(110, 10, "Enter=OK Esc=Cancel");
+    } while (ui_win_more_draw(g_wins[WT_DIALOGS]));
+    ui_win_end_draw();
+}
+
+static void draw_clip_window(void)
+{
+    gfx_rect_t c, row, drop;
+    if (g_wins[WT_CLIP] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_CLIP]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_CLIP], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_draw_text(4, 4, g_clip_msg);
+        row.x = 4; row.y = 24; row.w = 100; row.h = 16;
+        gfx_box(&row, GFX_BOX_FRAME, GFX_PAT_WHITE);
+        gfx_draw_text(8, 26, g_dnd_row);
+        drop.x = 4; drop.y = 52; drop.w = (int16_t)(c.w - 8); drop.h = 36;
+        gfx_box(&drop, GFX_BOX_INSET, GFX_PAT_LTGRAY);
+        gfx_draw_text(8, 62, g_drop_msg);
+        gfx_draw_text(4, 96, "Drag the row onto Drop");
+    } while (ui_win_more_draw(g_wins[WT_CLIP]));
+    ui_win_end_draw();
+}
+
+static void draw_cursors_window(void)
+{
+    static const char *names[] = {
+        "Arrow", "I-beam", "Hand", "Wait", "Resize H", "Resize V", "Resize D"
+    };
+    gfx_rect_t c;
+    int i;
+    if (g_wins[WT_CURSORS] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_CURSORS]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_CURSORS], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        for (i = 0; i < 7; i++) {
+            gfx_rect_t r;
+            r.x = 8; r.y = (int16_t)(6 + i * 18); r.w = 100; r.h = 16;
+            ui_draw_button(&r, names[i], (g_cursor_sel == i) ? UI_BUTTON_PRESSED : 0);
+        }
+        gfx_draw_text(120, 10, "Hover a shape");
+    } while (ui_win_more_draw(g_wins[WT_CURSORS]));
+    ui_win_end_draw();
+}
+
+static void draw_sound_window(void)
+{
+    gfx_rect_t c, r;
+    if (g_wins[WT_SOUND] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_SOUND]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_SOUND], &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        r.x = 8; r.y = 12; r.w = 70; r.h = 18;
+        ui_w_button_draw(&r, &g_snd_beep);
+        r.x = 86;
+        ui_w_button_draw(&r, &g_snd_pcm);
+        gfx_draw_text(8, 42, "Also writes /dev/dsp");
+    } while (ui_win_more_draw(g_wins[WT_SOUND]));
+    ui_win_end_draw();
+}
+
 static void draw_all(void)
 {
     int ids[16];
@@ -1020,6 +1335,13 @@ static void draw_all(void)
         else if (ids[i] == g_wins[WT_RICHTEXT])   draw_richtext_window();
         else if (ids[i] == g_wins[WT_CONTROLS])   draw_controls_window();
         else if (ids[i] == g_wins[WT_SYS_MODAL])  draw_sys_modal_window();
+        else if (ids[i] == g_wins[WT_DESKTOP])    draw_desktop_window();
+        else if (ids[i] == g_wins[WT_PANEL])      draw_panel_window();
+        else if (ids[i] == g_wins[WT_BLIT])       draw_blit_window();
+        else if (ids[i] == g_wins[WT_DIALOGS])    draw_dialogs_window();
+        else if (ids[i] == g_wins[WT_CLIP])       draw_clip_window();
+        else if (ids[i] == g_wins[WT_CURSORS])    draw_cursors_window();
+        else if (ids[i] == g_wins[WT_SOUND])      draw_sound_window();
     }
 }
 
@@ -1051,8 +1373,9 @@ static void open_test_window(int wt)
         break;
     case WT_SETTINGS:
         d.type = UI_WIN_SETTINGS;
-        d.x = 180; d.y = 60; d.w = 240; d.h = 192;
-        d.title = "Settings (Fixed)";
+        d.x = 40; d.y = 20; d.w = 360; d.h = 250;
+        d.title = "Settings Mock";
+        prefs_init();
         break;
     case WT_MODAL:
         d.type = UI_WIN_MODAL;
@@ -1121,6 +1444,41 @@ static void open_test_window(int wt)
         d.y = (int16_t)((wa.h - d.h) / 2);
         d.title = "System Confirmation";
         break;
+    case WT_DESKTOP:
+        d.type = UI_WIN_DESKTOP;
+        break;
+    case WT_PANEL:
+        d.type = UI_WIN_PANEL;
+        d.x = 0;
+        d.y = (int16_t)(wa.y + wa.h - 28);
+        d.w = wa.w;
+        d.h = 28;
+        break;
+    case WT_BLIT:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 160; d.y = 80; d.w = 200; d.h = 80;
+        d.title = "BitBlt / Icons";
+        break;
+    case WT_DIALOGS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 80; d.y = 40; d.w = 260; d.h = 140;
+        d.title = "Dialogs";
+        break;
+    case WT_CLIP:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 100; d.y = 50; d.w = 240; d.h = 140;
+        d.title = "Clipboard / DnD";
+        break;
+    case WT_CURSORS:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 120; d.y = 30; d.w = 220; d.h = 160;
+        d.title = "Cursor Shapes";
+        break;
+    case WT_SOUND:
+        d.type = UI_WIN_DOCUMENT;
+        d.x = 140; d.y = 70; d.w = 200; d.h = 80;
+        d.title = "Sound";
+        break;
     default:
         return;
     }
@@ -1168,12 +1526,77 @@ int main(int argc, char **argv)
         return 1;
     ui_get_metrics(&g_m);
 
+    /* Second instance attaches to the live session and runs as a client. */
+    {
+        int ids[4];
+        if (ui_win_list(ids, 4) < 0) {
+            ui_win_desc_t cd;
+            int client;
+            memset(&cd, 0, sizeof(cd));
+            cd.type = UI_WIN_DOCUMENT;
+            cd.x = 180;
+            cd.y = 70;
+            cd.w = 220;
+            cd.h = 90;
+            cd.title = "GUI Client";
+            client = ui_win_create(&cd);
+            if (client < 0) {
+                ui_shutdown();
+                return 1;
+            }
+            for (;;) {
+                if (ui_wait_event(&ev) <= 0)
+                    continue;
+                if (ev.type == UI_EV_CLOSE)
+                    break;
+                if (ev.type == UI_EV_DROP) {
+                    char buf[48];
+                    uint16_t mime = 0;
+                    int n = ui_dnd_get(buf, sizeof(buf) - 1, &mime);
+                    if (n > 0) {
+                        buf[n] = '\0';
+                        ui_clip_set(UI_CLIP_URI, buf, (uint16_t)n);
+                    }
+                    ui_win_invalidate(client, 0);
+                }
+                if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
+                    (ev.key == 'v' || ev.key == 'V')) {
+                    ui_win_invalidate(client, 0);
+                }
+                if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(client) == 0) {
+                    gfx_rect_t cc;
+                    if (ui_win_content(client, &cc) == 0) {
+                        do {
+                            char line[32];
+                            char clip[40];
+                            int n;
+                            snprintf(line, sizeof(line), "Client PID %d", (int)getpid());
+                            gfx_draw_text(0, 0, line);
+                            gfx_draw_text(0, 16, "Cmd-V paste / drop here");
+                            n = ui_clip_get(UI_CLIP_TEXT, clip, sizeof(clip) - 1);
+                            if (n <= 0)
+                                n = ui_clip_get(UI_CLIP_URI, clip, sizeof(clip) - 1);
+                            if (n > 0) {
+                                clip[n] = '\0';
+                                gfx_draw_text(0, 32, clip);
+                            }
+                        } while (ui_win_more_draw(client));
+                    }
+                    ui_win_end_draw();
+                }
+            }
+            ui_win_destroy(client);
+            ui_shutdown();
+            return 0;
+        }
+    }
+
     memset(&desc, 0, sizeof(desc));
     desc.type = UI_WIN_SETTINGS;
     desc.x = 12;
     desc.y = 12;
     desc.w = 316;
-    desc.h = 200;
+    desc.h = 310;
     desc.title = "crisp-gui-lab";
     g_main = ui_win_create(&desc);
     if (g_main < 0) {
@@ -1181,6 +1604,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ui_win_set_menu(g_main, g_lab_menus, 1, UI_MENU_FIXED);
+    ui_hotkey_register(' ', UI_MOD_CMD);
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--fonts") == 0)
@@ -1238,6 +1662,53 @@ int main(int argc, char **argv)
                 if (ev.win == (uint16_t)g_main)
                     break;
                 close_win_id((int)ev.win);
+            } else if (ev.key == CMD_SPAWN) {
+                char *cargv[2];
+                cargv[0] = "crisp-gui-lab";
+                cargv[1] = 0;
+                if (crisp_spawn("/bin/crisp-gui-lab", 1, cargv, 0) >= 0)
+                    set_status("Spawned GUI client");
+                else
+                    set_status("Spawn client failed");
+            } else if (ev.key == CMD_COPY) {
+                if (g_wins[WT_RICHTEXT] > 0)
+                    rt_copy_selection(&g_rt_doc);
+                else if (g_ctrl_tf.len)
+                    ui_clip_set(UI_CLIP_TEXT, g_ctrl_tf.buf, g_ctrl_tf.len);
+                set_status("Copied to clipboard");
+            } else if (ev.key == CMD_CUT) {
+                if (g_ctrl_tf.len) {
+                    ui_clip_set(UI_CLIP_TEXT, g_ctrl_tf.buf, g_ctrl_tf.len);
+                    g_ctrl_tf.buf[0] = '\0';
+                    g_ctrl_tf.len = 0;
+                    g_ctrl_tf.cursor = 0;
+                    g_ctrl_tf.sel = 0;
+                }
+                set_status("Cut to clipboard");
+            } else if (ev.key == CMD_PASTE) {
+                char tmp[64];
+                int n = ui_clip_get(UI_CLIP_TEXT, tmp, sizeof(tmp) - 1);
+                if (n > 0) {
+                    tmp[n] = '\0';
+                    strncpy(g_ctrl_text, tmp, sizeof(g_ctrl_text) - 1);
+                    g_ctrl_text[sizeof(g_ctrl_text) - 1] = '\0';
+                    g_ctrl_tf.len = (uint16_t)strlen(g_ctrl_text);
+                    g_ctrl_tf.cursor = g_ctrl_tf.len;
+                    g_ctrl_tf.sel = g_ctrl_tf.cursor;
+                    snprintf(g_clip_msg, sizeof(g_clip_msg), "Pasted: %s", tmp);
+                }
+                set_status("Pasted clipboard");
+            } else if (ev.key == CMD_OPEN) {
+                char path[96];
+                path[0] = '\0';
+                if (ui_open_file(path, sizeof(path)) == 0)
+                    set_status(path);
+            } else if (ev.key == CMD_SAVE) {
+                char path[96];
+                strncpy(path, "untitled.txt", sizeof(path) - 1);
+                path[sizeof(path) - 1] = '\0';
+                if (ui_save_file(path, sizeof(path)) == 0)
+                    set_status(path);
             }
             continue;
         }
@@ -1249,6 +1720,158 @@ int main(int argc, char **argv)
 
         if (ev.type == UI_EV_DOUBLE_CLICK) {
             set_status("Double-click");
+            continue;
+        }
+
+        if (ev.type == UI_EV_HOTKEY) {
+            set_status("Hotkey Cmd-Space");
+            continue;
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
+            ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
+            gfx_rect_t tb, bc, side, split, tabs, page, st;
+            prefs_init();
+            prefs_layout(&c, &tb, &bc, &side, &split, &tabs, &page, &st);
+            if (ui_w_split_event(&split, &g_pref_split, &ev) ||
+                ui_w_sidebar_event(&side, &g_pref_sb, &ev) ||
+                ui_w_tabs_event(&tabs, &g_pref_tabs_w, &ev) ||
+                ui_w_toolbar_event(&tb, &g_pref_toolbar, &ev) ||
+                ui_w_breadcrumb_event(&bc, &g_pref_bc, &ev)) {
+                if (g_pref_sb.selected > 0)
+                    ui_w_pages_set(&g_pref_pages, g_pref_sb.selected - 1);
+                if (g_pref_tabs_w.selected >= 0)
+                    ui_w_pages_set(&g_pref_pages, g_pref_tabs_w.selected);
+                ui_win_invalidate(g_wins[WT_SETTINGS], 0);
+                continue;
+            }
+            if (g_pref_pages.selected == 0) {
+                gfx_rect_t row = page;
+                gfx_rect_t cb = gfx_rect_split_top(&row, 16, 2);
+                gfx_rect_t ds = gfx_rect_split_top(&row, 16, 2);
+                if (ui_w_checkbox_event(&cb, &g_pref_cb, &ev) ||
+                    ui_w_disclose_event(&ds, &g_pref_disc, &ev)) {
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &page);
+                    continue;
+                }
+            } else if (g_pref_pages.selected == 1) {
+                if (ui_w_textview_event(&page, &g_pref_tv, &ev)) {
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &page);
+                    continue;
+                }
+            } else if (ui_w_table_event(&page, &g_pref_table, &ev)) {
+                ui_win_invalidate(g_wins[WT_SETTINGS], &page);
+                continue;
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_DIALOGS] &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_UP)) {
+            gfx_rect_t r;
+            r.x = 8; r.w = 90; r.h = 18;
+            r.y = 8;
+            if (ui_w_button_event(&r, &g_dlg_alert, &ev) == 2)
+                ui_alert("Alert", "This is a system alert.");
+            r.y = 30;
+            if (ui_w_button_event(&r, &g_dlg_confirm, &ev) == 2)
+                set_status(ui_confirm("Confirm", "Proceed?") ? "Confirmed" : "Cancelled");
+            r.y = 52;
+            if (ui_w_button_event(&r, &g_dlg_open, &ev) == 2) {
+                char path[96];
+                path[0] = '\0';
+                if (ui_open_file(path, sizeof(path)) == 0)
+                    set_status(path);
+            }
+            r.y = 74;
+            if (ui_w_button_event(&r, &g_dlg_save, &ev) == 2) {
+                char path[96];
+                strncpy(path, "untitled.txt", sizeof(path) - 1);
+                path[sizeof(path) - 1] = '\0';
+                if (ui_save_file(path, sizeof(path)) == 0)
+                    set_status(path);
+            }
+            r.y = 96;
+            if (ui_w_button_event(&r, &g_dlg_prog, &ev) == 2) {
+                int pw = ui_progress_dialog("Working");
+                int v;
+                for (v = 0; v <= 10; v++)
+                    ui_progress_set(pw, v, 10);
+                ui_progress_close(pw);
+                set_status("Progress done");
+            }
+            ui_win_invalidate(g_wins[WT_DIALOGS], 0);
+            continue;
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_CLIP]) {
+            if (ev.type == UI_EV_MOUSE_DOWN && ev.x >= 4 && ev.x < 104 &&
+                ev.y >= 24 && ev.y < 40) {
+                g_dnd_armed = 1;
+                ui_dnd_begin(UI_CLIP_URI, g_dnd_row, (uint16_t)strlen(g_dnd_row));
+                set_status("Dragging file row");
+            }
+            if (ev.type == UI_EV_DROP) {
+                char buf[40];
+                uint16_t mime = 0;
+                int n = ui_dnd_get(buf, sizeof(buf) - 1, &mime);
+                if (n > 0) {
+                    buf[n] = '\0';
+                    snprintf(g_drop_msg, sizeof(g_drop_msg), "Dropped: %s", buf);
+                    ui_clip_set(mime, buf, (uint16_t)n);
+                }
+                ui_win_invalidate(g_wins[WT_CLIP], 0);
+            }
+            if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
+                (ev.key == 'c' || ev.key == 'C')) {
+                ui_clip_set(UI_CLIP_TEXT, g_dnd_row, (uint16_t)strlen(g_dnd_row));
+                snprintf(g_clip_msg, sizeof(g_clip_msg), "Copied %s", g_dnd_row);
+                ui_win_invalidate(g_wins[WT_CLIP], 0);
+            }
+            if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
+                (ev.key == 'v' || ev.key == 'V')) {
+                char tmp[40];
+                int n = ui_clip_get(UI_CLIP_TEXT, tmp, sizeof(tmp) - 1);
+                if (n > 0) {
+                    tmp[n] = '\0';
+                    snprintf(g_clip_msg, sizeof(g_clip_msg), "Paste: %s", tmp);
+                    ui_win_invalidate(g_wins[WT_CLIP], 0);
+                }
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_CURSORS] &&
+            (ev.type == UI_EV_MOUSE_MOVE || ev.type == UI_EV_MOUSE_DOWN)) {
+            int i;
+            for (i = 0; i < 7; i++) {
+                if (ev.x >= 8 && ev.x < 108 && ev.y >= 6 + i * 18 && ev.y < 22 + i * 18) {
+                    g_cursor_sel = i;
+                    ui_set_cursor(i);
+                    ui_win_invalidate(g_wins[WT_CURSORS], 0);
+                    break;
+                }
+            }
+        }
+
+        if (ev.win == (uint16_t)g_wins[WT_SOUND] &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_UP)) {
+            gfx_rect_t r;
+            r.x = 8; r.y = 12; r.w = 70; r.h = 18;
+            if (ui_w_button_event(&r, &g_snd_beep, &ev) == 2)
+                crisp_beep();
+            r.x = 86;
+            if (ui_w_button_event(&r, &g_snd_pcm, &ev) == 2) {
+                uint8_t pcm[64];
+                int fd, i;
+                for (i = 0; i < 64; i++)
+                    pcm[i] = (i & 4) ? 0xC0 : 0x40;
+                crisp_snd_play(pcm, 64);
+                fd = open("/dev/dsp", O_WRONLY);
+                if (fd >= 0) {
+                    write(fd, pcm, 64);
+                    close(fd);
+                }
+            }
+            ui_win_invalidate(g_wins[WT_SOUND], 0);
             continue;
         }
 
@@ -1413,6 +2036,18 @@ int main(int argc, char **argv)
             }
         }
 
+        if (ev.win == (uint16_t)g_wins[WT_RICHTEXT] && ev.type == UI_EV_KEY) {
+            if (ev.key == '/' ) {
+                rt_search(&g_rt_doc, "the");
+                ui_win_invalidate(g_wins[WT_RICHTEXT], 0);
+                continue;
+            }
+            if (rt_handle_key(&g_rt_doc, ev.key, ev.mods)) {
+                ui_win_invalidate(g_wins[WT_RICHTEXT], 0);
+                continue;
+            }
+        }
+
         if (ev.win == (uint16_t)g_wins[WT_RICHTEXT] &&
             (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
              ev.type == UI_EV_MOUSE_UP) &&
@@ -1465,6 +2100,17 @@ int main(int argc, char **argv)
                     }
                 }
                 continue;
+            }
+            if (ev.type == UI_EV_MOUSE_MOVE && !g_rt_selecting) {
+                rt_hit_t hit;
+                uint16_t old = g_rt_doc.hover_link;
+                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0)
+                    g_rt_doc.hover_link = hit.link_id;
+                else
+                    g_rt_doc.hover_link = 0;
+                ui_set_cursor(g_rt_doc.hover_link ? UI_CURSOR_HAND : UI_CURSOR_IBEAM);
+                if (old != g_rt_doc.hover_link)
+                    ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
             }
             if (ev.type == UI_EV_MOUSE_MOVE && g_rt_selecting) {
                 rt_hit_t hit;

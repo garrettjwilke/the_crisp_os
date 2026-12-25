@@ -49,6 +49,8 @@ int      gfx_reset_clip(void);
 int      gfx_push_clip(const gfx_rect_t *r);
 int      gfx_pop_clip(void);
 int      gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy);
+int      gfx_bitblt(const gfx_bitblt_req_t *req);
+int      gfx_draw_icon(int x, int y, const gfx_icon_t *icon);
 int      gfx_set_origin(int x, int y);
 int      gfx_invert_rect(const gfx_rect_t *r);
 int      gfx_box(const gfx_rect_t *r, uint32_t style, uint32_t fill);
@@ -75,6 +77,9 @@ int      ui_win_begin_scroll(int win);
 int      ui_win_more_draw(int win);
 int      ui_win_end_draw(void);
 int      ui_win_order(int *ids, int max);
+int      ui_win_list(int *ids, int max);
+int      ui_app_launch(const char *path);
+int      ui_app_focus(uint16_t pid);
 int      ui_get_work_area(gfx_rect_t *out);
 int      ui_get_metrics(ui_metrics_t *out);
 int      ui_set_title_btn_side(int side);
@@ -101,6 +106,54 @@ int      ui_w_progress_draw(const gfx_rect_t *r, const ui_progress_t *pb);
 int      ui_w_dropdown_draw(const gfx_rect_t *r, const ui_dropdown_t *dd);
 int      ui_w_dropdown_draw_popup(const gfx_rect_t *r, const ui_dropdown_t *dd);
 int      ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev);
+int      ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt);
+int      ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev);
+int      ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv);
+int      ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev);
+int      ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb);
+int      ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev);
+int      ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb);
+int      ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev);
+int      ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb);
+int      ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev);
+int      ui_w_split_draw(const gfx_rect_t *r, const ui_split_t *sp);
+int      ui_w_split_event(const gfx_rect_t *r, ui_split_t *sp, const ui_event_t *ev);
+int      ui_w_toolbar_draw(const gfx_rect_t *r, const ui_toolbar_t *tb);
+int      ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev);
+int      ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st);
+int      ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc);
+int      ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev);
+int      ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds);
+int      ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev);
+static inline int ui_w_pages_set(ui_pages_t *p, int idx)
+{
+    if (!p || p->count <= 0)
+        return -1;
+    if (idx < 0) idx = 0;
+    if (idx >= p->count) idx = p->count - 1;
+    p->selected = (int16_t)idx;
+    return p->selected;
+}
+int      ui_set_cursor(int shape);
+int      ui_clip_set(int mime, const void *data, uint16_t len);
+int      ui_clip_get(int mime, void *out, uint16_t cap);
+int      ui_clip_has(int mime);
+int      ui_hotkey_register(uint16_t key, uint16_t mods);
+int      ui_hotkey_unregister(uint16_t key, uint16_t mods);
+int      ui_dnd_begin(int mime, const void *data, uint16_t len);
+int      ui_dnd_get(void *out, uint16_t cap, uint16_t *mime);
+int      rt_copy_selection(rt_doc_t *doc);
+int      rt_handle_key(rt_doc_t *doc, uint16_t key, uint16_t mods);
+int      rt_search(rt_doc_t *doc, const char *needle);
+int      crisp_beep(void);
+int      crisp_snd_play(const uint8_t *pcm, uint16_t len);
+int      ui_alert(const char *title, const char *msg);
+int      ui_confirm(const char *title, const char *msg);
+int      ui_open_file(char *path, int cap);
+int      ui_save_file(char *path, int cap);
+int      ui_progress_dialog(const char *title);
+int      ui_progress_set(int win, int32_t value, int32_t max);
+void     ui_progress_close(int win);
 
 /* Inline Tab / Shift-Tab focus traversal helper */
 static inline int ui_focus_handle_key(ui_focus_t *f, const ui_event_t *ev)

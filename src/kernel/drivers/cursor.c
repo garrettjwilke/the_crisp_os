@@ -23,6 +23,56 @@ static uint16_t g_arrow[CURSOR_H];
 static uint16_t g_mask[CURSOR_H];
 static int16_t  g_hotx = 1;
 static int16_t  g_hoty = 1;
+static int      g_shape = UI_CURSOR_ARROW;
+
+static const uint16_t g_ibeam[CURSOR_H] = {
+    0x0000, 0x0F00, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600,
+    0x0600, 0x0600, 0x0600, 0x0600, 0x0600, 0x0F00, 0x0000, 0x0000
+};
+static const uint16_t g_ibeam_m[CURSOR_H] = {
+    0x1F80, 0x1F80, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00,
+    0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x0F00, 0x1F80, 0x1F80, 0x0000
+};
+static const uint16_t g_hand[CURSOR_H] = {
+    0x0000, 0x0C00, 0x1200, 0x1200, 0x13C0, 0x1240, 0x1240, 0x7240,
+    0x9240, 0x8000, 0x8000, 0x4000, 0x4000, 0x2000, 0x0000, 0x0000
+};
+static const uint16_t g_hand_m[CURSOR_H] = {
+    0x1E00, 0x1E00, 0x3F00, 0x3F00, 0x3FE0, 0x3FE0, 0x3FE0, 0xFFE0,
+    0xFFE0, 0xFFE0, 0xC000, 0xE000, 0xE000, 0x7000, 0x3000, 0x0000
+};
+static const uint16_t g_wait[CURSOR_H] = {
+    0x0000, 0x3FC0, 0x2040, 0x1F80, 0x0F00, 0x0600, 0x0600, 0x0900,
+    0x1080, 0x2040, 0x3FC0, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+};
+static const uint16_t g_wait_m[CURSOR_H] = {
+    0x7FE0, 0x7FE0, 0x7FE0, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x1F80,
+    0x3FC0, 0x7FE0, 0x7FE0, 0x7FE0, 0x0000, 0x0000, 0x0000, 0x0000
+};
+static const uint16_t g_rh[CURSOR_H] = {
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0800, 0x1800, 0x3FF8, 0x7FFC,
+    0x3FF8, 0x1800, 0x0800, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+};
+static const uint16_t g_rh_m[CURSOR_H] = {
+    0x0000, 0x0000, 0x0000, 0x1C00, 0x3E00, 0x7FFC, 0xFFFE, 0xFFFE,
+    0xFFFE, 0x7FFC, 0x3E00, 0x1C00, 0x0000, 0x0000, 0x0000, 0x0000
+};
+static const uint16_t g_rv[CURSOR_H] = {
+    0x0600, 0x0F00, 0x1F80, 0x0600, 0x0600, 0x0600, 0x0600, 0x0600,
+    0x0600, 0x0600, 0x0600, 0x1F80, 0x0F00, 0x0600, 0x0000, 0x0000
+};
+static const uint16_t g_rv_m[CURSOR_H] = {
+    0x0F00, 0x1F80, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x0F00, 0x0F00,
+    0x0F00, 0x0F00, 0x1F80, 0x3FC0, 0x1F80, 0x0F00, 0x0F00, 0x0000
+};
+static const uint16_t g_rd[CURSOR_H] = {
+    0x0000, 0x7C00, 0x7800, 0x7C00, 0x6E00, 0x4700, 0x0380, 0x01C0,
+    0x00E0, 0x0070, 0x0038, 0x001C, 0x000E, 0x0000, 0x0000, 0x0000
+};
+static const uint16_t g_rd_m[CURSOR_H] = {
+    0xFE00, 0xFE00, 0xFC00, 0xFE00, 0xFF00, 0xEF80, 0xC7C0, 0x03E0,
+    0x01F0, 0x00F8, 0x007C, 0x003E, 0x001F, 0x000E, 0x0000, 0x0000
+};
 
 static uint8_t  g_save[CURSOR_H][3];
 static int      g_saved;
@@ -31,6 +81,8 @@ static int      g_lock;
 static int16_t  g_sx;
 static int16_t  g_sy;
 static bool     g_want;
+
+static void cursor_ensure_mask(void);
 
 static int cursor_fast_ok(int16_t x, int16_t y, const fb_info_t *fb)
 {
@@ -250,6 +302,7 @@ void cursor_init(void)
         g_hotx = 1;
         g_hoty = 1;
     }
+    cursor_ensure_mask();
 }
 
 void cursor_hide(void)
@@ -365,4 +418,98 @@ void cursor_enable(bool on)
     else
         cursor_show();
     irq_restore(sr);
+}
+
+static void cursor_ensure_mask(void)
+{
+    int i;
+    int empty = 1;
+
+    for (i = 0; i < CURSOR_H; i++) {
+        if (g_mask[i])
+            empty = 0;
+        g_mask[i] |= g_arrow[i];
+    }
+    /* Mac ROM I-beam/cross ship with an empty mask, so ink-only pixels vanish
+     * on black window chrome. Build a 1-pixel halo so the shape stays visible. */
+    if (!empty)
+        return;
+    for (i = 0; i < CURSOR_H; i++) {
+        uint16_t ink = g_arrow[i];
+        uint16_t m = (uint16_t)(ink | (uint16_t)(ink << 1) | (uint16_t)(ink >> 1));
+        if (i > 0)
+            m |= g_arrow[i - 1];
+        if (i + 1 < CURSOR_H)
+            m |= g_arrow[i + 1];
+        g_mask[i] = m;
+    }
+}
+
+static void cursor_apply_fallback(int shape)
+{
+    int i;
+    const uint16_t *ink = g_arrow_rom;
+    const uint16_t *mask = g_mask_rom;
+    g_hotx = 1;
+    g_hoty = 1;
+    if (shape == UI_CURSOR_IBEAM) {
+        ink = g_ibeam; mask = g_ibeam_m; g_hotx = 4; g_hoty = 8;
+    } else if (shape == UI_CURSOR_HAND) {
+        ink = g_hand; mask = g_hand_m; g_hotx = 5; g_hoty = 1;
+    } else if (shape == UI_CURSOR_WAIT) {
+        ink = g_wait; mask = g_wait_m; g_hotx = 8; g_hoty = 8;
+    } else if (shape == UI_CURSOR_RESIZE_H) {
+        ink = g_rh; mask = g_rh_m; g_hotx = 8; g_hoty = 7;
+    } else if (shape == UI_CURSOR_RESIZE_V) {
+        ink = g_rv; mask = g_rv_m; g_hotx = 7; g_hoty = 8;
+    } else if (shape == UI_CURSOR_RESIZE_D) {
+        ink = g_rd; mask = g_rd_m; g_hotx = 2; g_hoty = 2;
+    }
+    for (i = 0; i < CURSOR_H; i++) {
+        g_arrow[i] = ink[i];
+        g_mask[i] = mask[i];
+    }
+}
+
+int cursor_set_shape(int shape)
+{
+    uint16_t sr;
+    int16_t hx = 1, hy = 1;
+    int16_t id = 0;
+
+    if (shape < UI_CURSOR_ARROW || shape > UI_CURSOR_RESIZE_D)
+        return -1;
+    if (shape == g_shape)
+        return 0;
+
+    sr = irq_save();
+    cursor_hide();
+    g_shape = shape;
+    if (shape == UI_CURSOR_ARROW) {
+        if (!rom_load_arrow(g_arrow, g_mask, &g_hotx, &g_hoty))
+            cursor_apply_fallback(shape);
+    } else {
+        if (shape == UI_CURSOR_IBEAM) id = 1;
+        else if (shape == UI_CURSOR_WAIT) id = 4;
+        if (!id || !rom_load_curs(id, g_arrow, g_mask, &hx, &hy)) {
+            cursor_apply_fallback(shape);
+        } else {
+            g_hotx = hx;
+            g_hoty = hy;
+        }
+    }
+    cursor_ensure_mask();
+    cursor_show();
+    irq_restore(sr);
+    return 0;
+}
+
+int cursor_get_shape(void)
+{
+    return g_shape;
+}
+
+int ui_set_cursor(int shape)
+{
+    return cursor_set_shape(shape);
 }

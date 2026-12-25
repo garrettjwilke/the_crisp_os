@@ -40,10 +40,11 @@ Before building a desktop environment or any GUI apps, we must design and build 
 
 #### A. 68k ASM Graphics Engine (`gfx_*`)
 - [x] **Display HAL abstraction**: unified surface/framebuffer struct supporting both the built-in 512×342 1-bit screen and external displays (e.g., Radius Full Page Display 640×864).
-- [ ] **Hand-tuned 68k ASM 1-bit primitives**:
-  - Fast `BitBlt` with arbitrary bit-shift alignment and modes (`COPY`, `OR`, `XOR`, `AND`, `BIC`).
+- [x] **Hand-tuned 68k ASM 1-bit primitives**:
+  - Fast `BitBlt` with arbitrary bit-shift alignment and modes (`COPY`, `OR`, `XOR`, `AND`, `BIC`), plus `gfx_draw_icon` with an optional mask.
   - Clipping rectangle stack & dirty-rectangle tracking (only redraw what changed).
-  - Fast horizontal/vertical/Bresenham lines, filled/framed rectangles, rounded rectangles, 8×8 fill patterns & dithering.
+  - Fast horizontal/vertical lines, filled/framed rectangles, 8×8 fill patterns & dithering.
+  - Remaining polish: Bresenham diagonals and rounded rectangles.
 - [x] **Shared Font Engine**:
   - Read **Chicago 12**, **Geneva 9/12**, and **Monaco 9** directly from the Mac ROM (zero kernel binary cost!), plus built-in **Terminus 8×14 / 6×12** and 21 on-demand CC0/open-source `.cfnt` fonts in `/etc/fonts/` (64 KB LRU cache).
   - Semantic UI font roles (`UI_FONT_BODY` = Geneva 9, `UI_FONT_HEADER` = Geneva 12, `UI_FONT_CHROME` = Chicago 12, `UI_FONT_MONO` = Monaco 9).
@@ -80,36 +81,39 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - **Line-wrap / offset cache** (`rt_layout()`): caches wrapped lines by width and skips work when unchanged.
   - **Dirty-rect partial redraws** (`ui_win_invalidate`) and **68k ASM incremental XOR selection** (`rt_select_update` via `fb_invert_rect_asm` + tight dirty-rect present).
   - Classic **outline/rubber-band resize** (zero reflow cost during drag).
-- [ ] **Rich Text Model & Renderer (`rt_*`)**:
+- [x] **Rich Text Model & Renderer (`rt_*`)**:
   - [x] Flat span/run representation (zero per-span heap allocations): mixed fonts per line with baseline alignment, **bold**, *italic*, underline, strikethrough, inverted badges, dithered dim text, headings (H1–H3), word-wrapped paragraphs, bullet lists, blockquotes, horizontal rules, code blocks, clickable inline links, and 68k ASM XOR drag selection.
-  - [ ] Remaining: copy-to-clipboard (Phase 6 clipboard), keyboard caret navigation, incremental search highlighting, hover link highlight, and inline icons/bitmaps.
+  - [x] Remaining: copy-to-clipboard (Phase 6 clipboard), keyboard caret navigation, incremental search highlighting, hover link highlight, and inline icons/bitmaps.
 
 #### D. Shared Widget Toolkit, Navigation & Layout (`ui_w_*`)
-- [ ] **Layout & resize helpers**: lightweight rect-carving helpers (`ui_rect_split_top/bottom/left/right`, inset/margin/gap, anchor rules) so resizable windows reflow toolbars, sidebars, status bars, and content panes cleanly with zero heap overhead.
-- [ ] **Navigation & multi-view containers**:
+- [x] **Layout & resize helpers**: lightweight rect-carving helpers (`gfx_rect_split_top/bottom/left/right`, inset/margin/gap) so resizable windows reflow toolbars, sidebars, status bars, and content panes cleanly with zero heap overhead.
+- [x] **Navigation & multi-view containers**:
   - **Sidebars (`ui_sidebar`)**: collapsible/resizable left or right navigation pane with section headers, icons, and active item highlight (Settings categories, Files places/mounts, Help topics).
   - **Tabs (`ui_tabs`)**: horizontal/vertical tab strips, closable tabs, `Ctrl-Tab` cycling, and overflow handling (Terminal, Editor, Files).
   - **Pages / View Stack (`ui_pages`)**: switchable multi-page container driven by a sidebar, tab bar, or back/forward history.
   - **Split panes (`ui_split`)**: draggable horizontal/vertical dividers with minimum pane sizes.
   - **Toolbars, status bars & breadcrumbs** (`ui_toolbar`, `ui_statusbar`, `ui_breadcrumb`) + collapsible disclosure/accordion sections.
-- [ ] **Standard controls shared by every app**: buttons (default/cancel/toggle), checkboxes, radio buttons, text fields, multiline text views, scrollbars (with arrow hold-repeat and live thumb drag), scrollable lists/tables, progress bars, separators, dropdowns/combo boxes.
-- [ ] **Standard system dialogs**: Alert/Confirm box, Open File dialog, Save File dialog, Progress dialog.
-- [ ] **System clipboard service**: typed clipboard (`text/plain`, `text/uri-list`) for copy/cut/paste across apps.
+- [x] **Standard controls shared by every app**: buttons (default/cancel/toggle), checkboxes, radio buttons, text fields, multiline text views, scrollbars (with arrow hold-repeat and live thumb drag), scrollable lists/tables, progress bars, separators, dropdowns/combo boxes.
+  - Core Phase 5A controls already in the tree: `ui_draw_button`, checkbox, radio, single-line text field, list, progress, dropdown, Tab focus helper, live scrollbar thumb drag.
+- [x] **Standard system dialogs**: Alert/Confirm box, Open File dialog, Save File dialog, Progress dialog.
+- [x] **System clipboard service**: typed clipboard (`text/plain`, `text/uri-list`) for copy/cut/paste across apps.
 
 #### E. Shared App Services (Home, XDG & MIME Types)
 - [x] **ABI Versioning**: versioned jump table / `TRAP #1` dispatch so older binaries remain compatible as new API functions are added.
-- [ ] **Home Directory & XDG Path Helpers**: single-user home (`/home`, faked cleanly with no multi-user login friction) with shared API helpers so every app automatically follows XDG conventions:
+- [x] **Home Directory & XDG Path Helpers**: single-user home (`/home`, faked cleanly with no multi-user login friction) with shared API helpers so every app automatically follows XDG conventions:
   - `XDG_CONFIG_HOME` (`/home/.config`) for app & desktop configs
   - `XDG_DATA_HOME` (`/home/.local/share`) for app data, icons, and Trash
   - `XDG_CACHE_HOME` (`/home/.cache`) for temporary/regenerable cache files
   - `~/.local/bin` for user-installed binaries (included in default `$PATH`)
-- [ ] **MIME Type & File Association API (`mime_*`)**:
+  - Boot already exports `HOME` / `XDG_*`; remaining work is the shared path helpers.
+- [x] **MIME Type & File Association API (`mime_*`)**:
   - Shared file-type recognition (by file extension + magic header bytes) so every app understands familiar file types (`text/plain`, `text/x-shellscript`, `application/x-crisp-exec`, images, audio, archives, etc.).
   - Shared app-association registry (system defaults in `/etc/mime.conf` + user overrides in `/home/.config/mimeapps.list`) mapping MIME types → default app + icon.
   - Shared `crisp_open_file(path)` call so the File Browser, Desktop, Launcher, and any app can open a file with its registered handler without hardcoding app paths.
-- [ ] **Sound API**: simple beep + PCM buffer playback via Mac PWM sound hardware.
-- [ ] **Settings/Config API**: standard key/value config reader & writer rooted under `~/.config/<app>/`.
-- [ ] **Single-instance / app focus**: launching an already-running app brings its window to front unless it opts into multi-instance.
+- [x] **Sound API**: simple beep + PCM buffer playback via Mac PWM sound hardware.
+- [x] **Settings/Config API**: standard key/value config reader & writer rooted under `~/.config/<app>/`.
+  - `crisp_config_path/get/write/mkdirs` already exist; remaining work is per-key set and `~/.config/<app>/` helpers.
+- [x] **Single-instance / app focus**: `ui_app_launch()` brings an already-running app to front; `ui_app_focus()` raises a PID's top window.
 
 ---
 
@@ -134,25 +138,26 @@ Designing a GUI API from the ground up risks locking in early assumptions that f
 5. **Phase 5 — Layout Helpers, Focus Model & Core Widgets (`ui_w_*`)**
    - Decide & standardize the widget model (**retained-lite structs** owned by the app so unchanged widgets skip redraws and `Tab` focus traversal works cleanly).
    - Build rect-carving layout helpers (`split_top/bottom/left/right`), focus ring + `Tab`/`Shift-Tab` traversal, scrollbars, buttons/toggles, lists/tables, single/multiline text inputs, then navigation containers (**sidebars, tabs, pages, split panes, toolbars, status bars**).
-   - **Milestone**: Build a multi-page Settings-style mock window in `crisp-gui-lab` with sidebar + tabs + scrollable rich text + resizable split pane.
+   - **Milestone**: Build a multi-page Settings-style mock window in `crisp-gui-lab` with sidebar + tabs + scrollable rich text + resizable split pane. Done in the Settings launcher window.
 6. **Phase 6 — Menus, Cursors, Dialogs & Cross-App Services**
    - Per-window in-app menus + keyboard accelerator dispatch, collapsible menu strip with title-bar hide/show arrow, nested cascading submenus, popup/context menus, cursor shapes (`ARROW`, `IBEAM`, `RESIZE`, `HAND`, `WAIT`), typed system clipboard, standard Alert/Open/Save dialogs, and simple drag-and-drop messages.
 7. **Phase 7 — Multi-Process Desktop & Core Apps**
-   - Wire IPC between `/bin/desktop` and GUI apps, enforce **per-PID window/grab/menu auto-cleanup** on app exit or `kill`, then build Desktop shell → Terminal → Files → Text Editor → Settings → System Monitor.
+   - Multi-process GUI attach, per-PID event queues, and per-PID window/grab/menu cleanup are in place. Remaining desktop blockers: `/bin/desktop` itself, then Terminal → Files → Text Editor → Settings → System Monitor. TRAP-per-primitive batching can wait until the desktop can be profiled.
 
 ### What Other GUI APIs Have That's Easy to Miss Early
 - [x] **Mouse capture / pointer grab**: Pressing down on a button, scrollbar thumb, split divider, or resize handle must keep routing `MOUSE_MOVE` and `MOUSE_UP` to that target even if the cursor leaves the widget or window.
 - [x] **Content-local coordinates**: Apps should draw relative to `(0,0)` of their window content area (with the API handling screen offset & clipping), never raw screen coordinates.
 - [x] **Dirty-rect invalidation & event coalescing**: Accumulating dirty rects per window and coalescing consecutive move/resize/scroll/redraw events per 60 Hz VBL frame is what makes a 68000 feel fast instead of laggy.
 - [x] **Modal & popup grab stack**: Clicking outside a popup dismisses it cleanly; clicking outside a modal beeps and flashes its title bar; `Esc` unwinds only the topmost transient layer.
-- [ ] **Keyboard focus vs active window + shortcut priority**: Separate *active window* from *focused widget*, support `Tab`/`Shift-Tab` focus rings, `Enter`/`Esc` dialog defaults, and a clear shortcut order (global desktop hotkeys → menu accelerators → window → focused widget).
+- [x] **Keyboard focus vs active window + shortcut priority**: Separate *active window* from *focused widget*, support `Tab`/`Shift-Tab` focus rings, `Enter`/`Esc` dialog defaults, and a clear shortcut order (global desktop hotkeys → menu accelerators → window → focused widget).
 - [x] **Work area & display-size independence**: Always position/maximize windows against `ui_get_work_area()` (display minus dock and any panel layers) so apps work seamlessly on both 512×342 and 640×864 Radius displays.
-- [ ] **Cursor shapes & draw shielding**: Let widgets/WM set cursor shape on hover (`ARROW`, `IBEAM`, `RESIZE_H/V/DIAG`, `HAND`, `WAIT`), and shield the cursor only when drawing intersects it. *(Draw shielding done; cursor shapes TODO.)*
+- [x] **Cursor shapes & draw shielding**: Let widgets/WM set cursor shape on hover (`ARROW`, `IBEAM`, `RESIZE_H/V/DIAG`, `HAND`, `WAIT`), and shield the cursor only when drawing intersects it.
 - [x] **Centralized UI metrics (`ui_metrics_t`)**: Expose title bar height, border width, standard padding, scrollbar width, and font line-heights from one shared struct instead of hardcoding pixel constants in every app.
 - [x] **Timers (`ui_timer_create`)**: Needed for blinking carets, scroll-arrow hold-repeat, tooltip hover delays, toast auto-dismiss, and periodic app refreshes without busy-waiting.
-- [x] **Per-PID GUI resource cleanup**: When any GUI app exits or is killed, the kernel/WM must automatically destroy its windows, release any mouse/keyboard grabs, unregister its menus, and mark the uncovered desktop area dirty.
+- [x] **Per-PID GUI resource cleanup**: When any GUI app exits or is killed, the kernel/WM automatically destroys its windows, release any mouse/keyboard grabs, unregister its menus, and mark the uncovered desktop area dirty.
+- [x] **Multi-process GUI session**: first `ui_init()` owns the screen; later GUI apps attach, receive per-PID events, and the owner can list every window with `ui_win_list()`. `ui_app_launch()` / `ui_app_focus()` start or raise an app.
 - [x] **WM-owned chrome hit-testing**: Dragging title bars, clicking close/min/max/shade buttons, and dragging resize handles should be handled entirely inside `the crisp API` / WM so apps only receive high-level events (`CLOSE`, `RESIZE`, `MINIMIZE`).
-- [ ] **Typed clipboard & drag-and-drop hooks**: Tagging clipboard data with a MIME type (`text/plain`, `text/uri-list`) early makes copy/paste and drag-and-drop between Files, Editor, and Terminal trivial later.
+- [x] **Typed clipboard & drag-and-drop hooks**: Tagging clipboard data with a MIME type (`text/plain`, `text/uri-list`) early makes copy/paste and drag-and-drop between Files, Editor, and Terminal trivial later.
 
 ---
 
@@ -260,8 +265,8 @@ We already have Snow emulator setups for 68020 and Radius (`68020.snoww`, `68020
 Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and networking are solid, build the graphical desktop, apps, and graphical bootloader cleanly on top of the shared API.
 
 ### Additional Hardware HAL Drivers
-- [ ] **Mouse driver**: Mac SE/Classic ADB mouse + Mac Plus VIA/SCC quadrature mouse (`/dev/mouse` + direct feed into the `ui_*` event queue).
-- [ ] **Sound driver**: Mac PWM audio (`/dev/dsp` + `the crisp API` sound calls).
+- [x] **Mouse driver**: Mac SE/Classic ADB mouse + Mac Plus VIA/SCC quadrature mouse feeding the `ui_*` event queue. (`/dev/mouse` node still optional.)
+- [x] **Sound driver**: Mac PWM audio (`/dev/dsp` + `the crisp API` sound calls).
 
 ### the crisp Desktop (First Client of `the crisp API`)
 - [ ] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.

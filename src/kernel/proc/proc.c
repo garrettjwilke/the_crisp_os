@@ -96,18 +96,19 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
 
     /* Wake any sleeping processes whose timer has expired (not waiting on a child) */
     uint32_t now = via_get_ticks();
+    int woke = 0;
     for (int i = 0; i < PROC_MAX; i++) {
         if (g_procs[i].state == PROC_SLEEPING &&
             g_procs[i].wait_pid == 0 &&
-            (int32_t)(now - g_procs[i].sleep_until) >= 0)
+            (int32_t)(now - g_procs[i].sleep_until) >= 0) {
             g_procs[i].state = PROC_RUNNABLE;
+            g_procs[i].wake_pending = 1;
+            woke = 1;
+        }
     }
 
-    if (g_preempt_depth > 0)
-        return cur_sp;
-
     /* Deliver pending Ctrl-C (SIGINT) to foreground child process */
-    if (g_sigint_pending && g_fg_pid != 0) {
+    if (g_preempt_depth == 0 && g_sigint_pending && g_fg_pid != 0) {
         g_sigint_pending = false;
         uint16_t victim = g_fg_pid;
         fb_console_set_cursor(false);
@@ -119,10 +120,13 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
 
     if (g_current->quantum > 0)
         g_current->quantum--;
-    if (g_current->quantum > 0)
+    if (g_preempt_depth > 0)
         return cur_sp;
+    /* A timer just expired, or this timeslice is over: let the peer run. */
+    if (woke || g_current->quantum == 0)
+        return proc_yield_sched(cur_sp);
 
-    return proc_yield_sched(cur_sp);
+    return cur_sp;
 }
 
 void proc_yield(void)
@@ -136,6 +140,10 @@ void proc_sleep_ticks(uint32_t ticks)
         proc_yield();
         return;
     }
+    if (g_current->wake_pending) {
+        g_current->wake_pending = 0;
+        return;
+    }
     g_current->sleep_until = via_get_ticks() + ticks;
     g_current->state = PROC_SLEEPING;
     proc_yield();
@@ -143,9 +151,35 @@ void proc_sleep_ticks(uint32_t ticks)
     while (g_current->state == PROC_SLEEPING) {
         net_timer();
         cpu_halt();
-        if ((int32_t)(via_get_ticks() - g_current->sleep_until) >= 0) {
+        if (g_current->wake_pending) {
+            g_current->wake_pending = 0;
             g_current->state = PROC_RUNNING;
             return;
+        }
+        if ((int32_t)(via_get_ticks() - g_current->sleep_until) >= 0) {
+            g_current->state = PROC_RUNNING;
+            g_current->wake_pending = 0;
+            return;
+        }
+    }
+    g_current->wake_pending = 0;
+}
+
+void proc_wake(uint16_t pid)
+{
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].pid == pid && g_procs[i].wait_pid == 0) {
+            if (g_procs[i].state == PROC_SLEEPING) {
+                g_procs[i].state = PROC_RUNNABLE;
+                g_procs[i].wake_pending = 1;
+                return;
+            }
+            if (g_procs[i].state == PROC_RUNNING ||
+                g_procs[i].state == PROC_RUNNABLE) {
+                g_procs[i].wake_pending = 1;
+                return;
+            }
         }
     }
 }
@@ -427,13 +461,13 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
         proc_yield();
         preempt_disable();
     }
-    preempt_enable();
     g_fg_pid = prev_fg;
     g_current->wait_pid = 0;
     g_current->state = PROC_RUNNING;
 
     int rc = slot->exit_code;
     proc_reap(slot);
+    preempt_enable();
     return rc;
 }
 

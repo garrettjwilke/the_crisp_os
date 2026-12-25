@@ -56,6 +56,7 @@ typedef struct proc {
     uint16_t     pid;
     uint16_t     ppid;
     uint16_t     wait_pid;    /* non-zero when blocked waiting for child PID */
+    uint16_t     pad_align;   /* keep 4-byte enums naturally aligned on 68000 */
     proc_state_t state;
     proc_prio_t  priority;
     uint8_t      quantum;     /* remaining ticks in current timeslice */
@@ -78,6 +79,8 @@ typedef struct proc {
     env_var_t    env[ENV_MAX_VARS];
     void       (*sig_handler[PROC_SIG_MAX])(int);
     uint16_t     sig_pending;
+    uint8_t      wake_pending; /* set if proc_wake raced with sleep entry */
+    uint8_t      pad_wake;
 } proc_t;
 
 void    proc_init(void);
@@ -85,6 +88,7 @@ proc_t *proc_current(void);
 proc_t *proc_get(int index);
 void    proc_yield(void);
 void    proc_sleep_ticks(uint32_t ticks);
+void    proc_wake(uint16_t pid);
 void    proc_exit(int code);
 int     proc_kill(uint16_t pid);
 void    proc_reap_zombies(void);

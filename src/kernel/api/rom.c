@@ -233,3 +233,21 @@ bool rom_load_arrow(uint16_t ink[16], uint16_t mask[16],
     }
     return false;
 }
+
+bool rom_load_curs(int16_t id, uint16_t ink[16], uint16_t mask[16],
+                   int16_t *hotx, int16_t *hoty)
+{
+    const volatile uint8_t *c = rom_resource("CURS", id);
+    int row;
+    if (!c || !ink || !mask)
+        return false;
+    for (row = 0; row < 16; row++) {
+        ink[row] = rom_rd16(c + (uint32_t)row * 2U);
+        mask[row] = rom_rd16(c + 32U + (uint32_t)row * 2U);
+    }
+    if (hoty)
+        *hoty = rom_rdi16(c + 64U);
+    if (hotx)
+        *hotx = rom_rdi16(c + 66U);
+    return mask[0] != 0 || ink[0] != 0;
+}

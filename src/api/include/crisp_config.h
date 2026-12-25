@@ -15,4 +15,10 @@ int crisp_config_write(const char *path, const char *contents);
 
 int crisp_config_mkdirs(const char *dir);
 
+/* Set or replace a key=value line in a config file. */
+int crisp_config_set(const char *path, const char *key, const char *val);
+
+/* Build ~/.config/<app>/<rel> into out. */
+int crisp_config_app_path(const char *app, const char *rel, char *out, size_t cap);
+
 #endif

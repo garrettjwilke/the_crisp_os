@@ -143,6 +143,23 @@ void fb_dim_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
 void fb_copy_rect_asm(uint8_t *dst_base, const uint8_t *src_base, uint32_t stride,
                       uint32_t x, uint32_t y_dst, uint32_t y_src,
                       uint32_t w, uint32_t h, int32_t row_step);
+
+/* Packed request for fb_bitblt_asm. Keep field order in sync with asm_fb.S. */
+typedef struct {
+    uint8_t       *dst;
+    const uint8_t *src;
+    uint16_t       dst_stride;
+    uint16_t       src_stride;
+    uint16_t       dx;
+    uint16_t       dy;
+    uint16_t       sx;
+    uint16_t       sy;
+    uint16_t       w;
+    uint16_t       h;
+    uint16_t       mode;
+} fb_bitblt_req_t;
+
+void fb_bitblt_asm(const fb_bitblt_req_t *req);
 void fb_blit_glyph16_asm(uint8_t *dst, uint32_t stride, const uint16_t *rows,
                          uint32_t height, uint32_t width, uint32_t shift,
                          uint32_t invert);

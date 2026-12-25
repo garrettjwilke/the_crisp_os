@@ -87,6 +87,8 @@ KERNEL_C_SRCS := \
 	src/kernel/api/gfx.c \
 	src/kernel/api/richtext.c \
 	src/kernel/api/widget.c \
+	src/kernel/api/widget2.c \
+	src/kernel/api/clip.c \
 	src/kernel/api/ui.c \
 	src/kernel/api/ipc.c \
 	src/kernel/drivers/fb_console.c \
@@ -95,6 +97,7 @@ KERNEL_C_SRCS := \
 	src/kernel/drivers/kbd.c \
 	src/kernel/drivers/mouse.c \
 	src/kernel/drivers/cursor.c \
+	src/kernel/drivers/sound.c \
 	src/kernel/drivers/scsi.c \
 	src/kernel/drivers/floppy.c \
 	src/kernel/drivers/daynaport.c \
@@ -207,7 +210,10 @@ $(STAGE2_BIN): $(OBJROOT)/stage2.o
 
 # ---- the crisp kernel (src/kernel/) ----
 
-$(OBJROOT)/%.o: %.S | $(OBJROOT)
+KERNEL_HEADERS := $(wildcard src/kernel/include/*.h) $(wildcard src/kernel/net/*.h) \
+                  $(wildcard src/boot/*.h)
+
+$(OBJROOT)/%.o: %.S $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
@@ -215,7 +221,7 @@ $(OBJROOT)/src/kernel/net/lwip/%.o: src/kernel/net/lwip/%.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(LWIP_CFLAGS) -c $< -o $@
 
-$(OBJROOT)/%.o: %.c | $(OBJROOT)
+$(OBJROOT)/%.o: %.c $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -268,7 +274,15 @@ $(OBJROOT)/src/api/posix_ext.o: src/api/posix_ext.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
+$(OBJROOT)/src/api/xdg_libc.o: src/api/xdg_libc.c src/api/include/crisp_xdg.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gui.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----

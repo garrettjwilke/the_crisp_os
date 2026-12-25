@@ -1,0 +1,431 @@
+/*
+ * the crisp kernel — navigation containers (sidebar, tabs, split, chrome bars)
+ */
+#include "gui.h"
+#include "ui_theme.h"
+#include "kstring.h"
+
+static int pt_in(const gfx_rect_t *r, int x, int y)
+{
+    return r && x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+}
+
+static int body_font_h(void)
+{
+    gfx_font_info_t fi;
+    if (gfx_font_info(UI_FONT_BODY, &fi) == 0 && fi.height > 0)
+        return (int)fi.height;
+    return UI_FONT_H;
+}
+
+static void draw_body(int x, int y, const char *s, int len, uint32_t style)
+{
+    gfx_text_req_t req;
+    if (!s || len == 0)
+        return;
+    req.x = (int16_t)x;
+    req.y = (int16_t)y;
+    req.font_id = UI_FONT_BODY;
+    req.len = (int16_t)len;
+    req.style = style;
+    req.text = s;
+    gfx_draw_text_ex(&req);
+}
+
+static int measure_body(const char *s)
+{
+    gfx_text_req_t req;
+    if (!s)
+        return 0;
+    req.x = 0;
+    req.y = 0;
+    req.font_id = UI_FONT_BODY;
+    req.len = -1;
+    req.style = GFX_TEXT_NORMAL;
+    req.text = s;
+    return gfx_measure_text_ex(&req);
+}
+
+/* ---- Sidebar ---- */
+
+void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
+{
+    gfx_rect_t inner, sbr;
+    int rh = 16;
+    int fh = body_font_h();
+    int i, y;
+
+    if (!r || !sb || r->w < 24 || r->h < 18)
+        return;
+    if (sb->flags & UI_W_COLLAPSED)
+        return;
+
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_LTGRAY);
+    gfx_frame_rect(r->x, r->y, r->w, r->h);
+
+    sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sbr.y = r->y;
+    sbr.w = UI_SCROLLBAR_W;
+    sbr.h = r->h;
+    inner.x = (int16_t)(r->x + 2);
+    inner.y = (int16_t)(r->y + 2);
+    inner.w = (int16_t)(r->w - UI_SCROLLBAR_W - 2);
+    inner.h = (int16_t)(r->h - 4);
+
+    sb->sb.content = sb->count;
+    sb->sb.viewport = inner.h / rh;
+    if (sb->sb.viewport < 1) sb->sb.viewport = 1;
+    if (sb->sb.step <= 0) sb->sb.step = 1;
+
+    if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
+        y = inner.y;
+        for (i = (int)sb->sb.pos; i < (int)sb->count && y < inner.y + inner.h; i++, y += rh) {
+            const ui_sidebar_item_t *it = sb->items ? &sb->items[i] : 0;
+            int sel = (!it || it->header) ? 0 : (i == (int)sb->selected);
+            if (sel)
+                gfx_fill_rect(inner.x, y, inner.w, rh, GFX_PAT_BLACK);
+            if (it && it->label) {
+                uint32_t st = sel ? GFX_TEXT_INVERT :
+                              (it->header ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+                draw_body(inner.x + (it->header ? 3 : 8), y + (rh - fh) / 2, it->label, -1, st);
+            }
+        }
+        gfx_pop_clip();
+    }
+    ui_draw_scrollbar(&sbr, &sb->sb);
+    if ((sb->flags & UI_W_FOCUSED) && !(sb->flags & UI_W_DISABLED))
+        ui_w_focus_ring(r);
+}
+
+int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
+{
+    gfx_rect_t sbr;
+    int rh = 16;
+
+    if (!r || !sb || !ev || (sb->flags & UI_W_DISABLED) || (sb->flags & UI_W_COLLAPSED))
+        return 0;
+    sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sbr.y = r->y;
+    sbr.w = UI_SCROLLBAR_W;
+    sbr.h = r->h;
+    if (ui_scrollbar_event(&sbr, &sb->sb, ev))
+        return 1;
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y) && ev->x < sbr.x) {
+        int idx = (int)sb->sb.pos + ((int)ev->y - (r->y + 2)) / rh;
+        if (idx >= 0 && idx < (int)sb->count && sb->items && !sb->items[idx].header) {
+            sb->selected = (int16_t)idx;
+            return 1;
+        }
+    }
+    if (ev->type == UI_EV_KEY && (sb->flags & UI_W_FOCUSED) && sb->count > 0) {
+        int sel = sb->selected;
+        if (ev->key == UI_KEY_UP) {
+            do { sel--; } while (sel >= 0 && sb->items && sb->items[sel].header);
+            if (sel >= 0) sb->selected = (int16_t)sel;
+            return 1;
+        }
+        if (ev->key == UI_KEY_DOWN) {
+            do { sel++; } while (sel < sb->count && sb->items && sb->items[sel].header);
+            if (sel < sb->count) sb->selected = (int16_t)sel;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- Tabs ---- */
+
+static int tab_width(const ui_tabs_t *tb, int i, int avail)
+{
+    int w;
+    const char *lab = (tb->labels && tb->labels[i]) ? tb->labels[i] : "";
+    w = measure_body(lab) + 14;
+    if (tb->flags & UI_W_CLOSABLE)
+        w += 10;
+    if (w < 36) w = 36;
+    if (avail > 0 && w > avail) w = avail;
+    return w;
+}
+
+void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
+{
+    int i, x, n;
+    int fh = body_font_h();
+    if (!r || !tb || r->w < 20 || r->h < 14)
+        return;
+    n = tb->count;
+    if (n > UI_TAB_MAX) n = UI_TAB_MAX;
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_LTGRAY);
+    gfx_hline(r->x, r->y + r->h - 1, r->w);
+    x = r->x + 2;
+    if (tb->first < 0) tb->first = 0;
+    for (i = tb->first; i < n; i++) {
+        int tw = tab_width(tb, i, r->w - 8);
+        int sel = (i == (int)tb->selected);
+        if (x + tw > r->x + r->w - 2)
+            break;
+        gfx_fill_rect(x, r->y + (sel ? 0 : 2), tw, r->h - (sel ? 0 : 2),
+                      sel ? GFX_PAT_WHITE : GFX_PAT_LTGRAY);
+        gfx_frame_rect(x, r->y + (sel ? 0 : 2), tw, r->h - (sel ? 0 : 2));
+        if (tb->labels && tb->labels[i])
+            draw_body(x + 6, r->y + (r->h - fh) / 2, tb->labels[i], -1,
+                      sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+        if (tb->flags & UI_W_CLOSABLE) {
+            int cx = x + tw - 10;
+            int cy = r->y + r->h / 2;
+            gfx_hline(cx - 2, cy - 2, 5);
+            gfx_vline(cx, cy - 2, 5);
+        }
+        x += tw + 1;
+    }
+}
+
+int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
+{
+    int i, x, n;
+    if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
+        return 0;
+    n = tb->count;
+    if (n > UI_TAB_MAX) n = UI_TAB_MAX;
+
+    if (ev->type == UI_EV_KEY && (ev->mods & UI_MOD_CTRL) && ev->key == UI_KEY_TAB && n > 0) {
+        if (ev->mods & UI_MOD_SHIFT)
+            tb->selected = (int16_t)((tb->selected <= 0) ? n - 1 : tb->selected - 1);
+        else
+            tb->selected = (int16_t)((tb->selected + 1) % n);
+        if (tb->selected < tb->first)
+            tb->first = tb->selected;
+        return 1;
+    }
+
+    if (ev->type != UI_EV_MOUSE_DOWN || !pt_in(r, ev->x, ev->y))
+        return 0;
+    x = r->x + 2;
+    for (i = tb->first; i < n; i++) {
+        int tw = tab_width(tb, i, r->w - 8);
+        if (x + tw > r->x + r->w - 2)
+            break;
+        if (ev->x >= x && ev->x < x + tw) {
+            if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 12)
+                return 3; /* close request; caller inspects selected after setting it */
+            tb->selected = (int16_t)i;
+            return 1;
+        }
+        x += tw + 1;
+    }
+    return 0;
+}
+
+/* ---- Split ---- */
+
+void ui_w_split_draw(const gfx_rect_t *r, const ui_split_t *sp)
+{
+    int p;
+    if (!r || !sp)
+        return;
+    if (sp->flags & UI_W_VERTICAL) {
+        p = r->y + sp->pos;
+        gfx_fill_rect(r->x, p, r->w, 4, GFX_PAT_GRAY);
+        gfx_hline(r->x, p + 1, r->w);
+    } else {
+        p = r->x + sp->pos;
+        gfx_fill_rect(p, r->y, 4, r->h, GFX_PAT_GRAY);
+        gfx_vline(p + 1, r->y, r->h);
+    }
+}
+
+int ui_w_split_event(const gfx_rect_t *r, ui_split_t *sp, const ui_event_t *ev)
+{
+    int p, hit;
+    if (!r || !sp || !ev)
+        return 0;
+    if (sp->flags & UI_W_VERTICAL) {
+        p = r->y + sp->pos;
+        hit = ev->y >= p - 2 && ev->y < p + 6 && ev->x >= r->x && ev->x < r->x + r->w;
+    } else {
+        p = r->x + sp->pos;
+        hit = ev->x >= p - 2 && ev->x < p + 6 && ev->y >= r->y && ev->y < r->y + r->h;
+    }
+    if (ev->type == UI_EV_MOUSE_DOWN && hit) {
+        sp->dragging = 1;
+        ui_set_cursor((sp->flags & UI_W_VERTICAL) ? UI_CURSOR_RESIZE_V : UI_CURSOR_RESIZE_H);
+        return 1;
+    }
+    if (sp->dragging && (ev->type == UI_EV_MOUSE_MOVE || ev->type == UI_EV_MOUSE_UP)) {
+        int pos, maxv, minv;
+        if (sp->flags & UI_W_VERTICAL) {
+            pos = ev->y - r->y;
+            maxv = r->h - (sp->min_b > 0 ? sp->min_b : 24);
+            minv = sp->min_a > 0 ? sp->min_a : 24;
+        } else {
+            pos = ev->x - r->x;
+            maxv = r->w - (sp->min_b > 0 ? sp->min_b : 24);
+            minv = sp->min_a > 0 ? sp->min_a : 24;
+        }
+        if (pos < minv) pos = minv;
+        if (pos > maxv) pos = maxv;
+        sp->pos = (int16_t)pos;
+        if (ev->type == UI_EV_MOUSE_UP) {
+            sp->dragging = 0;
+            ui_set_cursor(UI_CURSOR_ARROW);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- Toolbar / status / breadcrumb / disclosure ---- */
+
+void ui_w_toolbar_draw(const gfx_rect_t *r, const ui_toolbar_t *tb)
+{
+    int i, x, n;
+    if (!r || !tb)
+        return;
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_LTGRAY);
+    gfx_hline(r->x, r->y + r->h - 1, r->w);
+    n = tb->count;
+    if (n > UI_TOOLBAR_MAX) n = UI_TOOLBAR_MAX;
+    x = r->x + 4;
+    for (i = 0; i < n; i++) {
+        gfx_rect_t br;
+        int tw = measure_body(tb->labels && tb->labels[i] ? tb->labels[i] : "") + 12;
+        if (tw < 28) tw = 28;
+        br.x = (int16_t)x;
+        br.y = (int16_t)(r->y + 2);
+        br.w = (int16_t)tw;
+        br.h = (int16_t)(r->h - 5);
+        ui_draw_button(&br, tb->labels ? tb->labels[i] : "",
+                       (tb->pressed == i) ? UI_BUTTON_PRESSED : 0);
+        x += tw + 4;
+    }
+}
+
+int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev)
+{
+    int i, x, n;
+    if (!r || !tb || !ev)
+        return 0;
+    n = tb->count;
+    if (n > UI_TOOLBAR_MAX) n = UI_TOOLBAR_MAX;
+    x = r->x + 4;
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
+        for (i = 0; i < n; i++) {
+            int tw = measure_body(tb->labels && tb->labels[i] ? tb->labels[i] : "") + 12;
+            if (tw < 28) tw = 28;
+            if (ev->x >= x && ev->x < x + tw) {
+                tb->pressed = (int16_t)i;
+                return 1;
+            }
+            x += tw + 4;
+        }
+    }
+    if (ev->type == UI_EV_MOUSE_UP && tb->pressed >= 0) {
+        int hit = tb->pressed;
+        tb->pressed = -1;
+        return hit + 2; /* 2.. = button index + 2 so 0/1 stay unused */
+    }
+    return 0;
+}
+
+void ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st)
+{
+    int fh = body_font_h();
+    if (!r || !st)
+        return;
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
+    gfx_hline(r->x, r->y, r->w);
+    if (st->text)
+        draw_body(r->x + 6, r->y + (r->h - fh) / 2, st->text, -1, GFX_TEXT_NORMAL);
+}
+
+void ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
+{
+    int i, x, n, fh = body_font_h();
+    if (!r || !bc)
+        return;
+    n = bc->count;
+    if (n > UI_CRUMB_MAX) n = UI_CRUMB_MAX;
+    x = r->x + 2;
+    for (i = 0; i < n; i++) {
+        const char *lab = (bc->parts && bc->parts[i]) ? bc->parts[i] : "";
+        int tw = measure_body(lab);
+        uint32_t st = (i == bc->selected) ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL;
+        draw_body(x, r->y + (r->h - fh) / 2, lab, -1, st);
+        x += tw + 4;
+        if (i + 1 < n) {
+            draw_body(x, r->y + (r->h - fh) / 2, ">", -1, GFX_TEXT_DIM);
+            x += 10;
+        }
+    }
+}
+
+int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
+{
+    int i, x, n;
+    if (!r || !bc || !ev || ev->type != UI_EV_MOUSE_DOWN || !pt_in(r, ev->x, ev->y))
+        return 0;
+    n = bc->count;
+    if (n > UI_CRUMB_MAX) n = UI_CRUMB_MAX;
+    x = r->x + 2;
+    for (i = 0; i < n; i++) {
+        const char *lab = (bc->parts && bc->parts[i]) ? bc->parts[i] : "";
+        int tw = measure_body(lab);
+        if (ev->x >= x && ev->x < x + tw) {
+            bc->selected = (int16_t)i;
+            return 1;
+        }
+        x += tw + 14;
+    }
+    return 0;
+}
+
+void ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds)
+{
+    int fh = body_font_h();
+    int cy;
+    if (!r || !ds)
+        return;
+    cy = r->y + r->h / 2;
+    if (ds->open) {
+        gfx_hline(r->x + 2, cy - 1, 7);
+        gfx_hline(r->x + 3, cy, 5);
+        gfx_hline(r->x + 4, cy + 1, 3);
+        gfx_hline(r->x + 5, cy + 2, 1);
+    } else {
+        gfx_vline(r->x + 3, cy - 3, 7);
+        gfx_vline(r->x + 4, cy - 2, 5);
+        gfx_vline(r->x + 5, cy - 1, 3);
+        gfx_vline(r->x + 6, cy, 1);
+    }
+    if (ds->label)
+        draw_body(r->x + 14, r->y + (r->h - fh) / 2, ds->label, -1,
+                  (ds->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_BOLD);
+}
+
+int ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev)
+{
+    if (!r || !ds || !ev || (ds->flags & UI_W_DISABLED))
+        return 0;
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
+        ds->open = ds->open ? 0 : 1;
+        return 1;
+    }
+    if (ev->type == UI_EV_KEY && (ds->flags & UI_W_FOCUSED) &&
+        (ev->key == ' ' || ev->key == UI_KEY_ENTER)) {
+        ds->open = ds->open ? 0 : 1;
+        return 1;
+    }
+    return 0;
+}
+
+int ui_w_pages_set(ui_pages_t *p, int idx)
+{
+    if (!p || p->count <= 0)
+        return -1;
+    if (idx < 0)
+        idx = 0;
+    if (idx >= p->count)
+        idx = p->count - 1;
+    p->selected = (int16_t)idx;
+    return p->selected;
+}
