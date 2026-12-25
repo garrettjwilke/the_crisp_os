@@ -5,6 +5,7 @@
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
 #include <crisp_config.h>
+#include <crisp_net.h>
 #include <crisp_help.h>
 #include <gen_icons.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@ enum {
     PG_TIME,
     PG_MOUSE,
     PG_SOUND,
+    PG_DISPLAY,
     PG_NET,
     PG_COUNT
 };
@@ -34,6 +36,7 @@ static const ui_sidebar_item_t g_items[] = {
     { "Date & Time", 0, 0 },
     { "Mouse", 0, 0 },
     { "Sound", 0, 0 },
+    { "Display", 0, 0 },
     { "Network", 0, 0 }
 };
 
@@ -224,9 +227,29 @@ static void draw_page(const gfx_rect_t *page)
         r.x = page->x; r.y = (int16_t)(page->y + y); r.w = 72; r.h = g_m.button_h;
         ui_draw_button(&r, "Test", 0);
         break;
+    case PG_DISPLAY: {
+        gfx_info_t gi;
+        gfx_rect_t wa;
+        gfx_draw_header(page->x, page->y + y, "Display");
+        y += g_m.header_font_h + 8;
+        memset(&gi, 0, sizeof(gi));
+        gfx_get_info(&gi);
+        ui_get_work_area(&wa);
+        snprintf(line, sizeof(line), "Screen: %ux%u  %u bpp",
+                 (unsigned)gi.width, (unsigned)gi.height, (unsigned)gi.bpp);
+        gfx_draw_text(page->x, page->y + y, line);
+        y += 16;
+        snprintf(line, sizeof(line), "Work area: %d x %d", (int)wa.w, (int)wa.h);
+        gfx_draw_text(page->x, page->y + y, line);
+        y += 16;
+        snprintf(line, sizeof(line), "Origin: %d, %d", (int)wa.x, (int)wa.y);
+        gfx_draw_text(page->x, page->y + y, line);
+        break;
+    }
     default: {
         char path[128];
-        char method[24], addr[24];
+        char method[24], addr[24], ip[20];
+        sys_netif_info_t ni;
         gfx_draw_header(page->x, page->y + y, "Network");
         y += g_m.header_font_h + 8;
         crisp_config_path("network/iface", path, sizeof(path));
@@ -236,8 +259,25 @@ static void draw_page(const gfx_rect_t *page)
         snprintf(line, sizeof(line), "Method: %s", method[0] ? method : "(unset)");
         gfx_draw_text(page->x, page->y + y, line);
         y += 16;
-        snprintf(line, sizeof(line), "Address: %s", addr[0] ? addr : "(unset)");
+        snprintf(line, sizeof(line), "Saved: %s", addr[0] ? addr : "(unset)");
         gfx_draw_text(page->x, page->y + y, line);
+        y += 16;
+        memset(&ni, 0, sizeof(ni));
+        if (net_info(&ni) == 0) {
+            snprintf(line, sizeof(line), "Link: %s  %s",
+                     ni.present ? (ni.link ? "up" : "down") : "none",
+                     ni.up ? "iface up" : "iface down");
+            gfx_draw_text(page->x, page->y + y, line);
+            y += 16;
+            net_format_ip(ni.ip, ip, sizeof(ip));
+            snprintf(line, sizeof(line), "Live IP: %s", ni.ip ? ip : "(none)");
+            gfx_draw_text(page->x, page->y + y, line);
+            y += 16;
+            snprintf(line, sizeof(line), "DHCP: %s", ni.dhcp ? "bound" : "no");
+            gfx_draw_text(page->x, page->y + y, line);
+        } else {
+            gfx_draw_text(page->x, page->y + y, "Live status unavailable");
+        }
         y += 20;
         gfx_draw_text(page->x, page->y + y, "Use net / crisp-network");
         gfx_draw_text(page->x, page->y + y + 14, "to join and save links.");

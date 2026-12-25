@@ -105,6 +105,12 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
         return &g_icon_desktop;
     if (!strcmp(name, "crisp-gui-lab"))
         return &g_icon_gui_lab;
+    if (!strcmp(name, "terminal"))
+        return &g_icon_terminal;
+    if (!strcmp(name, "editor"))
+        return &g_icon_editor;
+    if (!strcmp(name, "monitor"))
+        return &g_icon_monitor;
     return &g_icon_app;
 }
 

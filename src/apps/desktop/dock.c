@@ -200,10 +200,11 @@ static void load_pins_once(void)
         return;
     g_npins = crisp_dock_load(g_pins, CRISP_DOCK_MAX);
     if (g_npins <= 0) {
-        strncpy(g_pins[0], "/bin/settings", CRISP_APP_PATH - 1);
+        strncpy(g_pins[0], "/bin/terminal", CRISP_APP_PATH - 1);
         strncpy(g_pins[1], "/bin/files", CRISP_APP_PATH - 1);
-        strncpy(g_pins[2], "/bin/crisp-gui-lab", CRISP_APP_PATH - 1);
-        g_npins = 3;
+        strncpy(g_pins[2], "/bin/editor", CRISP_APP_PATH - 1);
+        strncpy(g_pins[3], "/bin/settings", CRISP_APP_PATH - 1);
+        g_npins = 4;
         crisp_dock_save(g_pins, g_npins);
     }
     refresh_pin_avail();

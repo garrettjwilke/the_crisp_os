@@ -356,7 +356,7 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
         return 0;
     }
     if ((ev->mods & UI_MOD_CMD) && (ev->key == 'v' || ev->key == 'V')) {
-        char tmp[128];
+        char tmp[512];
         ui_clip_req_t req;
         uint16_t a = tf->sel, b = tf->cursor;
         int n;
@@ -379,7 +379,7 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
         }
         for (i = 0; i < (uint16_t)n && tf->len + 1 < tf->cap; i++) {
             uint16_t j;
-            if (tmp[i] < 0x20)
+            if (tmp[i] < 0x20 && tmp[i] != '\n' && tmp[i] != '\t')
                 continue;
             for (j = tf->len + 1; j > tf->cursor; j--)
                 tf->buf[j] = tf->buf[j - 1];
@@ -881,7 +881,7 @@ static int tv_cols_fit(const char *s, int len, int width)
     for (i = 0; i < len; i++) {
         int cw;
         if (s[i] == '\n')
-            return i;
+            return i + 1;
         cw = measure_body(s + i, 1, GFX_TEXT_NORMAL);
         if (acc + cw > width && i > 0)
             return last_sp >= 0 ? last_sp + 1 : i;
@@ -903,8 +903,6 @@ static int tv_line_count(const ui_textview_t *tv, int width)
             n = 1;
         i += n;
         if (i < (int)tv->len)
-            lines++;
-        if (tv->buf[i - 1] == '\n' && i < (int)tv->len)
             lines++;
     }
     return lines;
@@ -939,6 +937,41 @@ static int tv_index_at(const ui_textview_t *tv, int width, int x, int y, int inn
     return (int)tv->len;
 }
 
+static int tv_caret_line(const ui_textview_t *tv, int width)
+{
+    int i = 0, line = 0;
+    if (!tv->buf || tv->len == 0)
+        return 0;
+    while (i < (int)tv->len) {
+        int n = tv_cols_fit(tv->buf + i, (int)tv->len - i, width);
+        if (n <= 0)
+            n = 1;
+        if ((int)tv->cursor < i + n)
+            return line;
+        i += n;
+        line++;
+    }
+    return line;
+}
+
+static void tv_ensure_caret(ui_textview_t *tv, int width, int inner_h)
+{
+    int lh = tv_line_h();
+    int view = inner_h / lh;
+    int line;
+
+    if (view < 1)
+        view = 1;
+    line = tv_caret_line(tv, width);
+    if (line < tv->sb.pos)
+        tv->sb.pos = (int16_t)line;
+    if (line >= tv->sb.pos + view)
+        tv->sb.pos = (int16_t)(line - view + 1);
+    if (tv->sb.pos < 0)
+        tv->sb.pos = 0;
+    tv->scroll_y = tv->sb.pos * lh;
+}
+
 void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
 {
     gfx_rect_t box, sb, inner;
@@ -968,7 +1001,9 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
     if (tv->sb.step <= 0) tv->sb.step = 1;
     tv->scroll_y = tv->sb.pos * lh;
 
-    gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
+    /* Same paint recipe as ui_w_textfield_draw: fill, normal text, vline caret. */
+    gfx_fill_rect(box.x, box.y, box.w, box.h, GFX_PAT_WHITE);
+    gfx_frame_rect(box.x, box.y, box.w, box.h);
     a = tv->sel;
     b = tv->cursor;
     if (a > b) { uint16_t t = a; a = b; b = t; }
@@ -985,6 +1020,7 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
             if (draw_n > 0 && tv->buf[i + draw_n - 1] == '\n')
                 draw_n--;
             if (y + lh >= inner.y && y < inner.y + inner.h) {
+                int caret_here = 0;
                 if (draw_n > 0)
                     draw_body(inner.x, y, tv->buf + i, draw_n,
                               (tv->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
@@ -997,9 +1033,17 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
                         gfx_invert_rect(x0, y, x1 - x0, lh);
                     }
                 }
-                if ((tv->flags & UI_W_FOCUSED) && tv->caret_on &&
-                    (int)tv->cursor >= i && (int)tv->cursor <= i + n) {
-                    int cx = inner.x + measure_body(tv->buf + i, (int)tv->cursor - i, GFX_TEXT_NORMAL);
+                if (i >= (int)tv->len)
+                    caret_here = ((int)tv->cursor == (int)tv->len);
+                else if ((int)tv->cursor >= i && (int)tv->cursor < i + n)
+                    caret_here = 1;
+                else if ((int)tv->cursor == i + n &&
+                         (i + n >= (int)tv->len || tv->buf[i + n - 1] == '\n'))
+                    caret_here = 1;
+                if ((tv->flags & UI_W_FOCUSED) && tv->caret_on && caret_here) {
+                    int cx = inner.x + measure_body(tv->buf + i,
+                                                    (int)tv->cursor - i > draw_n ? draw_n : (int)tv->cursor - i,
+                                                    GFX_TEXT_NORMAL);
                     gfx_vline(cx, y, lh);
                 }
             }
@@ -1013,8 +1057,6 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
     }
 
     ui_draw_scrollbar(&sb, &tv->sb);
-    if ((tv->flags & UI_W_FOCUSED) && !(tv->flags & UI_W_DISABLED))
-        ui_w_focus_ring(r);
 }
 
 int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
@@ -1050,6 +1092,7 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
         tv->sel = tv->cursor;
         tv->dragging = 1;
         tv->caret_on = 1;
+        tv_ensure_caret(tv, inner.w, inner.h);
         return 1;
     }
     if (ev->type == UI_EV_MOUSE_MOVE && tv->dragging) {
@@ -1139,6 +1182,8 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
         tv->cursor = tf.cursor;
         tv->sel = tf.sel;
         tv->caret_on = tf.caret_on;
+        if (rc)
+            tv_ensure_caret(tv, inner.w, inner.h);
         return rc;
     }
 }
@@ -1246,6 +1291,383 @@ int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
         }
         if (ev->key == UI_KEY_ENTER || ev->key == '\n')
             return 2;
+    }
+    return 0;
+}
+
+/* ---- Terminal (VT100 cell grid, Terminus 8x14) ---- */
+
+#define TERM_FONT   GFX_FONT_TERMINUS_14
+#define TERM_CW     8
+#define TERM_CH     14
+
+int ui_w_term_fit(const gfx_rect_t *r, int *cols, int *rows)
+{
+    int c, rw;
+    if (!r)
+        return -1;
+    c = r->w / TERM_CW;
+    rw = r->h / TERM_CH;
+    if (c < 8) c = 8;
+    if (rw < 4) rw = 4;
+    if (c > UI_TERM_MAX_COLS) c = UI_TERM_MAX_COLS;
+    if (rw > UI_TERM_MAX_ROWS) rw = UI_TERM_MAX_ROWS;
+    if (cols) *cols = c;
+    if (rows) *rows = rw;
+    return 0;
+}
+
+void ui_w_term_reset(ui_term_t *t, int cols, int rows)
+{
+    int r, c;
+    if (!t)
+        return;
+    if (cols < 8) cols = 8;
+    if (rows < 4) rows = 4;
+    if (cols > UI_TERM_MAX_COLS) cols = UI_TERM_MAX_COLS;
+    if (rows > UI_TERM_MAX_ROWS) rows = UI_TERM_MAX_ROWS;
+    t->cols = (int16_t)cols;
+    t->rows = (int16_t)rows;
+    t->cx = 0;
+    t->cy = 0;
+    t->reverse = 0;
+    t->cursor_on = 1;
+    t->esc = 0;
+    t->esc_n = 0;
+    t->drawn = 0;
+    t->full_dirty = 1;
+    t->dirty_r0 = 0;
+    t->dirty_r1 = (uint8_t)(rows - 1);
+    t->drawn_cx = 0;
+    t->drawn_cy = 0;
+    for (r = 0; r < UI_TERM_MAX_ROWS; r++) {
+        for (c = 0; c < UI_TERM_MAX_COLS; c++) {
+            t->cells[r][c] = ' ';
+            t->rev[r][c] = 0;
+        }
+    }
+}
+
+static void term_mark_row(ui_term_t *t, int row)
+{
+    if (!t || t->full_dirty)
+        return;
+    if (row < 0)
+        row = 0;
+    if (row >= t->rows)
+        row = t->rows - 1;
+    if (t->dirty_r1 < t->dirty_r0) {
+        t->dirty_r0 = (uint8_t)row;
+        t->dirty_r1 = (uint8_t)row;
+        return;
+    }
+    if (row < t->dirty_r0)
+        t->dirty_r0 = (uint8_t)row;
+    if (row > t->dirty_r1)
+        t->dirty_r1 = (uint8_t)row;
+}
+
+static void term_scroll(ui_term_t *t)
+{
+    int r, c;
+    for (r = 1; r < t->rows; r++) {
+        for (c = 0; c < t->cols; c++) {
+            t->cells[r - 1][c] = t->cells[r][c];
+            t->rev[r - 1][c] = t->rev[r][c];
+        }
+    }
+    for (c = 0; c < t->cols; c++) {
+        t->cells[t->rows - 1][c] = ' ';
+        t->rev[t->rows - 1][c] = 0;
+    }
+    t->full_dirty = 1;
+}
+
+static void term_putc(ui_term_t *t, uint8_t ch)
+{
+    if (t->cx >= t->cols) {
+        t->cx = 0;
+        t->cy++;
+    }
+    if (t->cy >= t->rows) {
+        term_scroll(t);
+        t->cy = (int16_t)(t->rows - 1);
+    }
+    t->cells[t->cy][t->cx] = ch;
+    t->rev[t->cy][t->cx] = t->reverse;
+    term_mark_row(t, t->cy);
+    t->cx++;
+}
+
+static void term_csi(ui_term_t *t, uint8_t cmd)
+{
+    int n = t->esc_n > 0 ? t->esc_p[0] : 0;
+    int m = t->esc_n > 1 ? t->esc_p[1] : 0;
+    int r, c;
+    if (cmd == 'H' || cmd == 'f') {
+        int row = (n > 0 ? n : 1) - 1;
+        int col = (m > 0 ? m : 1) - 1;
+        if (row < 0) row = 0;
+        if (col < 0) col = 0;
+        if (row >= t->rows) row = t->rows - 1;
+        if (col >= t->cols) col = t->cols - 1;
+        t->cy = (int16_t)row;
+        t->cx = (int16_t)col;
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'A') {
+        term_mark_row(t, t->cy);
+        t->cy = (int16_t)(t->cy - (n > 0 ? n : 1));
+        if (t->cy < 0) t->cy = 0;
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'B') {
+        term_mark_row(t, t->cy);
+        t->cy = (int16_t)(t->cy + (n > 0 ? n : 1));
+        if (t->cy >= t->rows) t->cy = (int16_t)(t->rows - 1);
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'C') {
+        t->cx = (int16_t)(t->cx + (n > 0 ? n : 1));
+        if (t->cx >= t->cols) t->cx = (int16_t)(t->cols - 1);
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'D') {
+        t->cx = (int16_t)(t->cx - (n > 0 ? n : 1));
+        if (t->cx < 0) t->cx = 0;
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'J') {
+        for (r = 0; r < t->rows; r++)
+            for (c = 0; c < t->cols; c++) {
+                t->cells[r][c] = ' ';
+                t->rev[r][c] = 0;
+            }
+        t->cx = 0;
+        t->cy = 0;
+        t->full_dirty = 1;
+    } else if (cmd == 'K') {
+        for (c = t->cx; c < t->cols; c++) {
+            t->cells[t->cy][c] = ' ';
+            t->rev[t->cy][c] = 0;
+        }
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'm') {
+        if (n == 7)
+            t->reverse = 1;
+        else
+            t->reverse = 0;
+    } else if (cmd == 'l' && n == 25) {
+        t->cursor_on = 0;
+        term_mark_row(t, t->cy);
+    } else if (cmd == 'h' && n == 25) {
+        t->cursor_on = 1;
+        term_mark_row(t, t->cy);
+    }
+}
+
+void ui_w_term_feed(ui_term_t *t, const char *buf, int len)
+{
+    int i;
+    if (!t || !buf || len <= 0)
+        return;
+    for (i = 0; i < len; i++) {
+        uint8_t ch = (uint8_t)buf[i];
+        if (t->esc == 1) {
+            if (ch == '[') {
+                t->esc = 2;
+                t->esc_n = 0;
+                t->esc_p[0] = t->esc_p[1] = t->esc_p[2] = t->esc_p[3] = 0;
+            } else {
+                t->esc = 0;
+            }
+            continue;
+        }
+        if (t->esc == 2) {
+            if (ch == '?')
+                continue;
+            if (ch >= '0' && ch <= '9') {
+                if (t->esc_n == 0)
+                    t->esc_n = 1;
+                if (t->esc_n <= 4)
+                    t->esc_p[t->esc_n - 1] = (int16_t)(t->esc_p[t->esc_n - 1] * 10 + (ch - '0'));
+                continue;
+            }
+            if (ch == ';') {
+                if (t->esc_n < 4)
+                    t->esc_n++;
+                continue;
+            }
+            term_csi(t, ch);
+            t->esc = 0;
+            continue;
+        }
+        if (ch == 0x1b) {
+            t->esc = 1;
+            continue;
+        }
+        if (ch == '\r') {
+            term_mark_row(t, t->cy);
+            t->cx = 0;
+            continue;
+        }
+        if (ch == '\n') {
+            /* Match the console: LF returns to column 0 and advances a row. */
+            term_mark_row(t, t->cy);
+            t->cx = 0;
+            t->cy++;
+            if (t->cy >= t->rows) {
+                term_scroll(t);
+                t->cy = (int16_t)(t->rows - 1);
+            }
+            term_mark_row(t, t->cy);
+            continue;
+        }
+        if (ch == '\b' || ch == 0x7f) {
+            if (t->cx > 0) {
+                t->cx--;
+                t->cells[t->cy][t->cx] = ' ';
+                t->rev[t->cy][t->cx] = 0;
+            }
+            term_mark_row(t, t->cy);
+            continue;
+        }
+        if (ch == '\t') {
+            t->cx = (int16_t)((t->cx + 8) & ~7);
+            if (t->cx >= t->cols)
+                t->cx = (int16_t)(t->cols - 1);
+            term_mark_row(t, t->cy);
+            continue;
+        }
+        if (ch < 0x20)
+            continue;
+        if (ch > 0x7e)
+            ch = '?';
+        term_putc(t, ch);
+    }
+}
+
+static void term_draw_row(const gfx_rect_t *r, ui_term_t *t, int row)
+{
+    int col = 0;
+    gfx_fill_rect(r->x, r->y + row * TERM_CH, t->cols * TERM_CW, TERM_CH, GFX_PAT_WHITE);
+    while (col < t->cols) {
+        char s[UI_TERM_MAX_COLS + 1];
+        gfx_text_req_t req;
+        int start = col;
+        int n = 0;
+        int rev = t->rev[row][col] ? 1 : 0;
+        int cur = (t->cursor_on && row == t->cy && col == t->cx) ? 1 : 0;
+        uint32_t style;
+
+        /* Draw same-attribute runs so a row is a handful of blits, not one glyph at a time. */
+        while (col < t->cols && n < UI_TERM_MAX_COLS) {
+            int cell_rev = t->rev[row][col] ? 1 : 0;
+            int cell_cur = (t->cursor_on && row == t->cy && col == t->cx) ? 1 : 0;
+            uint8_t ch;
+            if (cell_rev != rev || cell_cur != cur)
+                break;
+            ch = t->cells[row][col];
+            s[n++] = (ch >= 32 && ch < 127) ? (char)ch : ' ';
+            col++;
+            if (cur)
+                break;
+        }
+        s[n] = '\0';
+        style = (rev ^ cur) ? (GFX_TEXT_INVERT | GFX_TEXT_OPAQUE) : GFX_TEXT_OPAQUE;
+        req.x = (int16_t)(r->x + start * TERM_CW);
+        req.y = (int16_t)(r->y + row * TERM_CH);
+        req.font_id = TERM_FONT;
+        req.len = (int16_t)n;
+        req.style = style;
+        req.text = s;
+        gfx_draw_text_ex(&req);
+    }
+}
+
+void ui_w_term_draw(const gfx_rect_t *r, ui_term_t *t)
+{
+    int row, r0, r1;
+    if (!r || !t || t->cols <= 0 || t->rows <= 0)
+        return;
+
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
+    r0 = 0;
+    r1 = t->rows - 1;
+    for (row = r0; row <= r1; row++)
+        term_draw_row(r, t, row);
+
+    t->drawn = 1;
+    t->full_dirty = 0;
+    t->dirty_r0 = 1;
+    t->dirty_r1 = 0;
+    t->drawn_cx = t->cx;
+    t->drawn_cy = t->cy;
+}
+
+int ui_w_term_key(ui_term_t *t, uint16_t key, uint16_t mods, char *out, int cap)
+{
+    (void)t;
+    if (!out || cap < 1)
+        return 0;
+    if (key == UI_KEY_ENTER || key == '\n' || key == '\r') {
+        out[0] = '\r';
+        return 1;
+    }
+    if (key == UI_KEY_BACK || key == 127) {
+        out[0] = 0x7f;
+        return 1;
+    }
+    if (key == UI_KEY_TAB) {
+        out[0] = '\t';
+        return 1;
+    }
+    if (key == UI_KEY_ESC) {
+        out[0] = 0x1b;
+        return 1;
+    }
+    if (cap >= 3 && key == UI_KEY_UP) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'A';
+        return 3;
+    }
+    if (cap >= 3 && key == UI_KEY_DOWN) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'B';
+        return 3;
+    }
+    if (cap >= 3 && key == UI_KEY_RIGHT) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'C';
+        return 3;
+    }
+    if (cap >= 3 && key == UI_KEY_LEFT) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'D';
+        return 3;
+    }
+    if (cap >= 3 && key == UI_KEY_HOME) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'H';
+        return 3;
+    }
+    if (cap >= 3 && key == UI_KEY_END) {
+        out[0] = 0x1b; out[1] = '['; out[2] = 'F';
+        return 3;
+    }
+    if (cap >= 4 && key == UI_KEY_DEL) {
+        out[0] = 0x1b; out[1] = '['; out[2] = '3'; out[3] = '~';
+        return 4;
+    }
+    if (cap >= 4 && key == UI_KEY_PGUP) {
+        out[0] = 0x1b; out[1] = '['; out[2] = '5'; out[3] = '~';
+        return 4;
+    }
+    if (cap >= 4 && key == UI_KEY_PGDN) {
+        out[0] = 0x1b; out[1] = '['; out[2] = '6'; out[3] = '~';
+        return 4;
+    }
+    if ((mods & UI_MOD_CTRL) && key >= 'a' && key <= 'z') {
+        out[0] = (char)(key - 'a' + 1);
+        return 1;
+    }
+    if ((mods & UI_MOD_CTRL) && key >= 'A' && key <= 'Z') {
+        out[0] = (char)(key - 'A' + 1);
+        return 1;
+    }
+    if (key >= 0x20 && key < 0x7f) {
+        out[0] = (char)key;
+        return 1;
     }
     return 0;
 }

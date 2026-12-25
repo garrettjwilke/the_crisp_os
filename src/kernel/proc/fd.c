@@ -8,6 +8,7 @@
 #include "netif.h"
 #include "kstring.h"
 #include "syscall.h"
+#include "pty.h"
 
 #define PIPE_MAX      8
 #define PIPE_BUF_SIZE 1024
@@ -165,6 +166,10 @@ static void fd_incref(proc_fd_t *f)
         pipe_ref(f->obj, f->pipe_wr);
     else if (f->kind == FD_SOCK)
         sock_ref(f->obj);
+    else if (f->kind == FD_PTYM)
+        pty_ref(f->obj, 1);
+    else if (f->kind == FD_PTYS)
+        pty_ref(f->obj, 0);
 }
 
 static void fd_decref(proc_fd_t *f)
@@ -177,6 +182,10 @@ static void fd_decref(proc_fd_t *f)
         pipe_unref(f->obj, f->pipe_wr);
     else if (f->kind == FD_SOCK)
         sock_close_fd(f->obj);
+    else if (f->kind == FD_PTYM)
+        pty_unref(f->obj, 1);
+    else if (f->kind == FD_PTYS)
+        pty_unref(f->obj, 0);
 }
 
 void fd_inherit(proc_t *child, proc_t *parent)

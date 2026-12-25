@@ -102,6 +102,14 @@ static void gui_push(uint16_t key, int up)
     g_guiq[g_gui_head].mods = kbd_mods();
     g_guiq[g_gui_head].up = up ? 1 : 0;
     g_gui_head = next;
+    /* Waiting GUI apps sleep up to a second. Wake them now or typing lags. */
+    if (ui_gui_active())
+        ui_wake_waiters();
+}
+
+int kbd_gui_pending(void)
+{
+    return g_gui_head != g_gui_tail;
 }
 
 static char mac_to_ascii(uint8_t keycode)
@@ -598,6 +606,10 @@ void kbd_poll_tick(void)
             g_rep_next_tick = now + KBD_REP_RATE;
         }
     }
+    /* Backup wake: if a key or queued GUI event is waiting, do not leave
+     * a sleeping app idle until the timeout. */
+    if (ui_gui_active())
+        ui_wake_ready_waiters();
 
     /* Foreground jobs may not be reading the keyboard; still catch serial Ctrl-C. */
     if (proc_has_foreground() && !tty_is_raw()) {

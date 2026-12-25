@@ -11,6 +11,7 @@
 #include "kstring.h"
 #include "net.h"
 #include "netif.h"
+#include "pty.h"
 
 /* Transitional hooks used by the in-kernel shell until /bin/sh takes over. */
 static const char *g_hook_in_buf;
@@ -81,6 +82,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             }
             return tty_read(buf, len);
         }
+        if (f->kind == FD_PTYM)
+            return pty_master_read(f->obj, buf, len);
+        if (f->kind == FD_PTYS)
+            return pty_slave_read(f->obj, buf, len);
         if (f->kind == FD_PIPE)
             return pipe_read(f->obj, buf, len);
         if (f->kind == FD_SOCK)
@@ -110,6 +115,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             fb_console_write(buf, len);
             return (int32_t)len;
         }
+        if (f->kind == FD_PTYM)
+            return pty_master_write(f->obj, buf, len);
+        if (f->kind == FD_PTYS)
+            return pty_slave_write(f->obj, buf, len);
         if (f->kind == FD_PIPE)
             return pipe_write(f->obj, buf, len);
         if (f->kind == FD_SOCK)
@@ -120,18 +129,46 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     }
 
     case SYS_OPEN: {
-        int vfd = vfs_open((const char *)(uintptr_t)a1, (int)a2);
-        if (vfd < 0)
-            return -1;
+        const char *path = (const char *)(uintptr_t)a1;
         int flags = (int)a2;
         int rd = ((flags & 3) != O_WRONLY);
         int wr = ((flags & 3) != O_RDONLY);
-        int ufd = fd_alloc(cur, FD_FILE, (int16_t)vfd, rd, wr, 0);
-        if (ufd < 0) {
-            vfs_close(vfd);
-            return -1;
+        if (path && (kstrcmp(path, "/dev/ptmx") == 0)) {
+            int idx = pty_open_master();
+            int ufd;
+            if (idx < 0)
+                return -1;
+            ufd = fd_alloc(cur, FD_PTYM, (int16_t)idx, 1, 1, 0);
+            if (ufd < 0) {
+                pty_unref(idx, 1);
+                return -1;
+            }
+            return ufd;
         }
-        return ufd;
+        if (path && kstrncmp(path, "/dev/pts/", 9) == 0) {
+            int idx = pty_index_from_name(path + 5);
+            int ufd;
+            if (idx < 0 || pty_open_slave(idx) != 0)
+                return -1;
+            ufd = fd_alloc(cur, FD_PTYS, (int16_t)idx, 1, 1, 0);
+            if (ufd < 0) {
+                pty_unref(idx, 0);
+                return -1;
+            }
+            return ufd;
+        }
+        {
+            int vfd = vfs_open(path, flags);
+            int ufd;
+            if (vfd < 0)
+                return -1;
+            ufd = fd_alloc(cur, FD_FILE, (int16_t)vfd, rd, wr, 0);
+            if (ufd < 0) {
+                vfs_close(vfd);
+                return -1;
+            }
+            return ufd;
+        }
     }
 
     case SYS_CLOSE:
@@ -223,6 +260,14 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return proc_spawn((const char *)(uintptr_t)a1, (int)a2,
                           (char **)(uintptr_t)a3, a4 != 0);
 
+    case SYS_SPAWNFD: {
+        const sys_spawnfd_t *rq = (const sys_spawnfd_t *)(uintptr_t)a1;
+        if (!rq)
+            return -1;
+        return proc_spawn_stdio(rq->path, rq->argc, rq->argv, rq->wait != 0,
+                                rq->in_fd, rq->out_fd, rq->err_fd);
+    }
+
     case SYS_GETENV: {
         const char *val = env_get((const char *)(uintptr_t)a1);
         char *out = (char *)(uintptr_t)a2;
@@ -246,8 +291,14 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return env_at((int)a1, kout, ENV_KEY_MAX, vout, ENV_VAL_MAX);
     }
 
-    case SYS_IOCTL:
+    case SYS_IOCTL: {
+        proc_fd_t *f = fd_get(cur, (int)a1);
+        if (f && f->kind == FD_PTYM)
+            return pty_ioctl(f->obj, 1, a2, a3);
+        if (f && f->kind == FD_PTYS)
+            return pty_ioctl(f->obj, 0, a2, a3);
         return tty_ioctl(a2, a3);
+    }
 
     case SYS_STATFS:
         return vfs_statfs((const char *)(uintptr_t)a1, (vfs_statfs_t *)(uintptr_t)a2);
@@ -387,7 +438,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
 
     case SYS_WAIT: {
         int status = 0;
-        int rc = proc_waitpid((int)a1, &status);
+        int rc = proc_waitpid((int)a1, &status, (int)a3);
         if (rc >= 0 && a2)
             *(int *)(uintptr_t)a2 = status;
         return rc;
@@ -429,7 +480,7 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
 
     case SYS_ISATTY: {
         proc_fd_t *f = fd_get(cur, (int)a1);
-        return (f && f->kind == FD_TTY) ? 1 : 0;
+        return (f && (f->kind == FD_TTY || f->kind == FD_PTYS || f->kind == FD_PTYM)) ? 1 : 0;
     }
 
     case SYS_PROCLIST: {
@@ -458,6 +509,30 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         }
         dst[pos] = '\0';
         return (int32_t)pos;
+    }
+
+    case SYS_PROCTAB: {
+        sys_procinfo_t *out = (sys_procinfo_t *)(uintptr_t)a1;
+        int max = (int)a2;
+        int n = 0;
+        int i;
+        if (!out || max <= 0)
+            return -1;
+        for (i = 0; i < PROC_MAX && n < max; i++) {
+            proc_t *pr = proc_get(i);
+            if (!pr || pr->state == PROC_UNUSED)
+                continue;
+            out[n].pid = pr->pid;
+            out[n].ppid = pr->ppid;
+            out[n].state = (uint8_t)pr->state;
+            out[n].pad = 0;
+            out[n].ticks = pr->ticks;
+            out[n].ram = kalloc_pid_bytes(pr->pid);
+            kstrncpy(out[n].name, pr->name, 15);
+            out[n].name[15] = '\0';
+            n++;
+        }
+        return n;
     }
 
     case SYS_MOUNTLIST: {

@@ -116,6 +116,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_poll_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT:
         return ui_wait_event((ui_event_t *)(uintptr_t)a1);
+    case API_UI_WAIT_EVENT_TO:
+        return ui_wait_event_timeout((ui_event_t *)(uintptr_t)a1, a2);
     case API_UI_WIN_SET_MENU:
         return ui_win_set_menu((int)a1, (const ui_menu_t *)(uintptr_t)a2,
                                (int)a3, a4);
@@ -458,6 +460,36 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return mouse_set_speed((int)a1);
     case API_MOUSE_GET_SPEED:
         return mouse_get_speed();
+
+    case API_UI_W_TERM_RESET:
+        ui_w_term_reset((ui_term_t *)(uintptr_t)a1, (int)a2, (int)a3);
+        return 0;
+    case API_UI_W_TERM_FEED: {
+        const ui_term_feed_t *rq = (const ui_term_feed_t *)(uintptr_t)a1;
+        if (!rq)
+            return -1;
+        ui_w_term_feed(rq->term, rq->buf, rq->len);
+        return 0;
+    }
+    case API_UI_W_TERM_DRAW:
+        ui_w_term_draw((const gfx_rect_t *)(uintptr_t)a1, (ui_term_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TERM_KEY: {
+        ui_term_key_t *rq = (ui_term_key_t *)(uintptr_t)a1;
+        if (!rq)
+            return -1;
+        return ui_w_term_key(rq->term, rq->key, rq->mods, rq->out, rq->cap);
+    }
+    case API_UI_W_TERM_FIT: {
+        ui_term_fit_t *rq = (ui_term_fit_t *)(uintptr_t)a1;
+        int cols = 0, rows = 0, rc;
+        if (!rq)
+            return -1;
+        rc = ui_w_term_fit(rq->r, &cols, &rows);
+        if (rq->cols) *rq->cols = (int16_t)cols;
+        if (rq->rows) *rq->rows = (int16_t)rows;
+        return rc;
+    }
 
     default:
         return -1;

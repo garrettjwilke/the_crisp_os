@@ -111,7 +111,7 @@ int main(int argc, char **argv)
     write_text_file(p,
         "# the crisp OS user MIME associations\n"
         "[Default Applications]\n"
-        "text/plain=/bin/edit\n"
+        "text/plain=/bin/editor\n"
         "text/x-shellscript=/bin/sh\n");
 
     snprintf(p, sizeof(p), "%s/Documents/welcome.txt", home_dir);

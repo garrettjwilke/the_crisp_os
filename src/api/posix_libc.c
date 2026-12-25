@@ -366,6 +366,25 @@ int crisp_spawn(const char *path, int argc, char **argv, int wait)
                      (uint32_t)(uintptr_t)argv, wait ? 1U : 0U);
 }
 
+int crisp_spawn_stdio(const char *path, int argc, char **argv, int wait,
+                      int in_fd, int out_fd, int err_fd)
+{
+    sys_spawnfd_t rq;
+    rq.path = path;
+    rq.argc = argc;
+    rq.argv = argv;
+    rq.wait = wait;
+    rq.in_fd = in_fd;
+    rq.out_fd = out_fd;
+    rq.err_fd = err_fd;
+    return sys_call1(SYS_SPAWNFD, (uint32_t)(uintptr_t)&rq);
+}
+
+int crisp_proc_list(sys_procinfo_t *out, int max)
+{
+    return sys_call2(SYS_PROCTAB, (uint32_t)(uintptr_t)out, (uint32_t)max);
+}
+
 int crisp_spawnp(const char *file, int argc, char **argv, int wait)
 {
     if (!file || !file[0]) return -1;

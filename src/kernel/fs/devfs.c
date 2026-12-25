@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "floppy.h"
 #include "gui.h"
+#include "pty.h"
 
 enum {
     DEV_INO_ROOT = 1,
@@ -19,6 +20,9 @@ enum {
     DEV_INO_FD0 = 6,
     DEV_INO_FD1 = 7,
     DEV_INO_DSP = 8,
+    DEV_INO_PTMX = 9,
+    DEV_INO_PTS_DIR = 10,
+    DEV_INO_PTS_BASE = 32,
     DEV_INO_BLK_BASE = 16
 };
 
@@ -72,6 +76,27 @@ static int devfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
         st->links = 1;
         return 0;
     }
+    if (kstrcmp(rel, "ptmx") == 0) {
+        st->ino = DEV_INO_PTMX;
+        st->mode = S_IFCHR | 0666U;
+        st->links = 1;
+        return 0;
+    }
+    if (kstrcmp(rel, "pts") == 0) {
+        st->ino = DEV_INO_PTS_DIR;
+        st->mode = S_IFDIR | 0755U;
+        st->links = 2;
+        return 0;
+    }
+    {
+        int pi = pty_index_from_name(rel);
+        if (pi >= 0) {
+            st->ino = (uint32_t)(DEV_INO_PTS_BASE + pi);
+            st->mode = S_IFCHR | 0620U;
+            st->links = 1;
+            return 0;
+        }
+    }
     if (kstrcmp(rel, "fd0") == 0 && floppy_present(0)) {
         st->ino = DEV_INO_FD0;
         st->mode = S_IFBLK | 0660U;
@@ -105,6 +130,16 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
     (void)mnt;
     if (rel[0] == '/')
         rel++;
+    if (kstrcmp(rel, "pts") == 0) {
+        if (index >= (uint32_t)PTY_MAX)
+            return -1;
+        out->ino = (uint32_t)(DEV_INO_PTS_BASE + index);
+        out->mode = S_IFCHR | 0620U;
+        out->size = 0;
+        out->name[0] = (char)('0' + index);
+        out->name[1] = '\0';
+        return 0;
+    }
     if (rel[0] != '\0')
         return -1;
 
@@ -120,9 +155,11 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         { "fd0",   DEV_INO_FD0,   S_IFBLK | 0660U },
         { "fd1",   DEV_INO_FD1,   S_IFBLK | 0660U },
         { "dsp",   DEV_INO_DSP,   S_IFCHR | 0666U },
+        { "ptmx",  DEV_INO_PTMX,  S_IFCHR | 0666U },
+        { "pts",   DEV_INO_PTS_DIR, S_IFDIR | 0755U },
     };
 
-    if (index < 7) {
+    if (index < 9) {
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
         out->size = 0;
@@ -130,7 +167,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         return 0;
     }
 
-    int bi = (int)(index - 7);
+    int bi = (int)(index - 9);
     blk_dev_t *b = blk_get(bi);
     if (!b)
         return -1;

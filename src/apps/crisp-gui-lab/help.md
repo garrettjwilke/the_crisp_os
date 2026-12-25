@@ -20,7 +20,7 @@
 
 - **Desktop** opens a full-screen `UI_WIN_DESKTOP` with a dithered wallpaper and masked icons. **Panel** opens a bottom `UI_WIN_PANEL` dock strip and shrinks the work area. **BitBlt** draws the same 16×16 icon with COPY/OR/XOR.
 
-- **Dialogs** opens Alert, Confirm, Open, Save, and Progress. Enter is the default action; Esc cancels.
+- **Dialogs** opens Alert, Confirm, Open, Save, Progress, and Prompt. Enter is the default action; Esc cancels. The Dialogs window also draws a small VT100 terminal widget sample.
 
 - **Clipboard** copies with `Cmd-C`, pastes with `Cmd-V`, and drags a fake file row onto the drop well. **Lab > Spawn Client** starts a second process that can paste or receive the drop.
 

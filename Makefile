@@ -82,6 +82,7 @@ KERNEL_C_SRCS := \
 	src/kernel/proc/proc.c \
 	src/kernel/proc/env.c \
 	src/kernel/proc/fd.c \
+	src/kernel/proc/pty.c \
 	src/kernel/proc/syscall.c \
 	src/kernel/api/dispatch.c \
 	src/kernel/api/rom.c \
@@ -338,7 +339,7 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard sr
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor,$*),32768,8192)
 
 # ---- Third-party ports (ports/<name>/) ----
 

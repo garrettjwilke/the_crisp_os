@@ -226,7 +226,7 @@ def main():
 
     fs.add_file(etc, 'mime.conf',
                 '# /etc/mime.conf - system MIME associations\n'
-                'text/plain=/bin/edit\n'
+                'text/plain=/bin/editor\n'
                 'text/x-shellscript=/bin/sh\n'
                 'application/x-crisp-exec=/bin/sh\n')
     fs.add_file(etc, 'motd',
