@@ -7,7 +7,6 @@
 
 int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
-    (void)a4;
     switch (num) {
     case API_VERSION:
         return CRISP_API_VERSION;
@@ -24,6 +23,25 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_move((int)a1, (int)a2, (int)a3);
     case API_UI_WIN_GET:
         return ui_win_get((int)a1, (ui_win_desc_t *)(uintptr_t)a2);
+    case API_UI_WIN_CONTENT:
+        return ui_win_content((int)a1, (gfx_rect_t *)(uintptr_t)a2);
+    case API_UI_WIN_RAISE:
+        return ui_win_raise((int)a1);
+    case API_UI_WIN_FRONT:
+        return ui_win_front();
+    case API_UI_WIN_BEGIN:
+        return ui_win_begin_draw((int)a1);
+    case API_UI_WIN_MORE:
+        return ui_win_more_draw((int)a1);
+    case API_UI_WIN_END:
+        ui_win_end_draw();
+        return 0;
+    case API_UI_WIN_ORDER:
+        return ui_win_order((int *)(uintptr_t)a1, (int)a2);
+    case API_UI_DRAW_BUTTON:
+        ui_draw_button((const gfx_rect_t *)(uintptr_t)a1,
+                       (const char *)(uintptr_t)a2, a3);
+        return 0;
     case API_UI_POLL_EVENT:
         return ui_poll_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT:
@@ -60,6 +78,33 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return 0;
     case API_GFX_MEASURE:
         return gfx_measure_text((const char *)(uintptr_t)a1);
+    case API_GFX_SET_CLIP: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_set_clip(r);
+        return 0;
+    }
+    case API_GFX_RESET_CLIP:
+        gfx_reset_clip();
+        return 0;
+    case API_GFX_INVERT: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_invert_rect(r->x, r->y, r->w, r->h);
+        return 0;
+    }
+    case API_GFX_BOX: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_box(r->x, r->y, r->w, r->h, a2, a3);
+        return 0;
+    }
+    case API_GFX_SEP:
+        gfx_separator((int)a1, (int)a2, (int)a3, a4);
+        return 0;
 
     case API_IPC_SEND:
         return ipc_send((uint16_t)a1, (const ipc_msg_t *)(uintptr_t)a2);

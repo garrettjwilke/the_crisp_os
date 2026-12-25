@@ -56,6 +56,32 @@ int gfx_measure_text(const char *s)
     return (int)api_call1(API_GFX_MEASURE, (uint32_t)(uintptr_t)s);
 }
 
+int gfx_set_clip(const gfx_rect_t *r)
+{
+    return (int)api_call1(API_GFX_SET_CLIP, (uint32_t)(uintptr_t)r);
+}
+
+int gfx_reset_clip(void)
+{
+    return (int)api_call0(API_GFX_RESET_CLIP);
+}
+
+int gfx_invert_rect(const gfx_rect_t *r)
+{
+    return (int)api_call1(API_GFX_INVERT, (uint32_t)(uintptr_t)r);
+}
+
+int gfx_box(const gfx_rect_t *r, uint32_t style, uint32_t fill)
+{
+    return (int)api_call3(API_GFX_BOX, (uint32_t)(uintptr_t)r, style, fill);
+}
+
+int gfx_separator(int x, int y, int len, uint32_t flags)
+{
+    return (int)api_call4(API_GFX_SEP, (uint32_t)x, (uint32_t)y,
+                          (uint32_t)len, flags);
+}
+
 int ui_init(void)
 {
     return (int)api_call0(API_UI_INIT);
@@ -84,6 +110,47 @@ int ui_win_move(int win, int x, int y)
 int ui_win_get(int win, ui_win_desc_t *out)
 {
     return (int)api_call2(API_UI_WIN_GET, (uint32_t)win, (uint32_t)(uintptr_t)out);
+}
+
+int ui_win_content(int win, gfx_rect_t *out)
+{
+    return (int)api_call2(API_UI_WIN_CONTENT, (uint32_t)win, (uint32_t)(uintptr_t)out);
+}
+
+int ui_win_raise(int win)
+{
+    return (int)api_call1(API_UI_WIN_RAISE, (uint32_t)win);
+}
+
+int ui_win_front(void)
+{
+    return (int)api_call0(API_UI_WIN_FRONT);
+}
+
+int ui_win_begin_draw(int win)
+{
+    return (int)api_call1(API_UI_WIN_BEGIN, (uint32_t)win);
+}
+
+int ui_win_more_draw(int win)
+{
+    return (int)api_call1(API_UI_WIN_MORE, (uint32_t)win);
+}
+
+int ui_win_end_draw(void)
+{
+    return (int)api_call0(API_UI_WIN_END);
+}
+
+int ui_win_order(int *ids, int max)
+{
+    return (int)api_call2(API_UI_WIN_ORDER, (uint32_t)(uintptr_t)ids, (uint32_t)max);
+}
+
+int ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
+{
+    return (int)api_call3(API_UI_DRAW_BUTTON, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)label, flags);
 }
 
 int ui_poll_event(ui_event_t *out)

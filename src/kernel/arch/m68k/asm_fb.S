@@ -204,13 +204,15 @@ blit14_inv:
 
 | void fb_vline_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y, uint32_t h)
 | Sets black pixels. Caller has already clipped.
+| d2 is callee-saved; -O2 callers keep window and loop state there.
 	.globl	fb_vline_asm
 fb_vline_asm:
-	movea.l	4(%sp),%a0
-	move.l	8(%sp),%d0		| stride
-	move.l	12(%sp),%d1		| x
-	move.l	16(%sp),%d2		| y
-	move.l	20(%sp),%a1		| h, saved in a1 after mul
+	move.l	%d2,-(%sp)
+	movea.l	8(%sp),%a0
+	move.l	12(%sp),%d0		| stride
+	move.l	16(%sp),%d1		| x
+	move.l	20(%sp),%d2		| y
+	movea.l	24(%sp),%a1		| h, saved in a1 after mul
 	move.w	%d2,%d2
 	mulu.w	%d0,%d2
 	adda.l	%d2,%a0
@@ -231,6 +233,7 @@ vl_loop:
 	subq.l	#1,%d2
 	bcc.s	vl_loop
 vl_done:
+	move.l	(%sp)+,%d2
 	rts
 
 | void fb_invert_rect_asm(uint8_t *base, uint32_t stride,

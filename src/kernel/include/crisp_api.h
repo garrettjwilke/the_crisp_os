@@ -34,6 +34,37 @@
 #define API_LOCK_RELEASE   19
 #define API_MOUSE_GET      20
 #define API_UI_WIN_GET     21
+#define API_GFX_SET_CLIP   22
+#define API_GFX_RESET_CLIP 23
+#define API_GFX_INVERT     24
+#define API_GFX_BOX        25
+#define API_GFX_SEP        26
+#define API_UI_WIN_CONTENT 27
+#define API_UI_DRAW_BUTTON 28
+#define API_UI_WIN_RAISE   29
+#define API_UI_WIN_FRONT   30
+#define API_UI_WIN_BEGIN   31
+#define API_UI_WIN_END     32
+#define API_UI_WIN_ORDER   33
+#define API_UI_WIN_MORE    34
+
+#define GFX_PAT_WHITE      0
+#define GFX_PAT_BLACK      1
+#define GFX_PAT_GRAY       2
+#define GFX_PAT_LTGRAY     3
+#define GFX_PAT_DKGRAY     4
+
+#define GFX_BOX_FRAME      0
+#define GFX_BOX_FILL       1
+#define GFX_BOX_DOUBLE     2
+#define GFX_BOX_INSET      3
+
+#define GFX_SEP_H          0
+#define GFX_SEP_V          1
+#define GFX_SEP_DOUBLE     2
+#define GFX_SEP_GRAY       4
+
+#define UI_BUTTON_PRESSED  1
 
 #define UI_EV_NONE     0
 #define UI_EV_REDRAW   1

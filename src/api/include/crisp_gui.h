@@ -19,6 +19,11 @@ int      gfx_hline(int x, int y, int w);
 int      gfx_vline(int x, int y, int h);
 int      gfx_draw_text(int x, int y, const char *s);
 int      gfx_measure_text(const char *s);
+int      gfx_set_clip(const gfx_rect_t *r);
+int      gfx_reset_clip(void);
+int      gfx_invert_rect(const gfx_rect_t *r);
+int      gfx_box(const gfx_rect_t *r, uint32_t style, uint32_t fill);
+int      gfx_separator(int x, int y, int len, uint32_t flags);
 
 int      ui_init(void);
 int      ui_shutdown(void);
@@ -26,6 +31,14 @@ int      ui_win_create(const ui_win_desc_t *desc);
 int      ui_win_destroy(int win);
 int      ui_win_move(int win, int x, int y);
 int      ui_win_get(int win, ui_win_desc_t *out);
+int      ui_win_content(int win, gfx_rect_t *out);
+int      ui_win_raise(int win);
+int      ui_win_front(void);
+int      ui_win_begin_draw(int win);
+int      ui_win_more_draw(int win);
+int      ui_win_end_draw(void);
+int      ui_win_order(int *ids, int max);
+int      ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags);
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
 

@@ -22,5 +22,9 @@
 #define UI_WIN_DEFAULT_H    180
 #define UI_FONT_W           8
 #define UI_FONT_H           15
+#define UI_CONTENT_MARGIN   10
+#define UI_BUTTON_H         20
+#define UI_BUTTON_PAD_X     12
+#define UI_BOX_PAD          6
 
 #endif /* THE_CRISP_UI_THEME_H */

@@ -2,9 +2,18 @@
  * the crisp kernel — resident 1-bit graphics engine (TRAP #1 gfx_*)
  */
 #include "gui.h"
+#include "ui_theme.h"
 #include "kstring.h"
 #include "rom.h"
 #include "font_terminus_8x14.h"
+
+static const uint8_t g_pats[5][8] = {
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
+    { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, /* black */
+    { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, /* 50% gray */
+    { 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 }, /* light gray */
+    { 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }  /* dark gray */
+};
 
 static fb_info_t  g_fb;
 static gfx_rect_t g_clip;
@@ -107,16 +116,50 @@ static void plot_pixel(int x, int y, int black)
         *p &= (uint8_t)~mask;
 }
 
+static void fill_pat_span(int x, int y, int w, uint8_t pat)
+{
+    uint8_t *row = g_fb.base + (uint32_t)y * g_fb.stride;
+    int x1 = x + w;
+
+    while (x < x1) {
+        int bx = x >> 3;
+        int bit = x & 7;
+        uint8_t mask;
+        int take = 8 - bit;
+        if (take > x1 - x)
+            take = x1 - x;
+        if (take == 8) {
+            row[bx] = pat;
+        } else {
+            mask = (uint8_t)((0xFFU >> bit) & (uint8_t)(0xFFU << (8 - bit - take)));
+            row[bx] = (uint8_t)((row[bx] & (uint8_t)~mask) | (pat & mask));
+        }
+        x += take;
+    }
+}
+
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
-    uint8_t byte = (pattern & 1U) ? 0xFFU : 0x00U;
+    uint8_t byte;
+    int row;
+    const uint8_t *pat;
+
     if (!g_fb.base || w <= 0 || h <= 0)
         return;
     if (!clip_span(&x, &y, &w, &h))
         return;
     cursor_lock();
-    fb_fill_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
-                     (uint32_t)w, (uint32_t)h, byte);
+    if (pattern <= GFX_PAT_BLACK) {
+        byte = pattern ? 0xFFU : 0x00U;
+        fb_fill_rect_asm(g_fb.base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                         (uint32_t)w, (uint32_t)h, byte);
+    } else {
+        if (pattern > GFX_PAT_DKGRAY)
+            pattern = GFX_PAT_GRAY;
+        pat = g_pats[pattern];
+        for (row = 0; row < h; row++)
+            fill_pat_span(x, y + row, w, pat[(y + row) & 7]);
+    }
     cursor_unlock();
 }
 
@@ -145,6 +188,46 @@ void gfx_frame_rect(int x, int y, int w, int h)
     gfx_hline(x, y + h - 1, w);
     gfx_vline(x, y, h);
     gfx_vline(x + w - 1, y, h);
+}
+
+void gfx_box(int x, int y, int w, int h, uint32_t style, uint32_t fill)
+{
+    if (w <= 0 || h <= 0)
+        return;
+    if (style == GFX_BOX_INSET) {
+        gfx_fill_rect(x, y, w, h, fill ? fill : GFX_PAT_LTGRAY);
+        gfx_frame_rect(x, y, w, h);
+        if (w > 2 && h > 2) {
+            gfx_hline(x + 1, y + 1, w - 2);
+            gfx_vline(x + 1, y + 1, h - 2);
+        }
+        return;
+    }
+    if (style == GFX_BOX_FILL || fill)
+        gfx_fill_rect(x, y, w, h, fill);
+    gfx_frame_rect(x, y, w, h);
+    if (style == GFX_BOX_DOUBLE && w > 4 && h > 4)
+        gfx_frame_rect(x + 2, y + 2, w - 4, h - 4);
+}
+
+void gfx_separator(int x, int y, int len, uint32_t flags)
+{
+    int gray = (flags & GFX_SEP_GRAY) != 0;
+    int dbl = (flags & GFX_SEP_DOUBLE) != 0;
+    int vert = (flags & GFX_SEP_V) != 0;
+    uint32_t pat = gray ? GFX_PAT_GRAY : GFX_PAT_BLACK;
+
+    if (len <= 0)
+        return;
+    if (vert) {
+        gfx_fill_rect(x, y, 1, len, pat);
+        if (dbl)
+            gfx_fill_rect(x + 2, y, 1, len, pat);
+    } else {
+        gfx_fill_rect(x, y, len, 1, pat);
+        if (dbl)
+            gfx_fill_rect(x, y + 2, len, 1, pat);
+    }
 }
 
 static void xor_pixel(int x, int y)
