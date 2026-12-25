@@ -904,6 +904,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--fonts") == 0)
+            open_test_window(WT_FONTS);
+        else if (strcmp(argv[i], "--richtext") == 0)
+            open_test_window(WT_RICHTEXT);
+    }
+
     for (;;) {
         if (ui_wait_event(&ev) <= 0)
             continue;
