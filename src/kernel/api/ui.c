@@ -20,14 +20,15 @@
 #define UI_PIECES_MAX 24
 
 /* Z-order layers (lower value = further back) */
-#define UI_LAYER_DESKTOP  0
-#define UI_LAYER_NORMAL   1
-#define UI_LAYER_PALETTE  2
-#define UI_LAYER_MODAL    3
-#define UI_LAYER_PANEL    4
-#define UI_LAYER_POPUP    5
-#define UI_LAYER_OVERLAY  6
-#define UI_LAYER_TOOLTIP  7
+#define UI_LAYER_DESKTOP    0
+#define UI_LAYER_NORMAL     1
+#define UI_LAYER_PALETTE    2
+#define UI_LAYER_MODAL      3
+#define UI_LAYER_PANEL      4
+#define UI_LAYER_POPUP      5
+#define UI_LAYER_OVERLAY    6
+#define UI_LAYER_SYS_MODAL  7
+#define UI_LAYER_TOOLTIP    8
 
 /* Armed title-bar button identifiers */
 #define BTN_NONE   0
@@ -126,6 +127,7 @@ static uint8_t layer_for_type(uint16_t type)
     case UI_WIN_TOAST:
     case UI_WIN_OVERLAY:
     case UI_WIN_FULLSCREEN: return UI_LAYER_OVERLAY;
+    case UI_WIN_SYS_MODAL:  return UI_LAYER_SYS_MODAL;
     case UI_WIN_TOOLTIP:    return UI_LAYER_TOOLTIP;
     default:                return UI_LAYER_NORMAL;
     }
@@ -143,7 +145,12 @@ static uint32_t default_flags_for_type(uint16_t type)
                UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
     case UI_WIN_MODAL:
         return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MOVABLE |
-               UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW | UI_WF_MODAL;
+               UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW |
+               UI_WF_MODAL | UI_WF_CRITICAL;
+    case UI_WIN_SYS_MODAL:
+        return UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MOVABLE |
+               UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW |
+               UI_WF_MODAL | UI_WF_SYS_CRITICAL | UI_WF_CONFINED;
     case UI_WIN_PALETTE:
         return UI_WF_TITLEBAR | UI_WF_SLIM_TITLE | UI_WF_CLOSE_BTN |
                UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_ACTIVATE;
@@ -289,12 +296,54 @@ static int win_is_top_of_layer(int win)
     return 0;
 }
 
+static int top_sys_critical_win(void)
+{
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized && (w->flags & UI_WF_SYS_CRITICAL))
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static int find_critical_child(int parent_win)
+{
+    int i;
+    if (parent_win <= 0)
+        return 0;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (w->used && !w->minimized &&
+            w->parent == (uint16_t)parent_win &&
+            (w->flags & (UI_WF_CRITICAL | UI_WF_MODAL)))
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static int win_is_dimmed(int win)
+{
+    int sys = top_sys_critical_win();
+    if (sys) {
+        ui_win_t *sw = win_get(sys);
+        ui_win_t *w = win_get(win);
+        if (!w || win == sys)
+            return 0;
+        if (sw && w->layer > sw->layer)
+            return 0;
+        return 1;
+    }
+    return find_critical_child(win) != 0;
+}
+
 static int top_modal_win(void)
 {
     int i;
     for (i = (int)g_order_n - 1; i >= 0; i--) {
         ui_win_t *w = &g_wins[g_order[i]];
-        if (w->used && !w->minimized && (w->flags & UI_WF_MODAL))
+        if (w->used && !w->minimized && (w->flags & UI_WF_MODAL) &&
+            !(w->flags & UI_WF_SYS_CRITICAL) && w->parent == 0)
             return (int)g_order[i] + 1;
     }
     return 0;
@@ -865,6 +914,9 @@ static void redraw_title_only(int win)
     for (p = 0; p < n; p++) {
         gfx_set_clip(&g_pieces[p]);
         draw_window(w, win, 0);
+        if (win_is_dimmed(win))
+            gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
+                         g_pieces[p].w, g_pieces[p].h);
         gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
                          g_pieces[p].w, g_pieces[p].h);
     }
@@ -931,6 +983,8 @@ static void expose_screen_rect(const gfx_rect_t *r)
     for (p = 0; p < n; p++) {
         gfx_set_clip(&desk[p]);
         gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_WHITE);
+        if (top_sys_critical_win())
+            gfx_dim_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
         gfx_present_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
     }
     gfx_reset_clip();
@@ -971,6 +1025,30 @@ static void raise_win_smart(int win)
         else
             post_redraw();
     }
+}
+
+/* Keep a critical modal paired immediately on top of its parent window */
+static void raise_with_pair(int win)
+{
+    ui_win_t *w = win_get(win);
+    int child;
+    if (!w)
+        return;
+    child = find_critical_child(win);
+    if (child) {
+        raise_win_smart(win);
+        raise_win_smart(child);
+        return;
+    }
+    if (w->parent && (w->flags & (UI_WF_CRITICAL | UI_WF_MODAL)) &&
+        !(w->flags & UI_WF_SYS_CRITICAL)) {
+        ui_win_t *pw = win_get(w->parent);
+        if (pw && !pw->minimized)
+            raise_win_smart(w->parent);
+        raise_win_smart(win);
+        return;
+    }
+    raise_win_smart(win);
 }
 
 static void post_redraw(void)
@@ -1349,11 +1427,18 @@ int ui_win_create(const ui_win_desc_t *desc)
             w->pid = cur->pid;
             w->type = desc->type;
             w->parent = desc->parent;
-            w->layer = layer_for_type(desc->type);
             if (desc->flags & UI_WF_CUSTOM)
                 w->flags = desc->flags;
             else
                 w->flags = default_flags_for_type(desc->type) | desc->flags;
+            if (w->flags & UI_WF_SYS_CRITICAL) {
+                w->layer = UI_LAYER_SYS_MODAL;
+            } else if (w->parent && (w->flags & (UI_WF_CRITICAL | UI_WF_MODAL))) {
+                ui_win_t *pw = win_get(w->parent);
+                w->layer = pw ? pw->layer : UI_LAYER_NORMAL;
+            } else {
+                w->layer = layer_for_type(desc->type);
+            }
             w->min_w = desc->min_w;
             w->min_h = desc->min_h;
             w->max_w = desc->max_w;
@@ -1375,7 +1460,22 @@ int ui_win_create(const ui_win_desc_t *desc)
 
             if (desc->title)
                 kstrncpy(w->title, desc->title, UI_TITLE_MAX);
+            if (w->parent && (w->flags & (UI_WF_CRITICAL | UI_WF_MODAL)) &&
+                !(w->flags & UI_WF_SYS_CRITICAL)) {
+                ui_win_t *pw = win_get(w->parent);
+                if (pw && !pw->minimized) {
+                    raise_win_smart(w->parent);
+                    damage_win(pw);
+                }
+            }
             order_insert_layer(i);
+            if (w->flags & UI_WF_SYS_CRITICAL) {
+                gfx_rect_t full;
+                full.x = 0; full.y = 0;
+                full.w = (int16_t)fb->width;
+                full.h = (int16_t)fb->height;
+                expose_screen_rect(&full);
+            }
             damage_win(w);
             if (!(w->flags & UI_WF_NO_ACTIVATE))
                 set_active_win(i + 1);
@@ -1390,8 +1490,11 @@ int ui_win_destroy(int win)
 {
     ui_win_t *w = win_get(win);
     proc_t *cur = proc_current();
+    fb_info_t *fb = gfx_fb();
     gfx_rect_t old_r;
     int was_vis;
+    int was_sys;
+    uint16_t parent_id;
     if (!w || !cur || w->pid != cur->pid)
         return -1;
     if (g_drag_win == win || g_resize_win == win) {
@@ -1405,13 +1508,31 @@ int ui_win_destroy(int win)
     if (g_flash_win == win) g_flash_win = 0;
     cancel_win_timers(win);
     was_vis = !w->minimized;
+    was_sys = (w->flags & UI_WF_SYS_CRITICAL) != 0;
+    parent_id = w->parent;
     win_damage_rect(w, &old_r);
     w->used = false;
     order_remove(win - 1);
-    if (was_vis)
+    if (was_sys) {
+        gfx_rect_t full;
+        full.x = 0; full.y = 0;
+        full.w = (int16_t)fb->width;
+        full.h = (int16_t)fb->height;
+        expose_screen_rect(&full);
+    } else if (was_vis) {
         expose_screen_rect(&old_r);
-    if (g_active_win == win)
-        set_active_win(find_next_activatable());
+    }
+    if (parent_id) {
+        ui_win_t *pw = win_get(parent_id);
+        if (pw && !pw->minimized)
+            damage_win(pw);
+    }
+    if (g_active_win == win) {
+        if (parent_id && win_get(parent_id) && !win_get(parent_id)->minimized)
+            set_active_win(parent_id);
+        else
+            set_active_win(find_next_activatable());
+    }
     post_redraw();
     return 0;
 }
@@ -1548,7 +1669,7 @@ static int win_minimize_internal(int win, int minimized)
     ui_event_t ev;
     gfx_rect_t old_r;
 
-    if (!w)
+    if (!w || (w->flags & UI_WF_MODAL))
         return -1;
     minimized = minimized ? 1 : 0;
     if (w->minimized == (uint8_t)minimized)
@@ -1592,7 +1713,7 @@ static int win_maximize_internal(int win, int maximized)
     ui_event_t ev;
     gfx_rect_t c;
 
-    if (!w)
+    if (!w || (w->flags & UI_WF_MODAL))
         return -1;
     maximized = maximized ? 1 : 0;
     if (w->maximized == (uint8_t)maximized)
@@ -1650,7 +1771,7 @@ static int win_shade_internal(int win, int shaded)
     int th;
     int bw;
 
-    if (!w)
+    if (!w || (w->flags & UI_WF_MODAL))
         return -1;
     th = win_title_h(w);
     if (th <= 0)
@@ -1799,9 +1920,18 @@ int ui_win_more_draw(int win)
 void ui_win_end_draw(void)
 {
     int p;
+    int dimmed = win_is_dimmed(g_draw_win);
     ui_win_t *w = win_get(g_draw_win);
 
-    /* Atomically present every drawn piece from backbuffer to live screen */
+    /* Apply API-wide dim veil if blocked by a critical modal, then present */
+    if (dimmed) {
+        gfx_set_origin(0, 0);
+        for (p = 0; p < g_piece_n; p++) {
+            gfx_set_clip(&g_pieces[p]);
+            gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
+                         g_pieces[p].w, g_pieces[p].h);
+        }
+    }
     for (p = 0; p < g_piece_n; p++) {
         gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
                          g_pieces[p].w, g_pieces[p].h);
@@ -2242,9 +2372,18 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (btn_changed) {
         if ((buttons & 1) && !(g_last_buttons & 1)) {
-            int pop = top_dismiss_win();
+            int sys = top_sys_critical_win();
+            int pop;
             int modal;
 
+            /* System-wide critical modal blocks ALL other windows and desktop */
+            if (sys && win != sys) {
+                flash_modal(sys);
+                g_last_buttons = buttons;
+                return;
+            }
+
+            pop = top_dismiss_win();
             /* Click outside a popup/overlay dismisses it */
             if (pop && win != pop) {
                 kmemset(&ev, 0, sizeof(ev));
@@ -2257,7 +2396,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 return;
             }
 
-            /* Modal blocks clicks on any lower-layer window */
+            /* Standalone (parentless) modal blocks clicks on lower layers */
             modal = top_modal_win();
             if (modal && win != modal) {
                 ui_win_t *mw = win_get(modal);
@@ -2271,9 +2410,21 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
             if (win) {
                 ui_win_t *w = win_get(win);
+                int crit = find_critical_child(win);
                 int btn;
+
+                /* Clicking a dimmed parent window raises it + its critical
+                 * modal together, focuses the modal, and blocks parent input! */
+                if (crit) {
+                    raise_with_pair(win);
+                    set_active_win(crit);
+                    flash_modal(crit);
+                    g_last_buttons = buttons;
+                    return;
+                }
+
                 if (w) {
-                    raise_win_smart(win);
+                    raise_with_pair(win);
                     if (!(w->flags & UI_WF_NO_ACTIVATE))
                         set_active_win(win);
 
@@ -2297,7 +2448,8 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         int dy = y - g_last_title_y;
                         if (dx < 0) dx = -dx;
                         if (dy < 0) dy = -dy;
-                        if (g_last_title_win == win &&
+                        if (!(w->flags & UI_WF_MODAL) &&
+                            g_last_title_win == win &&
                             (now - g_last_title_tick) <= 24U &&
                             dx <= 6 && dy <= 6 &&
                             g_title_dblclick != UI_DBLCLICK_NONE) {

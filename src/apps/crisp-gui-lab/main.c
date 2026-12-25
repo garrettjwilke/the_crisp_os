@@ -22,8 +22,11 @@ enum {
     WT_TOAST,
     WT_OVERLAY,
     WT_FULLSCREEN,
+    WT_SYS_MODAL,
     WT_COUNT
 };
+
+#define LAUNCHER_COUNT 9
 
 #define TIMER_TOAST_HIDE   1
 #define TIMER_TOOLTIP_HIDE 2
@@ -37,7 +40,8 @@ static const char *g_labels[WT_COUNT] = {
     "Tooltip",
     "Toast",
     "Overlay",
-    "Fullscreen"
+    "Fullscreen",
+    "Sys Modal"
 };
 
 static int g_main;
@@ -45,9 +49,11 @@ static int g_wins[WT_COUNT];
 static ui_metrics_t g_m;
 static ui_scrollbar_t g_doc_sb;
 static int g_pressed_btn = -1;
-static int g_modal_pressed = -1; /* 0 = OK, 1 = Cancel */
+static int g_modal_pressed = -1;    /* 0 = OK, 1 = Cancel */
+static int g_sysmodal_pressed = -1; /* 0 = OK, 1 = Cancel */
 static int g_btn_side = UI_TITLE_BTNS_LEFT;
 static int g_side_pressed;
+static int g_sys_btn_pressed;
 static char g_status[48] = "Ready (Q or Esc to quit)";
 
 static void set_status(const char *msg)
@@ -128,7 +134,7 @@ static void draw_main_window(void)
         gfx_draw_text(0, 0, "Window type testbed (click to open/raise):");
         gfx_separator(0, sep_top, c.w, GFX_SEP_GRAY);
 
-        for (i = 0; i < WT_COUNT; i++) {
+        for (i = 0; i < LAUNCHER_COUNT; i++) {
             gfx_rect_t br;
             uint32_t fl = (g_pressed_btn == i) ? UI_BUTTON_PRESSED : 0;
             if (g_wins[i] > 0)
@@ -198,12 +204,18 @@ static void draw_doc_window(void)
     ui_win_end_draw();
 }
 
-static void settings_side_btn_rect(const gfx_rect_t *c, gfx_rect_t *out)
+static void settings_btn_rects(const gfx_rect_t *c, gfx_rect_t *side_b, gfx_rect_t *sys_b)
 {
-    out->x = 0;
-    out->y = (int16_t)(c->h - g_m.button_h);
-    out->w = 160;
-    out->h = (int16_t)g_m.button_h;
+    int by = c->h - g_m.button_h;
+    side_b->x = 0;
+    side_b->y = (int16_t)by;
+    side_b->w = 122;
+    side_b->h = (int16_t)g_m.button_h;
+
+    sys_b->x = (int16_t)(side_b->w + g_m.pad);
+    sys_b->y = (int16_t)by;
+    sys_b->w = (int16_t)(c->w - sys_b->x);
+    sys_b->h = (int16_t)g_m.button_h;
 }
 
 static void draw_settings_window(void)
@@ -211,7 +223,7 @@ static void draw_settings_window(void)
     gfx_rect_t c;
     gfx_rect_t box;
     gfx_rect_t sw;
-    gfx_rect_t sb;
+    gfx_rect_t sb, sysb;
     int i;
     static const uint32_t pats[4] = {
         GFX_PAT_WHITE, GFX_PAT_LTGRAY, GFX_PAT_GRAY, GFX_PAT_DKGRAY
@@ -247,10 +259,12 @@ static void draw_settings_window(void)
             gfx_box(&sw, GFX_BOX_FILL, pats[i]);
         }
 
-        settings_side_btn_rect(&c, &sb);
+        settings_btn_rects(&c, &sb, &sysb);
         ui_draw_button(&sb,
-                       g_btn_side == UI_TITLE_BTNS_LEFT ? "Title btns: Left" : "Title btns: Right",
+                       g_btn_side == UI_TITLE_BTNS_LEFT ? "Btns: Left" : "Btns: Right",
                        g_side_pressed ? UI_BUTTON_PRESSED : 0);
+        ui_draw_button(&sysb, "Sys Modal",
+                       g_sys_btn_pressed ? UI_BUTTON_PRESSED : 0);
     } while (ui_win_more_draw(g_wins[WT_SETTINGS]));
     ui_win_end_draw();
 }
@@ -270,9 +284,9 @@ static void draw_modal_window(void)
     }
 
     do {
-        gfx_draw_text(0, 0, "Modal dialog blocks lower");
-        gfx_draw_text(0, 16, "windows. Click outside to");
-        gfx_draw_text(0, 32, "flash title bar.");
+        gfx_draw_text(0, 0, "App critical modal: dims &");
+        gfx_draw_text(0, 16, "blocks crisp-gui-lab only.");
+        gfx_draw_text(0, 32, "Other windows still work!");
         gfx_separator(0, c.h - 28, c.w, GFX_SEP_GRAY);
 
         modal_btn_rects(&c, &ok, &cancel);
@@ -281,6 +295,35 @@ static void draw_modal_window(void)
         ui_draw_button(&ok, "OK",
                        UI_BUTTON_DEFAULT | (g_modal_pressed == 0 ? UI_BUTTON_PRESSED : 0));
     } while (ui_win_more_draw(g_wins[WT_MODAL]));
+    ui_win_end_draw();
+}
+
+static void draw_sys_modal_window(void)
+{
+    gfx_rect_t c;
+    gfx_rect_t ok, cancel;
+
+    if (g_wins[WT_SYS_MODAL] <= 0)
+        return;
+    if (ui_win_begin_draw(g_wins[WT_SYS_MODAL]) != 0)
+        return;
+    if (ui_win_content(g_wins[WT_SYS_MODAL], &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+
+    do {
+        gfx_draw_text(0, 0, "System-wide critical modal:");
+        gfx_draw_text(0, 16, "Dims & blocks entire OS");
+        gfx_draw_text(0, 32, "(shutdown, reboot, updates).");
+        gfx_separator(0, c.h - 28, c.w, GFX_SEP_GRAY);
+
+        modal_btn_rects(&c, &ok, &cancel);
+        ui_draw_button(&cancel, "Cancel",
+                       g_sysmodal_pressed == 1 ? UI_BUTTON_PRESSED : 0);
+        ui_draw_button(&ok, "OK",
+                       UI_BUTTON_DEFAULT | (g_sysmodal_pressed == 0 ? UI_BUTTON_PRESSED : 0));
+    } while (ui_win_more_draw(g_wins[WT_SYS_MODAL]));
     ui_win_end_draw();
 }
 
@@ -444,8 +487,9 @@ static void draw_all(void)
         else if (ids[i] == g_wins[WT_POPUP])   draw_popup_window();
         else if (ids[i] == g_wins[WT_TOOLTIP]) draw_tooltip_window();
         else if (ids[i] == g_wins[WT_TOAST])   draw_toast_window();
-        else if (ids[i] == g_wins[WT_OVERLAY]) draw_overlay_window();
+        else if (ids[i] == g_wins[WT_OVERLAY])    draw_overlay_window();
         else if (ids[i] == g_wins[WT_FULLSCREEN]) draw_fullscreen_window();
+        else if (ids[i] == g_wins[WT_SYS_MODAL])  draw_sys_modal_window();
     }
 }
 
@@ -515,6 +559,13 @@ static void open_test_window(int wt)
         break;
     case WT_FULLSCREEN:
         d.type = UI_WIN_FULLSCREEN;
+        break;
+    case WT_SYS_MODAL:
+        d.type = UI_WIN_SYS_MODAL;
+        d.w = 260; d.h = 132;
+        d.x = (int16_t)((wa.w - d.w) / 2);
+        d.y = (int16_t)((wa.h - d.h) / 2);
+        d.title = "System Confirmation";
         break;
     default:
         return;
@@ -603,11 +654,21 @@ int main(int argc, char **argv)
         }
 
         if (ev.type == UI_EV_KEY) {
+            if (g_wins[WT_SYS_MODAL] > 0) {
+                if (ev.key == UI_KEY_ENTER) {
+                    close_win_id(g_wins[WT_SYS_MODAL]);
+                    set_status("Sys Modal: OK");
+                } else if (ev.key == UI_KEY_ESC) {
+                    close_win_id(g_wins[WT_SYS_MODAL]);
+                    set_status("Sys Modal: Cancelled");
+                }
+                continue;
+            }
             if (g_wins[WT_FULLSCREEN] > 0 && ev.key == UI_KEY_ESC) {
                 close_win_id(g_wins[WT_FULLSCREEN]);
                 continue;
             }
-            if (g_wins[WT_MODAL] > 0) {
+            if (g_wins[WT_MODAL] > 0 && ev.win == (uint16_t)g_wins[WT_MODAL]) {
                 if (ev.key == UI_KEY_ENTER) {
                     close_win_id(g_wins[WT_MODAL]);
                     set_status("Modal: OK (Enter)");
@@ -645,7 +706,7 @@ int main(int argc, char **argv)
             }
             if (ev.win == (uint16_t)g_main && ui_win_content(g_main, &c) == 0) {
                 g_pressed_btn = -1;
-                for (i = 0; i < WT_COUNT; i++) {
+                for (i = 0; i < LAUNCHER_COUNT; i++) {
                     gfx_rect_t br;
                     launcher_btn_rect(&c, i, &br);
                     if (gfx_rect_contains(&br, ev.x, ev.y)) {
@@ -665,13 +726,27 @@ int main(int argc, char **argv)
                     g_modal_pressed = 1;
                     ui_win_invalidate(g_wins[WT_MODAL], &cancel);
                 }
+            } else if (ev.win == (uint16_t)g_wins[WT_SYS_MODAL] &&
+                       ui_win_content(g_wins[WT_SYS_MODAL], &c) == 0) {
+                gfx_rect_t ok, cancel;
+                modal_btn_rects(&c, &ok, &cancel);
+                if (gfx_rect_contains(&ok, ev.x, ev.y)) {
+                    g_sysmodal_pressed = 0;
+                    ui_win_invalidate(g_wins[WT_SYS_MODAL], &ok);
+                } else if (gfx_rect_contains(&cancel, ev.x, ev.y)) {
+                    g_sysmodal_pressed = 1;
+                    ui_win_invalidate(g_wins[WT_SYS_MODAL], &cancel);
+                }
             } else if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
                        ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
-                gfx_rect_t sb;
-                settings_side_btn_rect(&c, &sb);
+                gfx_rect_t sb, sysb;
+                settings_btn_rects(&c, &sb, &sysb);
                 if (gfx_rect_contains(&sb, ev.x, ev.y)) {
                     g_side_pressed = 1;
                     ui_win_invalidate(g_wins[WT_SETTINGS], &sb);
+                } else if (gfx_rect_contains(&sysb, ev.x, ev.y)) {
+                    g_sys_btn_pressed = 1;
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &sysb);
                 }
             }
             continue;
@@ -679,10 +754,10 @@ int main(int argc, char **argv)
 
         if (ev.type == UI_EV_MOUSE_UP) {
             if (g_side_pressed && g_wins[WT_SETTINGS] > 0) {
-                gfx_rect_t sb;
+                gfx_rect_t sb, sysb;
                 g_side_pressed = 0;
                 if (ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
-                    settings_side_btn_rect(&c, &sb);
+                    settings_btn_rects(&c, &sb, &sysb);
                     if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
                         gfx_rect_contains(&sb, ev.x, ev.y)) {
                         g_btn_side = (g_btn_side == UI_TITLE_BTNS_LEFT)
@@ -690,6 +765,36 @@ int main(int argc, char **argv)
                         ui_set_title_btn_side(g_btn_side);
                     }
                     ui_win_invalidate(g_wins[WT_SETTINGS], &sb);
+                }
+            }
+            if (g_sys_btn_pressed && g_wins[WT_SETTINGS] > 0) {
+                gfx_rect_t sb, sysb;
+                g_sys_btn_pressed = 0;
+                if (ui_win_content(g_wins[WT_SETTINGS], &c) == 0) {
+                    settings_btn_rects(&c, &sb, &sysb);
+                    ui_win_invalidate(g_wins[WT_SETTINGS], &sysb);
+                    if (ev.win == (uint16_t)g_wins[WT_SETTINGS] &&
+                        gfx_rect_contains(&sysb, ev.x, ev.y))
+                        open_test_window(WT_SYS_MODAL);
+                }
+            }
+            if (g_sysmodal_pressed >= 0 && g_wins[WT_SYS_MODAL] > 0) {
+                int sp = g_sysmodal_pressed;
+                gfx_rect_t ok, cancel;
+                g_sysmodal_pressed = -1;
+                if (ui_win_content(g_wins[WT_SYS_MODAL], &c) == 0) {
+                    modal_btn_rects(&c, &ok, &cancel);
+                    if (sp == 0 && ev.win == (uint16_t)g_wins[WT_SYS_MODAL] &&
+                        gfx_rect_contains(&ok, ev.x, ev.y)) {
+                        close_win_id(g_wins[WT_SYS_MODAL]);
+                        set_status("Sys Modal: OK");
+                    } else if (sp == 1 && ev.win == (uint16_t)g_wins[WT_SYS_MODAL] &&
+                               gfx_rect_contains(&cancel, ev.x, ev.y)) {
+                        close_win_id(g_wins[WT_SYS_MODAL]);
+                        set_status("Sys Modal: Cancel");
+                    } else {
+                        ui_win_invalidate(g_wins[WT_SYS_MODAL], 0);
+                    }
                 }
             }
             if (g_pressed_btn >= 0) {

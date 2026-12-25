@@ -110,6 +110,7 @@
 #define UI_WIN_FULLSCREEN  8
 #define UI_WIN_DESKTOP     9
 #define UI_WIN_PANEL       10
+#define UI_WIN_SYS_MODAL   11
 
 /* Composable window chrome and behavior flags */
 #define UI_WF_CUSTOM          (1UL << 0)
@@ -130,6 +131,8 @@
 #define UI_WF_CLICK_THROUGH   (1UL << 15)
 #define UI_WF_NO_MARGIN       (1UL << 16)
 #define UI_WF_CONFINED        (1UL << 17)
+#define UI_WF_CRITICAL        (1UL << 18) /* blocks & dims parent window, stays paired with it */
+#define UI_WF_SYS_CRITICAL    (1UL << 19) /* blocks & dims entire system */
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1

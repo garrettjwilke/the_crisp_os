@@ -31,6 +31,7 @@ void     gfx_outline_hide(void);
 void     gfx_hline(int x, int y, int w);
 void     gfx_vline(int x, int y, int h);
 void     gfx_invert_rect(int x, int y, int w, int h);
+void     gfx_dim_rect(int x, int y, int w, int h);
 void     gfx_draw_text(int x, int y, const char *s, int invert);
 int      gfx_measure_text(const char *s);
 int      gfx_font_height(void);

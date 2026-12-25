@@ -405,6 +405,46 @@ void gfx_invert_rect(int x, int y, int w, int h)
         cursor_unshield(sh);
 }
 
+/* Overlay a light-gray dither veil over a rect (used to dim blocked windows) */
+void gfx_dim_rect(int x, int y, int w, int h)
+{
+    int sh = 0;
+    int row;
+    uint8_t *base = draw_base();
+    const uint8_t *pat = g_pats[GFX_PAT_LTGRAY];
+
+    if (!base || w <= 0 || h <= 0)
+        return;
+    x += g_ox;
+    y += g_oy;
+    if (!clip_span(&x, &y, &w, &h))
+        return;
+    if (!g_back)
+        sh = cursor_shield_rect(x, y, w, h);
+    for (row = 0; row < h; row++) {
+        uint8_t *dst = base + (uint32_t)(y + row) * g_fb.stride;
+        uint8_t p = pat[(y + row) & 7];
+        int cx = x;
+        int x1 = x + w;
+        while (cx < x1) {
+            int bx = cx >> 3;
+            int bit = cx & 7;
+            int take = 8 - bit;
+            if (take > x1 - cx)
+                take = x1 - cx;
+            if (take == 8) {
+                dst[bx] |= p;
+            } else {
+                uint8_t mask = (uint8_t)((0xFFU >> bit) & (uint8_t)(0xFFU << (8 - bit - take)));
+                dst[bx] |= (uint8_t)(p & mask);
+            }
+            cx += take;
+        }
+    }
+    if (!g_back)
+        cursor_unshield(sh);
+}
+
 static void copy_row_span(uint8_t *dst_row, const uint8_t *src_row, int x, int w)
 {
     int x1 = x + w;
