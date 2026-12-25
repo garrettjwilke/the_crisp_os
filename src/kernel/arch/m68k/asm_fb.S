@@ -735,6 +735,97 @@ bg8_done:
 	move.l	(%sp)+,%d2
 	rts
 
+| void fb_blit_glyph8_shifted_asm(uint8_t *dst, uint32_t stride, const uint8_t *rows,
+|                                 uint32_t height, uint32_t width, uint32_t shift,
+|                                 uint32_t mode)
+| Narrow shifted glyph blitter (row_bytes == 1, width <= 8, shift <= 7).
+| Touches at most 2 bytes per scanline. mode: 0=trans, 1=invert, 2=opaque.
+	.globl	fb_blit_glyph8_shifted_asm
+fb_blit_glyph8_shifted_asm:
+	movem.l	%d2-%d7,-(%sp)
+	movea.l	28(%sp),%a0		| dst
+	move.l	32(%sp),%d7		| stride
+	movea.l	36(%sp),%a1		| rows (uint8_t *)
+	move.l	40(%sp),%d6		| height
+	move.l	44(%sp),%d5		| width (1..8)
+	move.l	48(%sp),%d4		| shift (0..7)
+	move.l	52(%sp),%d3		| mode
+	tst.l	%d6
+	beq	bg8s_done
+	tst.l	%d5
+	beq	bg8s_done
+
+	| 16-bit mask in d2: ((0xFFFF << (16 - width)) >> shift)
+	moveq	#16,%d0
+	sub.l	%d5,%d0
+	moveq	#-1,%d2
+	lsl.w	%d0,%d2
+	lsr.w	%d4,%d2			| d2.w = pixel mask
+
+	subq.w	#1,%d6
+	tst.l	%d3
+	bne.s	bg8s_opaq_prep
+
+	| Transparent (OR ink bits)
+bg8s_trans:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,%d0
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	or.b	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_trans
+	bra.s	bg8s_done
+
+bg8s_opaq_prep:
+	move.w	%d2,%d5
+	not.w	%d5			| d5.w = keep mask
+	cmpi.l	#1,%d3
+	beq.s	bg8s_inv
+
+	| Opaque (mode 2)
+bg8s_opaq:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,%d0
+	and.b	%d5,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	move.w	%d5,%d1
+	lsr.w	#8,%d1
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_opaq
+	bra.s	bg8s_done
+
+	| Inverted opaque (mode 1)
+bg8s_inv:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	not.w	%d0
+	and.w	%d2,%d0
+	and.b	%d5,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	move.w	%d5,%d1
+	lsr.w	#8,%d1
+	and.b	%d1,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_inv
+
+bg8s_done:
+	movem.l	(%sp)+,%d2-%d7
+	rts
+
 | void fb_blit_glyph32_asm(uint8_t *dst, uint32_t stride, const uint32_t *rows,
 |                          uint32_t height, uint32_t width, uint32_t shift,
 |                          uint32_t mode)

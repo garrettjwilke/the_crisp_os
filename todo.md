@@ -44,10 +44,10 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - Fast `BitBlt` with arbitrary bit-shift alignment and modes (`COPY`, `OR`, `XOR`, `AND`, `BIC`).
   - Clipping rectangle stack & dirty-rectangle tracking (only redraw what changed).
   - Fast horizontal/vertical/Bresenham lines, filled/framed rectangles, rounded rectangles, 8×8 fill patterns & dithering.
-- [ ] **Shared Font Engine**:
-  - Read **Chicago 12** and **Geneva 9/12** proportional fonts directly from the Mac ROM (zero RAM cost!) for UI chrome, menus, and buttons.
-  - Built-in **Terminus** monospace font (8×14 and optional 6×12) for terminals and code editors.
-  - Unified `gfx_draw_text()` and `gfx_measure_text()` with clipping.
+- [x] **Shared Font Engine**:
+  - Read **Chicago 12**, **Geneva 9/12**, and **Monaco 9** directly from the Mac ROM (zero kernel binary cost!), plus built-in **Terminus 8×14 / 6×12** and 21 on-demand CC0/open-source `.cfnt` fonts in `/etc/fonts/` (64 KB LRU cache).
+  - Semantic UI font roles (`UI_FONT_BODY` = Geneva 9, `UI_FONT_HEADER` = Geneva 12, `UI_FONT_CHROME` = Chicago 12, `UI_FONT_MONO` = Monaco 9).
+  - Unified `gfx_draw_text*()` and `gfx_measure_text*()` with clipping and styles.
 - [x] **Hardware-synced Mouse Cursor**: VBL-synced cursor save/restore under mouse driver control so apps never fight over cursor drawing.
 
 #### B. Window Manager, Window Types & Event System (`ui_*`)
@@ -70,22 +70,19 @@ Before building a desktop environment or any GUI apps, we must design and build 
 
 #### C. Fast Text Engine, Scrolling & Rich Text Rendering (`text_*` / `rt_*`)
 > Text drawing, scrolling, and resize redraws are the #1 performance bottleneck on a 7.83 MHz 68000 / 16 MHz 68020 1-bit display. Designing text and scrolling for speed from day one ensures Terminal, Editor, Help, Files, and Readers feel instant.
-- [ ] **68k ASM fast text blitting**:
-  - Byte/longword-aligned fast path for monospace (**Terminus** 8×14 = 1 byte wide → zero bit-shift when aligned to 8px columns).
-  - Proportional fast path (**Chicago 12**, **Geneva 9/12** from Mac ROM) with early horizontal/vertical clip rejection before glyph loops.
-  - **Opaque text drawing mode** (writes foreground + background bits in one pass) to avoid separate `gfx_fill_rect` clears — halves framebuffer writes and eliminates flicker.
-  - Optional tiny reusable **1-line scratch strip** (~1–4 KB) for flicker-free text/caret updates without per-window backing stores.
-- [ ] **Hardware-speed scrolling (`gfx_scroll_rect`)**:
-  - Shift already-rendered pixels inside a viewport using word/longword-aligned 68k ASM `BitBlt`, then **only redraw the newly exposed strip** (`|dy|` or `|dx|` pixels) instead of repainting the whole window.
+- [x] **68k ASM fast text blitting**:
+  - Byte-aligned 8px (`fb_blit_glyph8_aligned_asm`), narrow 2-byte shifted (`fb_blit_glyph8_shifted_asm`), 16px shifted (`fb_blit_glyph16_asm`), 24px wide (`fb_blit_glyph32_asm`), and 6×12 TTY (`fb_blit_glyph6x12_asm`) ASM fast paths with early horizontal/vertical clip rejection.
+  - **Opaque & inverted text drawing modes** (single-pass foreground + background writes) and algorithmic bold, italic, underline, strikethrough, and dithered dim styles.
+- [x] **Hardware-speed scrolling (`gfx_scroll_rect` + `ui_win_begin_scroll`)**:
+  - Shift already-rendered pixels inside a viewport using word/longword-aligned 68k ASM `fb_copy_rect_asm`, then **only redraw the newly exposed strip** (`rt_scroll`) and flush only the touched dirty rect.
   - Event coalescing: merge consecutive scroll/resize/redraw events per 60 Hz VBL frame so the 68000 never falls behind queuing stale repaints.
-- [ ] **Fast window resize & text reflow**:
-  - **Line-wrap / offset cache**: cache wrapped line breaks per paragraph/width and re-wrap lazily (visible viewport first, or dirty paragraphs only) so resizing a window with a large document stays snappy.
-  - **Dirty-rect partial redraws** (`ui_win_invalidate(win, &rect)`): typing a character, moving the caret, or updating selection only redraws the affected line/cell.
-  - Support classic **outline/rubber-band resize** (zero reflow cost during drag) with optional VBL-throttled live resize for fast 68020 builds.
+- [x] **Fast window resize & text reflow**:
+  - **Line-wrap / offset cache** (`rt_layout()`): caches wrapped lines by width and skips work when unchanged.
+  - **Dirty-rect partial redraws** (`ui_win_invalidate`) and **68k ASM incremental XOR selection** (`rt_select_update` via `fb_invert_rect_asm` + tight dirty-rect present).
+  - Classic **outline/rubber-band resize** (zero reflow cost during drag).
 - [ ] **Rich Text Model & Renderer (`rt_*`)**:
-  - Lightweight flat span/run representation (no heavy DOM tree, safe in 4 MB RAM): font choice (proportional UI vs monospace), **bold** (1px smear or bold face), *italic* (1px shear), underline, strikethrough, inverted/highlight badges, and dithered muted text.
-  - Block-level layout: headings, word-wrapped paragraphs, bullet/numbered lists, callouts/blockquotes, horizontal rules, code blocks, clickable inline links (hover + focus), and inline icons/bitmaps.
-  - Shared selection, copy-to-clipboard, caret navigation, and incremental search highlighting — powering GUI `crisp-help`, Markdown/wiki/book reader, rich notes, chat/IRC logs, and simple web/gopher views.
+  - [x] Flat span/run representation (zero per-span heap allocations): mixed fonts per line with baseline alignment, **bold**, *italic*, underline, strikethrough, inverted badges, dithered dim text, headings (H1–H3), word-wrapped paragraphs, bullet lists, blockquotes, horizontal rules, code blocks, clickable inline links, and 68k ASM XOR drag selection.
+  - [ ] Remaining: copy-to-clipboard (Phase 6 clipboard), keyboard caret navigation, incremental search highlighting, hover link highlight, and inline icons/bitmaps.
 
 #### D. Shared Widget Toolkit, Navigation & Layout (`ui_w_*`)
 - [ ] **Layout & resize helpers**: lightweight rect-carving helpers (`ui_rect_split_top/bottom/left/right`, inset/margin/gap, anchor rules) so resizable windows reflow toolbars, sidebars, status bars, and content panes cleanly with zero heap overhead.

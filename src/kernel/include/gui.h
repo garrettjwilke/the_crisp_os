@@ -18,6 +18,8 @@ void     gfx_present_rect(int x, int y, int w, int h);
 void     gfx_present_all(void);
 void     gfx_queue_present(int x, int y, int w, int h);
 void     gfx_flush_present(void);
+void     gfx_dirty_begin(void);
+int      gfx_dirty_end(gfx_rect_t *out);
 void     gfx_clear(uint32_t pattern);
 void     gfx_set_clip(const gfx_rect_t *r);
 void     gfx_reset_clip(void);

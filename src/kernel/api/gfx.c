@@ -30,6 +30,53 @@ static int        g_clip_sp;
 static int        g_ox;
 static int        g_oy;
 static int        g_font_id = UI_FONT_BODY;
+static int        g_dirty_track;
+static int        g_dirty_has;
+static int        g_dirty_x0;
+static int        g_dirty_y0;
+static int        g_dirty_x1;
+static int        g_dirty_y1;
+
+void gfx_dirty_begin(void)
+{
+    g_dirty_track = 1;
+    g_dirty_has = 0;
+}
+
+int gfx_dirty_end(gfx_rect_t *out)
+{
+    int had = g_dirty_has;
+    g_dirty_track = 0;
+    g_dirty_has = 0;
+    if (had && out) {
+        out->x = (int16_t)g_dirty_x0;
+        out->y = (int16_t)g_dirty_y0;
+        out->w = (int16_t)(g_dirty_x1 - g_dirty_x0);
+        out->h = (int16_t)(g_dirty_y1 - g_dirty_y0);
+    }
+    return had;
+}
+
+static inline void dirty_touch(int x, int y, int w, int h)
+{
+    int x1, y1;
+    if (!g_dirty_track || w <= 0 || h <= 0)
+        return;
+    x1 = x + w;
+    y1 = y + h;
+    if (!g_dirty_has) {
+        g_dirty_x0 = x;
+        g_dirty_y0 = y;
+        g_dirty_x1 = x1;
+        g_dirty_y1 = y1;
+        g_dirty_has = 1;
+    } else {
+        if (x < g_dirty_x0) g_dirty_x0 = x;
+        if (y < g_dirty_y0) g_dirty_y0 = y;
+        if (x1 > g_dirty_x1) g_dirty_x1 = x1;
+        if (y1 > g_dirty_y1) g_dirty_y1 = y1;
+    }
+}
 
 /* Active draw target: offscreen backbuffer when enabled, else live framebuffer */
 static inline uint8_t *draw_base(void)
@@ -394,6 +441,7 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
     y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
+    dirty_touch(x, y, w, h);
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
     if (pattern <= GFX_PAT_BLACK) {
@@ -426,6 +474,7 @@ void gfx_vline(int x, int y, int h)
     y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
+    dirty_touch(x, y, w, h);
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
     fb_vline_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y, (uint32_t)h);
@@ -504,6 +553,7 @@ void gfx_invert_rect(int x, int y, int w, int h)
     y += g_oy;
     if (!clip_span(&x, &y, &w, &h))
         return;
+    dirty_touch(x, y, w, h);
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
     fb_invert_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
@@ -550,6 +600,7 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
     h = r->h;
     if (!clip_span(&x, &y, &w, &h))
         return;
+    dirty_touch(x, y, w, h);
 
     cw = w - (dx < 0 ? -dx : dx);
     ch = h - (dy < 0 ? -dy : dy);
@@ -978,6 +1029,12 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
         y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
         return;
 
+    {
+        int tx = x0, ty = y, ttw = tw, tth = th;
+        if (clip_span(&tx, &ty, &ttw, &tth))
+            dirty_touch(tx, ty, ttw, tth);
+    }
+
     if (!g_back)
         sh = cursor_shield_rect(x0, y, tw, th);
 
@@ -1016,6 +1073,14 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
             if (!styled && f->row_bytes == 1 && draw_w == 8 && shift == 0) {
                 fb_blit_glyph8_aligned_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
                                            gsrc, g_fb.stride, (uint32_t)th, mode);
+                x += adv;
+                continue;
+            }
+            if (!styled && f->row_bytes == 1 && draw_w <= 8 &&
+                bx + 1 < (int)g_fb.stride) {
+                fb_blit_glyph8_shifted_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
+                                           g_fb.stride, gsrc, (uint32_t)th,
+                                           (uint32_t)draw_w, (uint32_t)shift, mode);
                 x += adv;
                 continue;
             }

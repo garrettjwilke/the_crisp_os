@@ -125,6 +125,9 @@ void fb_blit_glyph6x12_asm(uint8_t *row_base, const uint8_t *glyph12,
                            uint32_t stride, uint32_t x, uint32_t invert);
 void fb_blit_glyph8_aligned_asm(uint8_t *dst, const uint8_t *rows, uint32_t stride,
                                 uint32_t height, uint32_t mode);
+void fb_blit_glyph8_shifted_asm(uint8_t *dst, uint32_t stride, const uint8_t *rows,
+                                uint32_t height, uint32_t width, uint32_t shift,
+                                uint32_t mode);
 void fb_blit_glyph32_asm(uint8_t *dst, uint32_t stride, const uint32_t *rows,
                          uint32_t height, uint32_t width, uint32_t shift,
                          uint32_t mode);

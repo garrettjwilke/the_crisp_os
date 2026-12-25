@@ -2155,6 +2155,7 @@ int ui_win_begin_scroll(int win)
         g_piece_n = 0;
         return -1;
     }
+    gfx_dirty_begin();
     return 0;
 }
 
@@ -2186,9 +2187,16 @@ void ui_win_end_draw(void)
         }
     }
     /* Queue drawn pieces for single atomic frame commit */
-    for (p = 0; p < g_piece_n; p++) {
-        gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
-                          g_pieces[p].w, g_pieces[p].h);
+    if (g_draw_preserve) {
+        gfx_rect_t dirty_r;
+        if (gfx_dirty_end(&dirty_r)) {
+            gfx_queue_present(dirty_r.x, dirty_r.y, dirty_r.w, dirty_r.h);
+        }
+    } else {
+        for (p = 0; p < g_piece_n; p++) {
+            gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                              g_pieces[p].w, g_pieces[p].h);
+        }
     }
     if (w) {
         w->dirty_on = 0;
