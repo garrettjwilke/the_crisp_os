@@ -1037,12 +1037,13 @@ int main(int argc, char **argv)
             rt_win_layout(&c, &box_r, &view_r, &sb_r);
             if (ui_scrollbar_event(&sb_r, &g_rt_sb, &ev)) {
                 if (g_rt_sb.pos != old_pos) {
-                    if (ui_win_begin_draw(g_wins[WT_RICHTEXT]) == 0) {
-                        do {
-                            rt_scroll(&g_rt_doc, &view_r, old_pos, g_rt_sb.pos);
-                            ui_draw_scrollbar(&sb_r, &g_rt_sb);
-                        } while (ui_win_more_draw(g_wins[WT_RICHTEXT]));
+                    if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
+                        rt_scroll(&g_rt_doc, &view_r, old_pos, g_rt_sb.pos);
+                        ui_draw_scrollbar(&sb_r, &g_rt_sb);
                         ui_win_end_draw();
+                    } else {
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &sb_r);
                     }
                 } else {
                     ui_win_invalidate(g_wins[WT_RICHTEXT], &sb_r);

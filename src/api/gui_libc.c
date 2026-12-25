@@ -272,6 +272,11 @@ int ui_win_begin_draw(int win)
     return (int)api_call1(API_UI_WIN_BEGIN, (uint32_t)win);
 }
 
+int ui_win_begin_scroll(int win)
+{
+    return (int)api_call1(API_UI_WIN_BEGIN_SCR, (uint32_t)win);
+}
+
 int ui_win_more_draw(int win)
 {
     return (int)api_call1(API_UI_WIN_MORE, (uint32_t)win);
