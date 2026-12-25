@@ -162,21 +162,28 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
     for (i = tb->first; i < n; i++) {
         int tw = tab_width(tb, i, r->w - 8);
         int sel = (i == (int)tb->selected);
+        int ty = r->y + (sel ? 0 : 2);
+        int th = r->h - (sel ? 0 : 2);
+        int text_y = ty + (th - fh) / 2;
         if (x + tw > r->x + r->w - 2)
             break;
-        gfx_fill_rect(x, r->y + (sel ? 0 : 2), tw, r->h - (sel ? 0 : 2),
-                      sel ? GFX_PAT_WHITE : GFX_PAT_LTGRAY);
-        gfx_frame_rect(x, r->y + (sel ? 0 : 2), tw, r->h - (sel ? 0 : 2));
+        gfx_fill_rect(x, ty, tw, th, GFX_PAT_WHITE);
+        gfx_frame_rect(x, ty, tw, th);
+        if (sel) {
+            /* Active tab: 2px top accent and open bottom into the page below. */
+            gfx_hline(x, ty + 1, tw);
+            gfx_fill_rect(x + 1, r->y + r->h - 1, tw - 2, 1, GFX_PAT_WHITE);
+        }
         if (tb->labels && tb->labels[i])
-            draw_body(x + 6, r->y + (r->h - fh) / 2, tb->labels[i], -1,
+            draw_body(x + 6, text_y, tb->labels[i], -1,
                       sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
         if (tb->flags & UI_W_CLOSABLE) {
-            int cx = x + tw - 10;
-            int cy = r->y + r->h / 2;
-            gfx_hline(cx - 2, cy - 2, 5);
+            int cx = x + tw - 9;
+            int cy = ty + th / 2;
+            gfx_hline(cx - 2, cy, 5);
             gfx_vline(cx, cy - 2, 5);
         }
-        x += tw + 1;
+        x += tw + 2;
     }
 }
 
@@ -211,7 +218,7 @@ int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
             tb->selected = (int16_t)i;
             return 1;
         }
-        x += tw + 1;
+        x += tw + 2;
     }
     return 0;
 }
