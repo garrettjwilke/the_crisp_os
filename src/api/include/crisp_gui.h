@@ -53,6 +53,8 @@ int      ui_get_work_area(gfx_rect_t *out);
 int      ui_get_metrics(ui_metrics_t *out);
 int      ui_set_title_btn_side(int side);
 int      ui_set_title_dblclick(int action);
+int      ui_frame_begin(void);
+int      ui_frame_end(void);
 int      ui_capture_set(int win);
 int      ui_capture_release(void);
 int      ui_timer_set(int win, uint16_t id, uint32_t ms);

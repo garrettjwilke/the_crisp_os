@@ -17,10 +17,14 @@ static const uint8_t g_pats[5][8] = {
 };
 
 #define GFX_CLIP_STACK_MAX 8
+#define GFX_PRESENT_MAX    8
 
 static fb_info_t  g_fb;
 static uint8_t   *g_back;
 static uint32_t   g_back_bytes;
+static uint8_t   *g_snap;
+static gfx_rect_t g_pq[GFX_PRESENT_MAX];
+static int        g_pq_n;
 static gfx_rect_t g_clip;
 static gfx_rect_t g_clip_stack[GFX_CLIP_STACK_MAX];
 static int        g_clip_sp;
@@ -36,13 +40,13 @@ static inline uint8_t *draw_base(void)
     return g_back ? g_back : g_fb.base;
 }
 
-static void copy_row_span(uint8_t *dst_row, const uint8_t *src_row, int x, int w);
-
 void gfx_init(const fb_info_t *fb)
 {
     g_fb = *fb;
     g_back = NULL;
     g_back_bytes = 0;
+    g_snap = NULL;
+    g_pq_n = 0;
     g_ox = 0;
     g_oy = 0;
     g_clip_sp = 0;
@@ -62,12 +66,23 @@ int gfx_backbuffer_enable(uint16_t pid)
     if (!g_back)
         return -1;
     g_back_bytes = bytes;
+    g_pq_n = 0;
     fb_clear_asm(g_back, bytes >> 2, 0);
     return 0;
 }
 
+void gfx_back_free_snapshot(void)
+{
+    if (g_snap) {
+        kfree(g_snap);
+        g_snap = NULL;
+    }
+}
+
 void gfx_backbuffer_disable(void)
 {
+    gfx_back_free_snapshot();
+    g_pq_n = 0;
     if (g_back) {
         kfree(g_back);
         g_back = NULL;
@@ -75,11 +90,33 @@ void gfx_backbuffer_disable(void)
     }
 }
 
+/* Fast 32-byte movem.l snapshot of g_back for instant system-critical modals */
+int gfx_back_snapshot(uint16_t pid)
+{
+    if (!g_back || g_back_bytes == 0)
+        return -1;
+    if (!g_snap) {
+        g_snap = (uint8_t *)kmalloc_pid(g_back_bytes, pid);
+        if (!g_snap)
+            return -1;
+    }
+    fb_scroll_asm(g_snap, g_back, g_back_bytes >> 2);
+    return 0;
+}
+
+int gfx_back_restore_snapshot(void)
+{
+    if (!g_back || !g_snap || g_back_bytes == 0)
+        return -1;
+    fb_scroll_asm(g_back, g_snap, g_back_bytes >> 2);
+    gfx_back_free_snapshot();
+    return 0;
+}
+
 /* Atomically copy a dirty rectangle from backbuffer to live framebuffer */
 void gfx_present_rect(int x, int y, int w, int h)
 {
     int sh;
-    int row;
     if (!g_back || !g_fb.base || w <= 0 || h <= 0)
         return;
     if (x < 0) { w += x; x = 0; }
@@ -95,17 +132,114 @@ void gfx_present_rect(int x, int y, int w, int h)
         uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
         fb_scroll_asm(g_fb.base + off, g_back + off, longs);
     } else {
-        for (row = 0; row < h; row++) {
-            uint32_t off = (uint32_t)(y + row) * g_fb.stride;
-            copy_row_span(g_fb.base + off, g_back + off, x, w);
-        }
+        fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
+                         (uint32_t)x, (uint32_t)y, (uint32_t)y,
+                         (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
     }
     cursor_unshield(sh);
 }
 
 void gfx_present_all(void)
 {
+    g_pq_n = 0;
     gfx_present_rect(0, 0, (int)g_fb.width, (int)g_fb.height);
+}
+
+void gfx_queue_present(int x, int y, int w, int h)
+{
+    int x1, y1;
+    if (!g_back || !g_fb.base || w <= 0 || h <= 0)
+        return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)g_fb.width)  w = (int)g_fb.width - x;
+    if (y + h > (int)g_fb.height) h = (int)g_fb.height - y;
+    if (w <= 0 || h <= 0)
+        return;
+
+    /* If full-screen is already queued, nothing more to add */
+    if (g_pq_n == 1 && g_pq[0].x == 0 && g_pq[0].y == 0 &&
+        g_pq[0].w == (int16_t)g_fb.width && g_pq[0].h == (int16_t)g_fb.height)
+        return;
+    if (x == 0 && y == 0 && w == (int)g_fb.width && h == (int)g_fb.height) {
+        g_pq[0].x = 0; g_pq[0].y = 0;
+        g_pq[0].w = (int16_t)w; g_pq[0].h = (int16_t)h;
+        g_pq_n = 1;
+        return;
+    }
+
+    if (g_pq_n < GFX_PRESENT_MAX) {
+        g_pq[g_pq_n].x = (int16_t)x;
+        g_pq[g_pq_n].y = (int16_t)y;
+        g_pq[g_pq_n].w = (int16_t)w;
+        g_pq[g_pq_n].h = (int16_t)h;
+        g_pq_n++;
+        return;
+    }
+
+    /* Overflow: collapse into union bbox in slot 0 */
+    {
+        int i;
+        int ux0 = x, uy0 = y, ux1 = x + w, uy1 = y + h;
+        for (i = 0; i < g_pq_n; i++) {
+            x1 = g_pq[i].x + g_pq[i].w;
+            y1 = g_pq[i].y + g_pq[i].h;
+            if (g_pq[i].x < ux0) ux0 = g_pq[i].x;
+            if (g_pq[i].y < uy0) uy0 = g_pq[i].y;
+            if (x1 > ux1) ux1 = x1;
+            if (y1 > uy1) uy1 = y1;
+        }
+        g_pq[0].x = (int16_t)ux0;
+        g_pq[0].y = (int16_t)uy0;
+        g_pq[0].w = (int16_t)(ux1 - ux0);
+        g_pq[0].h = (int16_t)(uy1 - uy0);
+        g_pq_n = 1;
+    }
+}
+
+void gfx_flush_present(void)
+{
+    int i;
+    int ux0, uy0, ux1, uy1;
+    int sh;
+
+    if (!g_back || !g_fb.base || g_pq_n <= 0) {
+        g_pq_n = 0;
+        return;
+    }
+
+    ux0 = g_pq[0].x;
+    uy0 = g_pq[0].y;
+    ux1 = g_pq[0].x + g_pq[0].w;
+    uy1 = g_pq[0].y + g_pq[0].h;
+    for (i = 1; i < g_pq_n; i++) {
+        int x1 = g_pq[i].x + g_pq[i].w;
+        int y1 = g_pq[i].y + g_pq[i].h;
+        if (g_pq[i].x < ux0) ux0 = g_pq[i].x;
+        if (g_pq[i].y < uy0) uy0 = g_pq[i].y;
+        if (x1 > ux1) ux1 = x1;
+        if (y1 > uy1) uy1 = y1;
+    }
+
+    /* One cursor shield for the entire atomic frame commit */
+    sh = cursor_shield_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+    for (i = 0; i < g_pq_n; i++) {
+        int x = g_pq[i].x;
+        int y = g_pq[i].y;
+        int w = g_pq[i].w;
+        int h = g_pq[i].h;
+        if (x == 0 && w == (int)g_fb.width) {
+            uint32_t off = (uint32_t)y * g_fb.stride;
+            uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
+            fb_scroll_asm(g_fb.base + off, g_back + off, longs);
+        } else {
+            fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
+                             (uint32_t)x, (uint32_t)y, (uint32_t)y,
+                             (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+        }
+    }
+    cursor_unshield(sh);
+    g_pq_n = 0;
 }
 
 fb_info_t *gfx_fb(void)
@@ -250,35 +384,11 @@ static void plot_pixel(int x, int y, int black)
         *p &= (uint8_t)~mask;
 }
 
-static void fill_pat_span(int x, int y, int w, uint8_t pat)
-{
-    uint8_t *row = draw_base() + (uint32_t)y * g_fb.stride;
-    int x1 = x + w;
-
-    while (x < x1) {
-        int bx = x >> 3;
-        int bit = x & 7;
-        uint8_t mask;
-        int take = 8 - bit;
-        if (take > x1 - x)
-            take = x1 - x;
-        if (take == 8) {
-            row[bx] = pat;
-        } else {
-            mask = (uint8_t)((0xFFU >> bit) & (uint8_t)(0xFFU << (8 - bit - take)));
-            row[bx] = (uint8_t)((row[bx] & (uint8_t)~mask) | (pat & mask));
-        }
-        x += take;
-    }
-}
-
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
     uint8_t byte;
-    int row;
     int sh = 0;
     uint8_t *base = draw_base();
-    const uint8_t *pat;
 
     if (!base || w <= 0 || h <= 0)
         return;
@@ -295,9 +405,8 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
     } else {
         if (pattern > GFX_PAT_DKGRAY)
             pattern = GFX_PAT_GRAY;
-        pat = g_pats[pattern];
-        for (row = 0; row < h; row++)
-            fill_pat_span(x, y + row, w, pat[(y + row) & 7]);
+        fb_fill_pat_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                             (uint32_t)w, (uint32_t)h, g_pats[pattern]);
     }
     if (!g_back)
         cursor_unshield(sh);
@@ -405,13 +514,11 @@ void gfx_invert_rect(int x, int y, int w, int h)
         cursor_unshield(sh);
 }
 
-/* Overlay a light-gray dither veil over a rect (used to dim blocked windows) */
+/* Overlay a light-gray dither veil over a rect (68k ASM longword OR) */
 void gfx_dim_rect(int x, int y, int w, int h)
 {
     int sh = 0;
-    int row;
     uint8_t *base = draw_base();
-    const uint8_t *pat = g_pats[GFX_PAT_LTGRAY];
 
     if (!base || w <= 0 || h <= 0)
         return;
@@ -421,57 +528,10 @@ void gfx_dim_rect(int x, int y, int w, int h)
         return;
     if (!g_back)
         sh = cursor_shield_rect(x, y, w, h);
-    for (row = 0; row < h; row++) {
-        uint8_t *dst = base + (uint32_t)(y + row) * g_fb.stride;
-        uint8_t p = pat[(y + row) & 7];
-        int cx = x;
-        int x1 = x + w;
-        while (cx < x1) {
-            int bx = cx >> 3;
-            int bit = cx & 7;
-            int take = 8 - bit;
-            if (take > x1 - cx)
-                take = x1 - cx;
-            if (take == 8) {
-                dst[bx] |= p;
-            } else {
-                uint8_t mask = (uint8_t)((0xFFU >> bit) & (uint8_t)(0xFFU << (8 - bit - take)));
-                dst[bx] |= (uint8_t)(p & mask);
-            }
-            cx += take;
-        }
-    }
+    fb_dim_rect_asm(base, g_fb.stride, (uint32_t)x, (uint32_t)y,
+                    (uint32_t)w, (uint32_t)h, g_pats[GFX_PAT_LTGRAY]);
     if (!g_back)
         cursor_unshield(sh);
-}
-
-static void copy_row_span(uint8_t *dst_row, const uint8_t *src_row, int x, int w)
-{
-    int x1 = x + w;
-    int bx0 = x >> 3;
-    int bx1 = (x1 - 1) >> 3;
-    int bit0 = x & 7;
-    int bit1 = x1 & 7;
-
-    if (bx0 == bx1) {
-        uint8_t mask = (uint8_t)(0xFFU >> bit0);
-        if (bit1)
-            mask &= (uint8_t)(0xFFU << (8 - bit1));
-        dst_row[bx0] = (uint8_t)((dst_row[bx0] & (uint8_t)~mask) | (src_row[bx0] & mask));
-        return;
-    }
-    if (bit0) {
-        uint8_t mask = (uint8_t)(0xFFU >> bit0);
-        dst_row[bx0] = (uint8_t)((dst_row[bx0] & (uint8_t)~mask) | (src_row[bx0] & mask));
-        bx0++;
-    }
-    if (bit1) {
-        uint8_t mask = (uint8_t)(0xFFU << (8 - bit1));
-        dst_row[bx1] = (uint8_t)((dst_row[bx1] & (uint8_t)~mask) | (src_row[bx1] & mask));
-        bx1--;
-    }
-    if (bx1 >= bx0)
-        kmemcpy(dst_row + bx0, src_row + bx0, (size_t)(bx1 - bx0 + 1));
 }
 
 void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
@@ -512,11 +572,10 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
     }
 
     if (dx == 0) {
-        for (row = 0; row < ch; row++) {
-            uint8_t *dst = base + (uint32_t)(dy0 + row * step) * g_fb.stride;
-            const uint8_t *src = base + (uint32_t)(sy0 + row * step) * g_fb.stride;
-            copy_row_span(dst, src, x, w);
-        }
+        fb_copy_rect_asm(base, base, g_fb.stride,
+                         (uint32_t)x, (uint32_t)dy0, (uint32_t)sy0,
+                         (uint32_t)w, (uint32_t)ch,
+                         step * (int32_t)g_fb.stride);
     } else {
         int sx0 = dx < 0 ? x - dx : x;
         int dx_start = dx < 0 ? x : x + dx;

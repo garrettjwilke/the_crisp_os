@@ -103,6 +103,8 @@ static uint16_t   g_last_buttons;
 
 static int        g_redraw_queued;
 static int        g_redraw_live;
+static int        g_frame_depth;
+static int        g_sys_snap_ok;
 static gfx_rect_t g_pieces[UI_PIECES_MAX];
 static int        g_piece_n;
 static int        g_piece_i;
@@ -917,8 +919,8 @@ static void redraw_title_only(int win)
         if (win_is_dimmed(win))
             gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
                          g_pieces[p].w, g_pieces[p].h);
-        gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
-                         g_pieces[p].w, g_pieces[p].h);
+        gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                          g_pieces[p].w, g_pieces[p].h);
     }
     gfx_reset_clip();
 }
@@ -985,7 +987,7 @@ static void expose_screen_rect(const gfx_rect_t *r)
         gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_WHITE);
         if (top_sys_critical_win())
             gfx_dim_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
-        gfx_present_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
+        gfx_queue_present(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
     }
     gfx_reset_clip();
 }
@@ -1217,6 +1219,19 @@ int ui_set_title_dblclick(int action)
     return 0;
 }
 
+void ui_frame_begin(void)
+{
+    g_frame_depth++;
+}
+
+void ui_frame_end(void)
+{
+    if (g_frame_depth > 0)
+        g_frame_depth--;
+    if (g_frame_depth == 0)
+        gfx_flush_present();
+}
+
 static void cancel_win_timers(int win)
 {
     int i;
@@ -1246,6 +1261,8 @@ void ui_kernel_init(void)
     g_flash_win = 0;
     g_redraw_queued = 0;
     g_redraw_live = 0;
+    g_frame_depth = 0;
+    g_sys_snap_ok = 0;
 }
 
 bool ui_gui_active(void)
@@ -1289,6 +1306,8 @@ int ui_init(void)
     g_last_buttons = mouse_buttons();
     g_redraw_queued = 0;
     g_redraw_live = 0;
+    g_frame_depth = 0;
+    g_sys_snap_ok = 0;
 
     fb_console_suspend();
     gfx_backbuffer_enable(cur->pid);
@@ -1470,11 +1489,23 @@ int ui_win_create(const ui_win_desc_t *desc)
             }
             order_insert_layer(i);
             if (w->flags & UI_WF_SYS_CRITICAL) {
-                gfx_rect_t full;
-                full.x = 0; full.y = 0;
-                full.w = (int16_t)fb->width;
-                full.h = (int16_t)fb->height;
-                expose_screen_rect(&full);
+                gfx_flush_present();
+                if (gfx_back_snapshot(cur->pid) == 0) {
+                    /* Fast path: snapshot g_back, dim entire backbuffer in 68k ASM,
+                     * draw ONLY the modal, and present once in 1 atomic frame! */
+                    g_sys_snap_ok = 1;
+                    gfx_set_origin(0, 0);
+                    gfx_reset_clip();
+                    gfx_dim_rect(0, 0, (int)fb->width, (int)fb->height);
+                    gfx_queue_present(0, 0, (int)fb->width, (int)fb->height);
+                } else {
+                    gfx_rect_t full;
+                    g_sys_snap_ok = 0;
+                    full.x = 0; full.y = 0;
+                    full.w = (int16_t)fb->width;
+                    full.h = (int16_t)fb->height;
+                    expose_screen_rect(&full);
+                }
             }
             damage_win(w);
             if (!(w->flags & UI_WF_NO_ACTIVATE))
@@ -1514,11 +1545,20 @@ int ui_win_destroy(int win)
     w->used = false;
     order_remove(win - 1);
     if (was_sys) {
-        gfx_rect_t full;
-        full.x = 0; full.y = 0;
-        full.w = (int16_t)fb->width;
-        full.h = (int16_t)fb->height;
-        expose_screen_rect(&full);
+        if (g_sys_snap_ok && gfx_back_restore_snapshot() == 0) {
+            /* Instant restore via 32-byte movem.l — zero app redraws needed! */
+            g_sys_snap_ok = 0;
+            g_active_win = find_next_activatable();
+            gfx_present_all();
+            return 0;
+        } else {
+            gfx_rect_t full;
+            g_sys_snap_ok = 0;
+            full.x = 0; full.y = 0;
+            full.w = (int16_t)fb->width;
+            full.h = (int16_t)fb->height;
+            expose_screen_rect(&full);
+        }
     } else if (was_vis) {
         expose_screen_rect(&old_r);
     }
@@ -1932,9 +1972,10 @@ void ui_win_end_draw(void)
                          g_pieces[p].w, g_pieces[p].h);
         }
     }
+    /* Queue drawn pieces for single atomic frame commit */
     for (p = 0; p < g_piece_n; p++) {
-        gfx_present_rect(g_pieces[p].x, g_pieces[p].y,
-                         g_pieces[p].w, g_pieces[p].h);
+        gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                          g_pieces[p].w, g_pieces[p].h);
     }
     if (w) {
         w->dirty_on = 0;
@@ -2598,7 +2639,11 @@ int ui_poll_event(ui_event_t *out)
 {
     if (!out)
         return -1;
+    if (g_frame_depth == 0 && !g_redraw_queued)
+        gfx_flush_present();
     ui_pump_input();
+    if (g_frame_depth == 0 && !g_redraw_queued)
+        gfx_flush_present();
     if (!ev_pop(out)) {
         kmemset(out, 0, sizeof(*out));
         return 0;
@@ -2611,7 +2656,11 @@ int ui_wait_event(ui_event_t *out)
     if (!out)
         return -1;
     for (;;) {
+        if (g_frame_depth == 0 && !g_redraw_queued)
+            gfx_flush_present();
         ui_pump_input();
+        if (g_frame_depth == 0 && !g_redraw_queued)
+            gfx_flush_present();
         if (ev_pop(out))
             return 1;
         proc_sleep_ticks(1);

@@ -62,6 +62,12 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_set_title_btn_side((int)a1);
     case API_UI_SET_DBLCLICK:
         return ui_set_title_dblclick((int)a1);
+    case API_UI_FRAME_BEGIN:
+        ui_frame_begin();
+        return 0;
+    case API_UI_FRAME_END:
+        ui_frame_end();
+        return 0;
     case API_UI_CAPTURE_SET:
         return ui_capture_set((int)a1);
     case API_UI_CAPTURE_REL:
