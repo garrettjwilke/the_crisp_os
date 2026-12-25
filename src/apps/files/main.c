@@ -319,7 +319,8 @@ static const gfx_icon_set_t *icon_for(const file_ent_t *e)
 }
 
 static void layout(const gfx_rect_t *c, gfx_rect_t *up_btn, gfx_rect_t *bc,
-                   gfx_rect_t *side, gfx_rect_t *list, gfx_rect_t *sb)
+                   gfx_rect_t *side, gfx_rect_t *list_box, gfx_rect_t *list,
+                   gfx_rect_t *sb)
 {
     gfx_rect_t rem = *c;
     gfx_rect_t top = gfx_rect_split_top(&rem, 16, 2);
@@ -334,12 +335,16 @@ static void layout(const gfx_rect_t *c, gfx_rect_t *up_btn, gfx_rect_t *bc,
         bc->w = 0;
     *side = rem;
     side->w = 72;
-    *list = rem;
-    list->x = (int16_t)(rem.x + 76);
-    list->w = (int16_t)(rem.w - 76 - SB_W);
-    *sb = *list;
-    sb->x = (int16_t)(list->x + list->w);
+    *sb = rem;
+    sb->x = (int16_t)(rem.x + rem.w - SB_W);
     sb->w = SB_W;
+    list_box->x = (int16_t)(rem.x + 76);
+    list_box->y = rem.y;
+    list_box->w = (int16_t)(sb->x - list_box->x + 1);
+    list_box->h = rem.h;
+    if (list_box->w < 0)
+        list_box->w = 0;
+    *list = gfx_rect_inset(list_box, 1, 1);
 }
 
 #define ICON_CELL_W 80
@@ -592,7 +597,7 @@ static void marquee_rect(const gfx_rect_t *list, int x0, int y0, int x1, int y1,
 
 static void draw(void)
 {
-    gfx_rect_t c, br, bc, side, list, sb;
+    gfx_rect_t c, br, bc, side, list_box, list, sb;
     int i, y, rows;
 
     if (ui_win_begin_draw(g_win) != 0)
@@ -602,7 +607,7 @@ static void draw(void)
         return;
     }
     do {
-        layout(&c, &br, &bc, &side, &list, &sb);
+        layout(&c, &br, &bc, &side, &list_box, &list, &sb);
         {
             gfx_rect_t fill = c;
             gfx_fill_rect(&fill, GFX_PAT_WHITE);
@@ -610,10 +615,8 @@ static void draw(void)
         draw_up_button(&br, g_up_pressed);
         ui_w_breadcrumb_draw(&bc, &g_bc);
         ui_w_sidebar_draw(&side, &g_sb);
-        {
-            gfx_rect_t fill = list;
-            gfx_fill_rect(&fill, GFX_PAT_WHITE);
-        }
+        gfx_fill_rect(&list_box, GFX_PAT_WHITE);
+        gfx_push_clip(&list);
         if (g_icon_view) {
             int cols = icon_cols(&list);
             int vis = cols * vis_rows(&list);
@@ -648,6 +651,8 @@ static void draw(void)
                 }
             }
         }
+        gfx_pop_clip();
+        gfx_frame_rect(&list_box);
         sync_scroll(&list);
         ui_draw_scrollbar(&sb, &g_list_sb);
     } while (ui_win_more_draw(g_win));
@@ -1107,7 +1112,7 @@ int main(int argc, char **argv)
 {
     ui_win_desc_t d;
     ui_event_t ev;
-    gfx_rect_t wa, c, br, bc, side, list, sb;
+    gfx_rect_t wa, c, br, bc, side, list_box, list, sb;
     int rows;
 
     if (crisp_maybe_help(argc, argv, "files"))
@@ -1193,7 +1198,7 @@ int main(int argc, char **argv)
         }
         if (ui_win_content(g_win, &c) != 0)
             continue;
-        layout(&c, &br, &bc, &side, &list, &sb);
+        layout(&c, &br, &bc, &side, &list_box, &list, &sb);
         if (g_marquee && ev.win == (uint16_t)g_win) {
             if (ev.type == UI_EV_MOUSE_MOVE) {
                 if (!(ev.buttons & 1)) {

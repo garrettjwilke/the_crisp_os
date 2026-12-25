@@ -13,6 +13,7 @@
  */
 #include "crisp.h"
 #include "vfs.h"
+#include "proc.h"
 #include "kstring.h"
 
 #define CRISPFS_MAGIC       "CRSPFS01"
@@ -920,22 +921,167 @@ static int crispfs_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
     return 0;
 }
 
+static int op_mount(vfs_mount_t *mnt, blk_dev_t *dev)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_mount(mnt, dev);
+    preempt_enable();
+    return r;
+}
+
+static int op_umount(vfs_mount_t *mnt)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_umount(mnt);
+    preempt_enable();
+    return r;
+}
+
+static int op_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st_out)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_stat(mnt, rel, st_out);
+    preempt_enable();
+    return r;
+}
+
+static int op_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_dirent_t *out)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_readdir(mnt, rel, index, out);
+    preempt_enable();
+    return r;
+}
+
+static int op_readdir_batch(vfs_mount_t *mnt, const char *rel, uint32_t start_index,
+                            vfs_dirent_t *out, uint32_t max_entries)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_readdir_batch(mnt, rel, start_index, out, max_entries);
+    preempt_enable();
+    return r;
+}
+
+static int op_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_read(mnt, ino, offset, buf, len);
+    preempt_enable();
+    return r;
+}
+
+static int op_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_write(mnt, ino, offset, buf, len);
+    preempt_enable();
+    return r;
+}
+
+static int op_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t *out_ino)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_create(mnt, rel, mode, out_ino);
+    preempt_enable();
+    return r;
+}
+
+static int op_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_truncate(mnt, ino, new_size);
+    preempt_enable();
+    return r;
+}
+
+static int op_unlink(vfs_mount_t *mnt, const char *rel)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_unlink(mnt, rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_rename(mnt, old_rel, new_rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_rmdir(vfs_mount_t *mnt, const char *rel)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_rmdir(mnt, rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_chmod(vfs_mount_t *mnt, const char *rel, uint16_t mode)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_chmod(mnt, rel, mode);
+    preempt_enable();
+    return r;
+}
+
+static int op_symlink(vfs_mount_t *mnt, const char *target, const char *rel)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_symlink(mnt, target, rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_readlink(vfs_mount_t *mnt, const char *rel, char *buf, uint32_t cap)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_readlink(mnt, rel, buf, cap);
+    preempt_enable();
+    return r;
+}
+
+static int op_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_statfs(mnt, out);
+    preempt_enable();
+    return r;
+}
+
 const fs_ops_t crispfs_ops = {
     .name     = "crispfs",
-    .mount    = crispfs_mount,
-    .umount   = crispfs_umount,
-    .stat          = crispfs_stat,
-    .readdir       = crispfs_readdir,
-    .readdir_batch = crispfs_readdir_batch,
-    .read     = crispfs_read,
-    .write    = crispfs_write,
-    .create   = crispfs_create,
-    .truncate = crispfs_truncate,
-    .unlink   = crispfs_unlink,
-    .rename   = crispfs_rename,
-    .rmdir    = crispfs_rmdir,
-    .chmod    = crispfs_chmod,
-    .symlink  = crispfs_symlink,
-    .readlink = crispfs_readlink,
-    .statfs   = crispfs_statfs,
+    .mount    = op_mount,
+    .umount   = op_umount,
+    .stat          = op_stat,
+    .readdir       = op_readdir,
+    .readdir_batch = op_readdir_batch,
+    .read     = op_read,
+    .write    = op_write,
+    .create   = op_create,
+    .truncate = op_truncate,
+    .unlink   = op_unlink,
+    .rename   = op_rename,
+    .rmdir    = op_rmdir,
+    .chmod    = op_chmod,
+    .symlink  = op_symlink,
+    .readlink = op_readlink,
+    .statfs   = op_statfs,
 };
