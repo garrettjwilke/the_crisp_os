@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  3
+#define CRISP_API_VERSION  4
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -169,10 +169,12 @@
 #define UI_MI_DISABLED     0x0001
 #define UI_MI_CHECKED      0x0002
 #define UI_MI_SEPARATOR    0x0004
+#define UI_MI_SUBMENU      0x0008
 
 #define UI_MENU_MAX        8
 #define UI_MENU_ITEM_MAX   16
 #define UI_MENU_LABEL_MAX  15
+#define UI_MENU_DEPTH_MAX  4
 
 typedef struct {
     uint16_t width;
@@ -227,12 +229,14 @@ typedef struct {
     int16_t  reserved;
 } ui_scrollbar_t;
 
-typedef struct {
+typedef struct ui_menu_item {
     uint16_t    id;         /* 0 = separator or unused */
     uint16_t    flags;      /* UI_MI_* */
     const char *label;
     uint16_t    accel_key;
     uint16_t    accel_mods;
+    const struct ui_menu_item *submenu; /* nested items, or NULL */
+    uint16_t    nsub;                   /* 0 = leaf; max depth UI_MENU_DEPTH_MAX */
 } ui_menu_item_t;
 
 typedef struct {

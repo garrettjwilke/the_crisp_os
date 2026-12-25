@@ -6,7 +6,7 @@
  * - Content-local (0,0) drawing & mouse coordinates
  * - Dirty-rect invalidation, visible-region clipping, and event coalescing
  * - Mouse capture, WM-owned move/resize/title-bar buttons, and timers
- * - Per-window in-app menus, collapsible strip, and context menus
+ * - Per-window in-app menus, collapsible strip, cascading submenus, and context menus
  */
 #include "gui.h"
 #include "ui_theme.h"
@@ -59,11 +59,14 @@ typedef struct {
     char       title[UI_TITLE_MAX + 1];
 } ui_win_t;
 
-typedef struct {
+typedef struct ui_mi_store {
     uint16_t id;
     uint16_t flags;
     uint16_t accel_key;
     uint16_t accel_mods;
+    uint8_t  nsub;
+    uint8_t  pad;
+    struct ui_mi_store *sub;
     char     label[UI_MENU_LABEL_MAX + 1];
 } ui_mi_store_t;
 
@@ -132,6 +135,11 @@ static int        g_menu_win;
 static int        g_menu_idx;
 static int        g_menu_hover;
 static gfx_rect_t g_menu_drop;
+static int        g_menu_depth;
+static gfx_rect_t g_menu_pane[UI_MENU_DEPTH_MAX];
+static ui_mi_store_t *g_menu_items[UI_MENU_DEPTH_MAX];
+static int        g_menu_nitems[UI_MENU_DEPTH_MAX];
+static int        g_menu_hover_at[UI_MENU_DEPTH_MAX];
 static int        g_last_click_win;
 static uint32_t   g_last_click_tick;
 static int16_t    g_last_click_x;
@@ -2549,18 +2557,88 @@ static void menu_copy_label(char *dst, const char *src)
     dst[i] = '\0';
 }
 
-static void menu_copy_item(ui_mi_store_t *dst, const ui_menu_item_t *src)
+static void menu_free_items(ui_mi_store_t *items, int n)
 {
-    kmemset(dst, 0, sizeof(*dst));
-    if (!src)
+    int i;
+    if (!items)
         return;
-    dst->id = src->id;
-    dst->flags = src->flags;
-    dst->accel_key = src->accel_key;
-    dst->accel_mods = src->accel_mods;
-    menu_copy_label(dst->label, src->label);
-    if (dst->flags & UI_MI_SEPARATOR)
-        dst->id = 0;
+    for (i = 0; i < n; i++) {
+        if (items[i].sub) {
+            menu_free_items(items[i].sub, items[i].nsub);
+            kfree(items[i].sub);
+            items[i].sub = NULL;
+            items[i].nsub = 0;
+        }
+    }
+}
+
+static void menu_free_store(ui_win_menus_t *store)
+{
+    int i;
+    if (!store)
+        return;
+    for (i = 0; i < (int)store->nmenus; i++)
+        menu_free_items(store->menus[i].items, store->menus[i].nitems);
+    menu_free_items(store->ctx, store->ctx_n);
+}
+
+static int menu_tree_ok(const ui_menu_item_t *items, int n, int depth)
+{
+    int i;
+    if (n < 0 || n > UI_MENU_ITEM_MAX)
+        return 0;
+    if (n > 0 && !items)
+        return 0;
+    if (depth < 0 || depth >= UI_MENU_DEPTH_MAX)
+        return 0;
+    for (i = 0; i < n; i++) {
+        int has_sub = (items[i].submenu != NULL && items[i].nsub > 0);
+        if (items[i].nsub > 0 && !items[i].submenu)
+            return 0;
+        if (has_sub) {
+            if (items[i].flags & UI_MI_SEPARATOR)
+                return 0;
+            if (depth + 1 >= UI_MENU_DEPTH_MAX)
+                return 0;
+            if (!menu_tree_ok(items[i].submenu, items[i].nsub, depth + 1))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int menu_copy_items(ui_mi_store_t *dst, const ui_menu_item_t *src, int n,
+                           uint16_t pid, int depth)
+{
+    int i;
+    if (n <= 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        kmemset(&dst[i], 0, sizeof(dst[i]));
+        dst[i].id = src[i].id;
+        dst[i].flags = src[i].flags;
+        dst[i].accel_key = src[i].accel_key;
+        dst[i].accel_mods = src[i].accel_mods;
+        menu_copy_label(dst[i].label, src[i].label);
+        if (dst[i].flags & UI_MI_SEPARATOR)
+            dst[i].id = 0;
+        if (src[i].submenu && src[i].nsub > 0 && depth + 1 < UI_MENU_DEPTH_MAX) {
+            uint32_t bytes = (uint32_t)src[i].nsub * sizeof(ui_mi_store_t);
+            dst[i].sub = (ui_mi_store_t *)kmalloc_pid(bytes, pid);
+            if (!dst[i].sub) {
+                menu_free_items(dst, i);
+                return -1;
+            }
+            dst[i].nsub = (uint8_t)src[i].nsub;
+            dst[i].flags = (uint16_t)(dst[i].flags | UI_MI_SUBMENU);
+            if (menu_copy_items(dst[i].sub, src[i].submenu, src[i].nsub,
+                                pid, depth + 1) != 0) {
+                menu_free_items(dst, i + 1);
+                return -1;
+            }
+        }
+    }
+    return 0;
 }
 
 static void menu_free_win(int win)
@@ -2571,6 +2649,7 @@ static void menu_free_win(int win)
     if (g_menu_open && g_menu_win == win)
         menu_close();
     if (g_menus[slot]) {
+        menu_free_store(g_menus[slot]);
         kfree(g_menus[slot]);
         g_menus[slot] = NULL;
     }
@@ -2598,25 +2677,20 @@ static int menu_item_h(void)
     return h < 14 ? 14 : h;
 }
 
-static const ui_mi_store_t *menu_open_items(int *nitems)
+static int menu_item_top(int depth, int item)
 {
-    ui_win_t *w = win_get(g_menu_win);
-    ui_win_menus_t *m = win_menus(w);
-    if (!m)
-        return NULL;
-    if (g_menu_open == 2) {
-        if (nitems)
-            *nitems = m->ctx_n;
-        return m->ctx;
-    }
-    if (g_menu_idx < 0 || g_menu_idx >= (int)m->nmenus)
-        return NULL;
-    if (nitems)
-        *nitems = m->menus[g_menu_idx].nitems;
-    return m->menus[g_menu_idx].items;
+    int ih = menu_item_h();
+    int iy;
+    int i;
+    if (depth < 0 || depth >= g_menu_depth)
+        return 0;
+    iy = g_menu_pane[depth].y + 2;
+    for (i = 0; i < item && i < g_menu_nitems[depth]; i++)
+        iy += (g_menu_items[depth][i].flags & UI_MI_SEPARATOR) ? 5 : ih;
+    return iy;
 }
 
-static void menu_layout_drop(int x, int y, int nitems, const ui_mi_store_t *items)
+static void menu_layout_pane(int depth, int x, int y, int nitems, ui_mi_store_t *items)
 {
     fb_info_t *fb = gfx_fb();
     int ih = menu_item_h();
@@ -2629,6 +2703,8 @@ static void menu_layout_drop(int x, int y, int nitems, const ui_mi_store_t *item
         if (items[i].flags & UI_MI_SEPARATOR)
             continue;
         tw = gfx_measure_text(items[i].label) + 20;
+        if (items[i].nsub > 0)
+            tw += 10;
         if (tw > w)
             w = tw;
     }
@@ -2645,10 +2721,69 @@ static void menu_layout_drop(int x, int y, int nitems, const ui_mi_store_t *item
         x = 0;
     if (y < 0)
         y = 0;
-    g_menu_drop.x = (int16_t)x;
-    g_menu_drop.y = (int16_t)y;
-    g_menu_drop.w = (int16_t)w;
-    g_menu_drop.h = (int16_t)h;
+    g_menu_pane[depth].x = (int16_t)x;
+    g_menu_pane[depth].y = (int16_t)y;
+    g_menu_pane[depth].w = (int16_t)w;
+    g_menu_pane[depth].h = (int16_t)h;
+    g_menu_items[depth] = items;
+    g_menu_nitems[depth] = nitems;
+    g_menu_hover_at[depth] = -1;
+    if (depth == 0) {
+        g_menu_drop = g_menu_pane[0];
+        g_menu_hover = -1;
+    }
+}
+
+static void menu_close_from(int depth)
+{
+    int i;
+    if (depth < 0)
+        depth = 0;
+    for (i = depth; i < g_menu_depth; i++) {
+        gfx_rect_t r = g_menu_pane[i];
+        r.w = (int16_t)(r.w + 1);
+        r.h = (int16_t)(r.h + 1);
+        expose_screen_rect(&r);
+        g_menu_items[i] = NULL;
+        g_menu_nitems[i] = 0;
+        g_menu_hover_at[i] = -1;
+    }
+    if (g_menu_depth > depth)
+        g_menu_depth = depth;
+    if (g_menu_depth > 0) {
+        g_menu_drop = g_menu_pane[0];
+        g_menu_hover = g_menu_hover_at[0];
+    }
+    post_redraw();
+}
+
+static void menu_open_submenu(int depth, int item)
+{
+    ui_mi_store_t *it;
+    int x, y;
+    if (depth < 0 || depth >= g_menu_depth || depth + 1 >= UI_MENU_DEPTH_MAX)
+        return;
+    if (item < 0 || item >= g_menu_nitems[depth])
+        return;
+    it = &g_menu_items[depth][item];
+    if (!it->sub || it->nsub == 0 || (it->flags & UI_MI_DISABLED))
+        return;
+    if (g_menu_depth >= depth + 2 && g_menu_hover_at[depth] == item &&
+        g_menu_items[depth + 1] == it->sub) {
+        if (g_menu_depth > depth + 2)
+            menu_close_from(depth + 2);
+        return;
+    }
+    menu_close_from(depth + 1);
+    x = g_menu_pane[depth].x + g_menu_pane[depth].w - 2;
+    y = menu_item_top(depth, item);
+    g_menu_depth = depth + 2;
+    menu_layout_pane(depth + 1, x, y, it->nsub, it->sub);
+    /* Flip to the left if the cascade would otherwise sit on top of the parent. */
+    if (g_menu_pane[depth + 1].x < g_menu_pane[depth].x + g_menu_pane[depth].w - 4) {
+        x = g_menu_pane[depth].x - g_menu_pane[depth + 1].w + 2;
+        menu_layout_pane(depth + 1, x, y, it->nsub, it->sub);
+    }
 }
 
 static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
@@ -2678,28 +2813,23 @@ static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
     return -1;
 }
 
-static int menu_item_at(int16_t x, int16_t y)
+static int menu_item_in_pane(int depth, int16_t x, int16_t y)
 {
-    const ui_mi_store_t *items;
-    int nitems = 0;
     int ih = menu_item_h();
     int iy;
     int i;
 
-    if (!g_menu_open)
+    if (depth < 0 || depth >= g_menu_depth)
         return -1;
-    if (x < g_menu_drop.x || y < g_menu_drop.y ||
-        x >= g_menu_drop.x + g_menu_drop.w ||
-        y >= g_menu_drop.y + g_menu_drop.h)
+    if (x < g_menu_pane[depth].x || y < g_menu_pane[depth].y ||
+        x >= g_menu_pane[depth].x + g_menu_pane[depth].w ||
+        y >= g_menu_pane[depth].y + g_menu_pane[depth].h)
         return -1;
-    items = menu_open_items(&nitems);
-    if (!items)
-        return -1;
-    iy = g_menu_drop.y + 2;
-    for (i = 0; i < nitems; i++) {
-        int h = (items[i].flags & UI_MI_SEPARATOR) ? 5 : ih;
+    iy = g_menu_pane[depth].y + 2;
+    for (i = 0; i < g_menu_nitems[depth]; i++) {
+        int h = (g_menu_items[depth][i].flags & UI_MI_SEPARATOR) ? 5 : ih;
         if (y >= iy && y < iy + h) {
-            if (items[i].flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+            if (g_menu_items[depth][i].flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
                 return -1;
             return i;
         }
@@ -2708,79 +2838,105 @@ static int menu_item_at(int16_t x, int16_t y)
     return -1;
 }
 
-static void menu_present_drop(void)
+static int menu_hit(int16_t x, int16_t y, int *depth_out, int *item_out)
 {
-    gfx_rect_t r = g_menu_drop;
-    r.w = (int16_t)(r.w + 1);
-    r.h = (int16_t)(r.h + 1);
-    gfx_queue_present(r.x, r.y, r.w, r.h);
+    int d;
+    for (d = g_menu_depth - 1; d >= 0; d--) {
+        if (x >= g_menu_pane[d].x && y >= g_menu_pane[d].y &&
+            x < g_menu_pane[d].x + g_menu_pane[d].w &&
+            y < g_menu_pane[d].y + g_menu_pane[d].h) {
+            if (depth_out)
+                *depth_out = d;
+            if (item_out)
+                *item_out = menu_item_in_pane(d, x, y);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void menu_present_panes(void)
+{
+    int d;
+    for (d = 0; d < g_menu_depth; d++) {
+        gfx_rect_t r = g_menu_pane[d];
+        r.w = (int16_t)(r.w + 1);
+        r.h = (int16_t)(r.h + 1);
+        gfx_queue_present(r.x, r.y, r.w, r.h);
+    }
 }
 
 static void menu_close(void)
 {
-    gfx_rect_t r;
     int win;
     ui_win_t *w;
     if (!g_menu_open)
         return;
-    r = g_menu_drop;
-    r.w = (int16_t)(r.w + 1);
-    r.h = (int16_t)(r.h + 1);
     win = g_menu_win;
+    menu_close_from(0);
     g_menu_open = 0;
     g_menu_win = 0;
     g_menu_idx = -1;
     g_menu_hover = -1;
-    expose_screen_rect(&r);
+    g_menu_depth = 0;
     w = win_get(win);
     if (w)
         damage_win(w);
     post_redraw();
 }
 
-static void menu_draw_overlay(void)
+static void menu_draw_pane(int depth)
 {
-    const ui_mi_store_t *items;
-    int nitems = 0;
     int ih = menu_item_h();
     int iy;
     int i;
     int font_h = gfx_font_height();
+    gfx_rect_t *pane = &g_menu_pane[depth];
 
-    if (!g_menu_open)
-        return;
-    items = menu_open_items(&nitems);
-    if (!items || nitems <= 0)
-        return;
+    gfx_fill_rect(pane->x, pane->y, pane->w, pane->h, GFX_PAT_WHITE);
+    gfx_frame_rect(pane->x, pane->y, pane->w, pane->h);
+    gfx_vline(pane->x + pane->w, pane->y + 2, pane->h - 1);
+    gfx_hline(pane->x + 2, pane->y + pane->h, pane->w - 1);
 
-    gfx_set_origin(0, 0);
-    gfx_reset_clip();
-    gfx_fill_rect(g_menu_drop.x, g_menu_drop.y, g_menu_drop.w, g_menu_drop.h, GFX_PAT_WHITE);
-    gfx_frame_rect(g_menu_drop.x, g_menu_drop.y, g_menu_drop.w, g_menu_drop.h);
-    gfx_vline(g_menu_drop.x + g_menu_drop.w, g_menu_drop.y + 2, g_menu_drop.h - 1);
-    gfx_hline(g_menu_drop.x + 2, g_menu_drop.y + g_menu_drop.h, g_menu_drop.w - 1);
-
-    iy = g_menu_drop.y + 2;
-    for (i = 0; i < nitems; i++) {
-        if (items[i].flags & UI_MI_SEPARATOR) {
-            gfx_hline(g_menu_drop.x + 4, iy + 2, g_menu_drop.w - 8);
+    iy = pane->y + 2;
+    for (i = 0; i < g_menu_nitems[depth]; i++) {
+        ui_mi_store_t *it = &g_menu_items[depth][i];
+        int hot = (i == g_menu_hover_at[depth] && !(it->flags & UI_MI_DISABLED));
+        if (it->flags & UI_MI_SEPARATOR) {
+            gfx_hline(pane->x + 4, iy + 2, pane->w - 8);
             iy += 5;
             continue;
         }
-        if (i == g_menu_hover && !(items[i].flags & UI_MI_DISABLED)) {
-            gfx_fill_rect(g_menu_drop.x + 1, iy, g_menu_drop.w - 2, ih, GFX_PAT_BLACK);
-            if (items[i].flags & UI_MI_CHECKED)
-                gfx_draw_text(g_menu_drop.x + 4, iy + (ih - font_h) / 2, "*", 1);
-            gfx_draw_text(g_menu_drop.x + 12, iy + (ih - font_h) / 2, items[i].label, 1);
-        } else {
-            int invert = 0;
-            if (items[i].flags & UI_MI_CHECKED)
-                gfx_draw_text(g_menu_drop.x + 4, iy + (ih - font_h) / 2, "*", invert);
-            gfx_draw_text(g_menu_drop.x + 12, iy + (ih - font_h) / 2, items[i].label, invert);
+        if (hot)
+            gfx_fill_rect(pane->x + 1, iy, pane->w - 2, ih, GFX_PAT_BLACK);
+        if (it->flags & UI_MI_CHECKED)
+            gfx_draw_text(pane->x + 4, iy + (ih - font_h) / 2, "*", hot);
+        gfx_draw_text(pane->x + 12, iy + (ih - font_h) / 2, it->label, hot);
+        if (it->nsub > 0) {
+            int ax = pane->x + pane->w - 8;
+            int ay = iy + ih / 2;
+            gfx_hline(ax, ay - 2, 1);
+            gfx_hline(ax, ay - 1, 2);
+            gfx_hline(ax, ay, 3);
+            gfx_hline(ax, ay + 1, 2);
+            gfx_hline(ax, ay + 2, 1);
+            if (hot)
+                gfx_invert_rect(ax, ay - 2, 3, 5);
         }
         iy += ih;
     }
-    menu_present_drop();
+}
+
+static void menu_draw_overlay(void)
+{
+    int d;
+    if (!g_menu_open || g_menu_depth <= 0)
+        return;
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+    for (d = 0; d < g_menu_depth; d++)
+        menu_draw_pane(d);
+    menu_present_panes();
 }
 
 static void menu_open_dropdown(int win, int idx)
@@ -2804,7 +2960,8 @@ static void menu_open_dropdown(int win, int idx)
     g_menu_win = win;
     g_menu_idx = idx;
     g_menu_hover = -1;
-    menu_layout_drop(x, y, m->menus[idx].nitems, m->menus[idx].items);
+    g_menu_depth = 1;
+    menu_layout_pane(0, x, y, m->menus[idx].nitems, m->menus[idx].items);
     damage_win(w);
     post_redraw();
     menu_draw_overlay();
@@ -2822,35 +2979,73 @@ static void menu_open_context(int win, int16_t x, int16_t y)
     g_menu_win = win;
     g_menu_idx = -1;
     g_menu_hover = -1;
-    menu_layout_drop(x, y, m->ctx_n, m->ctx);
+    g_menu_depth = 1;
+    menu_layout_pane(0, x, y, m->ctx_n, m->ctx);
     menu_draw_overlay();
 }
 
-static void menu_activate_item(int item)
+static void menu_activate_item(int depth, int item)
 {
-    const ui_mi_store_t *items;
-    int nitems = 0;
+    ui_mi_store_t *it;
     ui_event_t ev;
     int win = g_menu_win;
 
-    items = menu_open_items(&nitems);
-    if (!items || item < 0 || item >= nitems)
+    if (depth < 0 || depth >= g_menu_depth)
         return;
-    if (items[item].flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+    if (item < 0 || item >= g_menu_nitems[depth])
         return;
+    it = &g_menu_items[depth][item];
+    if (it->flags & (UI_MI_SEPARATOR | UI_MI_DISABLED))
+        return;
+    if (it->nsub > 0) {
+        menu_open_submenu(depth, item);
+        menu_draw_overlay();
+        return;
+    }
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_MENU;
     ev.win = (uint16_t)win;
-    ev.key = items[item].id;
+    ev.key = it->id;
     menu_close();
     ev_push(&ev);
+}
+
+static int menu_accel_items(ui_mi_store_t *items, int n, uint16_t key, uint16_t mods)
+{
+    int i;
+    uint16_t want = (uint16_t)(mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT));
+    for (i = 0; i < n; i++) {
+        ui_mi_store_t *it = &items[i];
+        uint16_t ak = it->accel_key;
+        if (it->flags & UI_MI_DISABLED)
+            continue;
+        if (it->sub && it->nsub > 0) {
+            if (menu_accel_items(it->sub, it->nsub, key, mods))
+                return 1;
+            continue;
+        }
+        if (!ak || (it->flags & (UI_MI_SEPARATOR | UI_MI_DISABLED)))
+            continue;
+        if (ak >= 'A' && ak <= 'Z')
+            ak = (uint16_t)(ak - 'A' + 'a');
+        if (ak == key && it->accel_mods == want) {
+            ui_event_t ev;
+            kmemset(&ev, 0, sizeof(ev));
+            ev.type = UI_EV_MENU;
+            ev.win = (uint16_t)g_active_win;
+            ev.key = it->id;
+            ev_push(&ev);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int menu_try_accel(uint16_t key, uint16_t mods)
 {
     ui_win_t *w = win_get(g_active_win);
     ui_win_menus_t *m = win_menus(w);
-    int i, j;
+    int i;
     uint16_t k = key;
 
     if (!w || !m)
@@ -2858,23 +3053,8 @@ static int menu_try_accel(uint16_t key, uint16_t mods)
     if (k >= 'A' && k <= 'Z')
         k = (uint16_t)(k - 'A' + 'a');
     for (i = 0; i < (int)m->nmenus; i++) {
-        for (j = 0; j < (int)m->menus[i].nitems; j++) {
-            ui_mi_store_t *it = &m->menus[i].items[j];
-            uint16_t ak = it->accel_key;
-            if (!ak || (it->flags & (UI_MI_SEPARATOR | UI_MI_DISABLED)))
-                continue;
-            if (ak >= 'A' && ak <= 'Z')
-                ak = (uint16_t)(ak - 'A' + 'a');
-            if (ak == k && it->accel_mods == (mods & (UI_MOD_SHIFT | UI_MOD_CTRL | UI_MOD_CMD | UI_MOD_OPT))) {
-                ui_event_t ev;
-                kmemset(&ev, 0, sizeof(ev));
-                ev.type = UI_EV_MENU;
-                ev.win = (uint16_t)g_active_win;
-                ev.key = it->id;
-                ev_push(&ev);
-                return 1;
-            }
-        }
+        if (menu_accel_items(m->menus[i].items, m->menus[i].nitems, k, mods))
+            return 1;
     }
     return 0;
 }
@@ -2884,7 +3064,12 @@ static int menu_handle_key(uint16_t key, int up)
     if (up)
         return 0;
     if (g_menu_open && key == UI_KEY_ESC) {
-        menu_close();
+        if (g_menu_depth > 1) {
+            menu_close_from(g_menu_depth - 1);
+            menu_draw_overlay();
+        } else {
+            menu_close();
+        }
         return 1;
     }
     return 0;
@@ -2894,25 +3079,42 @@ static int menu_handle_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, 
 {
     ui_win_t *w;
     int idx;
-    int item;
+    int depth = -1;
+    int item = -1;
+    int hit;
 
     if (!g_menu_open)
         return 0;
 
-    if (moved) {
-        item = menu_item_at(x, y);
-        if (item != g_menu_hover) {
+    hit = menu_hit(x, y, &depth, &item);
+
+    if (moved && hit) {
+        int changed = (item != g_menu_hover_at[depth]);
+        int is_sub = (item >= 0 && g_menu_items[depth][item].nsub > 0);
+
+        g_menu_hover_at[depth] = item;
+        if (depth == 0)
             g_menu_hover = item;
+        if (is_sub) {
+            int before = g_menu_depth;
+            menu_open_submenu(depth, item);
+            if (changed || g_menu_depth != before)
+                menu_draw_overlay();
+        } else if (g_menu_depth > depth + 1) {
+            menu_close_from(depth + 1);
+            menu_draw_overlay();
+        } else if (changed) {
             menu_draw_overlay();
         }
     }
 
     if (btn_changed && (buttons & 1) && !(g_last_buttons & 1)) {
-        item = menu_item_at(x, y);
-        if (item >= 0) {
-            menu_activate_item(item);
+        if (hit && item >= 0) {
+            menu_activate_item(depth, item);
             return 1;
         }
+        if (hit)
+            return 1;
         w = win_get(g_menu_win);
         idx = w ? menu_strip_index_at(w, g_menu_win, x, y) : -1;
         if (idx >= 0) {
@@ -3391,6 +3593,8 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
             return -1;
         if (menus[i].nitems > 0 && !menus[i].items)
             return -1;
+        if (!menu_tree_ok(menus[i].items, menus[i].nitems, 0))
+            return -1;
     }
 
     had_strip = win_menu_visible(w);
@@ -3414,9 +3618,14 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         store = (ui_win_menus_t *)kmalloc_pid(sizeof(ui_win_menus_t), cur->pid);
         if (!store)
             return -1;
+        kmemset(store, 0, sizeof(*store));
         g_menus[slot] = store;
+    } else {
+        for (i = 0; i < (int)store->nmenus; i++)
+            menu_free_items(store->menus[i].items, store->menus[i].nitems);
+        kmemset(store->menus, 0, sizeof(store->menus));
+        store->nmenus = 0;
     }
-    kmemset(store, 0, sizeof(*store));
     store->nmenus = (uint8_t)nmenus;
     store->flags = (uint8_t)flags;
     store->visible = (flags & UI_MENU_FIXED) ? 1 : 0;
@@ -3425,8 +3634,14 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         int nitems = menus[i].nitems;
         menu_copy_label(store->menus[i].title, menus[i].title);
         store->menus[i].nitems = (uint8_t)nitems;
-        for (j = 0; j < nitems; j++)
-            menu_copy_item(&store->menus[i].items[j], &menus[i].items[j]);
+        if (menu_copy_items(store->menus[i].items, menus[i].items, nitems,
+                            cur->pid, 0) != 0) {
+            for (j = 0; j <= i; j++)
+                menu_free_items(store->menus[j].items, store->menus[j].nitems);
+            kmemset(store->menus, 0, sizeof(store->menus));
+            store->nmenus = 0;
+            return -1;
+        }
     }
 
     win_damage_rect(w, &old_r);
@@ -3454,13 +3669,14 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
     proc_t *cur = proc_current();
     ui_win_menus_t *store;
     int slot = win - 1;
-    int i;
 
     if (!w || !cur || w->pid != cur->pid)
         return -1;
     if (nitems < 0 || nitems > UI_MENU_ITEM_MAX)
         return -1;
     if (nitems > 0 && !items)
+        return -1;
+    if (!menu_tree_ok(items, nitems, 0))
         return -1;
 
     store = g_menus[slot];
@@ -3473,9 +3689,18 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
         kmemset(store, 0, sizeof(*store));
         g_menus[slot] = store;
     }
-    store->ctx_n = (uint8_t)nitems;
+    if (g_menu_open && g_menu_win == win && g_menu_open == 2)
+        menu_close();
+    menu_free_items(store->ctx, store->ctx_n);
     kmemset(store->ctx, 0, sizeof(store->ctx));
-    for (i = 0; i < nitems; i++)
-        menu_copy_item(&store->ctx[i], &items[i]);
+    store->ctx_n = 0;
+    if (nitems == 0)
+        return 0;
+    if (menu_copy_items(store->ctx, items, nitems, cur->pid, 0) != 0) {
+        menu_free_items(store->ctx, nitems);
+        kmemset(store->ctx, 0, sizeof(store->ctx));
+        return -1;
+    }
+    store->ctx_n = (uint8_t)nitems;
     return 0;
 }

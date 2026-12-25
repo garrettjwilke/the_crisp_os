@@ -42,7 +42,10 @@ enum {
     CMD_PASTE,
     CMD_ABOUT,
     CMD_CTX_INFO,
-    CMD_CTX_CLEAR
+    CMD_CTX_CLEAR,
+    CMD_RECENT_NOTES,
+    CMD_RECENT_TODO,
+    CMD_RECENT_README
 };
 
 static const char *g_labels[WT_COUNT] = {
@@ -72,39 +75,54 @@ static char g_status[48] = "Ready (Q or Esc to quit)";
 static char g_menu_msg[40] = "Menu: (none)";
 static void set_status(const char *msg);
 
+static const ui_menu_item_t g_recent_more[] = {
+    { CMD_RECENT_README, 0, "ReadMe", 0, 0, 0, 0 },
+};
+
+static const ui_menu_item_t g_recent_items[] = {
+    { CMD_RECENT_NOTES, 0, "Notes", '1', UI_MOD_CMD, 0, 0 },
+    { CMD_RECENT_TODO,  0, "Todo",  '2', UI_MOD_CMD, 0, 0 },
+    { 0, UI_MI_SUBMENU, "More", 0, 0, g_recent_more, 1 },
+};
+
 static const ui_menu_item_t g_file_items[] = {
-    { CMD_NEW,   0, "New",   'n', UI_MOD_CMD },
-    { CMD_OPEN,  0, "Open",  'o', UI_MOD_CMD },
-    { CMD_SAVE,  0, "Save",  's', UI_MOD_CMD },
-    { 0, UI_MI_SEPARATOR, "", 0, 0 },
-    { CMD_CLOSE, 0, "Close", 'w', UI_MOD_CMD },
+    { CMD_NEW,   0, "New",   'n', UI_MOD_CMD, 0, 0 },
+    { CMD_OPEN,  0, "Open",  'o', UI_MOD_CMD, 0, 0 },
+    { 0, UI_MI_SUBMENU, "Open Recent", 0, 0, g_recent_items, 3 },
+    { CMD_SAVE,  0, "Save",  's', UI_MOD_CMD, 0, 0 },
+    { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
+    { CMD_CLOSE, 0, "Close", 'w', UI_MOD_CMD, 0, 0 },
 };
 
 static const ui_menu_item_t g_edit_items[] = {
-    { CMD_CUT,   0, "Cut",   'x', UI_MOD_CMD },
-    { CMD_COPY,  0, "Copy",  'c', UI_MOD_CMD },
-    { CMD_PASTE, 0, "Paste", 'v', UI_MOD_CMD },
+    { CMD_CUT,   0, "Cut",   'x', UI_MOD_CMD, 0, 0 },
+    { CMD_COPY,  0, "Copy",  'c', UI_MOD_CMD, 0, 0 },
+    { CMD_PASTE, 0, "Paste", 'v', UI_MOD_CMD, 0, 0 },
 };
 
 static const ui_menu_t g_doc_menus[] = {
-    { "File", g_file_items, 5 },
+    { "File", g_file_items, 6 },
     { "Edit", g_edit_items, 3 },
 };
 
 static const ui_menu_item_t g_lab_items[] = {
-    { CMD_ABOUT, 0, "About", 0, 0 },
-    { CMD_CLOSE, 0, "Quit",  'q', UI_MOD_CMD },
+    { CMD_ABOUT, 0, "About", 0, 0, 0, 0 },
+    { CMD_CLOSE, 0, "Quit",  'q', UI_MOD_CMD, 0, 0 },
 };
 
 static const ui_menu_t g_lab_menus[] = {
     { "Lab", g_lab_items, 2 },
 };
 
+static const ui_menu_item_t g_ctx_more[] = {
+    { CMD_CTX_INFO,  0, "Inspect", 0, 0, 0, 0 },
+    { CMD_CTX_CLEAR, 0, "Clear",   0, 0, 0, 0 },
+};
+
 static const ui_menu_item_t g_ctx_items[] = {
-    { CMD_CTX_INFO,  0, "Inspect", 0, 0 },
-    { CMD_COPY,      0, "Copy",    0, 0 },
-    { 0, UI_MI_SEPARATOR, "", 0, 0 },
-    { CMD_CTX_CLEAR, 0, "Clear",   0, 0 },
+    { CMD_COPY, 0, "Copy", 0, 0, 0, 0 },
+    { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
+    { 0, UI_MI_SUBMENU, "More", 0, 0, g_ctx_more, 2 },
 };
 
 static const char *menu_cmd_name(uint16_t id)
@@ -120,6 +138,9 @@ static const char *menu_cmd_name(uint16_t id)
     case CMD_ABOUT:     return "About";
     case CMD_CTX_INFO:  return "Inspect";
     case CMD_CTX_CLEAR: return "Clear";
+    case CMD_RECENT_NOTES:  return "Notes";
+    case CMD_RECENT_TODO:   return "Todo";
+    case CMD_RECENT_README: return "ReadMe";
     default:            return "?";
     }
 }
@@ -655,7 +676,7 @@ static void open_test_window(int wt)
             ui_timer_set(g_wins[wt], TIMER_TOOLTIP_HIDE, 3000);
         else if (wt == WT_DOC) {
             ui_win_set_menu(g_wins[wt], g_doc_menus, 2, 0);
-            ui_win_set_context_menu(g_wins[wt], g_ctx_items, 4);
+            ui_win_set_context_menu(g_wins[wt], g_ctx_items, 3);
         }
         set_status(g_labels[wt]);
     }
