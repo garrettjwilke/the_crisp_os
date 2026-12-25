@@ -85,6 +85,7 @@ KERNEL_C_SRCS := \
 	src/kernel/api/rom.c \
 	src/kernel/api/font.c \
 	src/kernel/api/gfx.c \
+	src/kernel/api/richtext.c \
 	src/kernel/api/ui.c \
 	src/kernel/api/ipc.c \
 	src/kernel/drivers/fb_console.c \

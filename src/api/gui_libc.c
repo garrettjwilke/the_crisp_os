@@ -56,6 +56,90 @@ int gfx_measure_text(const char *s)
     return (int)api_call1(API_GFX_MEASURE, (uint32_t)(uintptr_t)s);
 }
 
+int gfx_font_count(void)
+{
+    return (int)api_call0(API_GFX_FONT_COUNT);
+}
+
+int gfx_font_info(int id, gfx_font_info_t *out)
+{
+    return (int)api_call2(API_GFX_FONT_INFO, (uint32_t)id, (uint32_t)(uintptr_t)out);
+}
+
+int gfx_font_find(const char *name)
+{
+    return (int)api_call1(API_GFX_FONT_FIND, (uint32_t)(uintptr_t)name);
+}
+
+int gfx_set_font(int id)
+{
+    return (int)api_call1(API_GFX_SET_FONT, (uint32_t)id);
+}
+
+int gfx_get_font(void)
+{
+    return (int)api_call0(API_GFX_GET_FONT);
+}
+
+int gfx_font_height(void)
+{
+    return (int)api_call0(API_GFX_FONT_HEIGHT);
+}
+
+int gfx_draw_text_ex(int x, int y, const char *s, int len, int font_id, uint32_t style)
+{
+    gfx_text_req_t req;
+    req.x = (int16_t)x;
+    req.y = (int16_t)y;
+    req.font_id = (int16_t)font_id;
+    req.len = (int16_t)len;
+    req.style = style;
+    req.text = s;
+    return (int)api_call1(API_GFX_DRAW_TEXT_EX, (uint32_t)(uintptr_t)&req);
+}
+
+int gfx_measure_text_ex(const char *s, int len, int font_id, uint32_t style)
+{
+    gfx_text_req_t req;
+    req.x = 0;
+    req.y = 0;
+    req.font_id = (int16_t)font_id;
+    req.len = (int16_t)len;
+    req.style = style;
+    req.text = s;
+    return (int)api_call1(API_GFX_MEASURE_EX, (uint32_t)(uintptr_t)&req);
+}
+
+int rt_layout(rt_doc_t *doc, int width)
+{
+    return (int)api_call2(API_RT_LAYOUT, (uint32_t)(uintptr_t)doc, (uint32_t)width);
+}
+
+int rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
+{
+    return (int)api_call3(API_RT_DRAW, (uint32_t)(uintptr_t)doc,
+                          (uint32_t)(uintptr_t)view, (uint32_t)scroll_y);
+}
+
+int rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32_t new_y)
+{
+    return (int)api_call4(API_RT_SCROLL, (uint32_t)(uintptr_t)doc,
+                          (uint32_t)(uintptr_t)view, (uint32_t)old_y, (uint32_t)new_y);
+}
+
+int rt_hit_test(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y,
+                int x, int y, rt_hit_t *out)
+{
+    rt_hit_req_t req;
+    req.doc = doc;
+    req.view = view;
+    req.scroll_y = scroll_y;
+    req.x = (int16_t)x;
+    req.y = (int16_t)y;
+    req.out = out;
+    return (int)api_call1(API_RT_HIT_TEST, (uint32_t)(uintptr_t)&req);
+}
+
 int gfx_set_clip(const gfx_rect_t *r)
 {
     return (int)api_call1(API_GFX_SET_CLIP, (uint32_t)(uintptr_t)r);
