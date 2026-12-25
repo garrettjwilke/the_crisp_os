@@ -1,5 +1,6 @@
 bugs found in current implementation or new things we need:
 - [ ] some windows need the ability to not be able to be resized...
+- [ ] PNG icons and mouse cursors and window decorations
 
 # the crisp OS — Roadmap & TODO
 
