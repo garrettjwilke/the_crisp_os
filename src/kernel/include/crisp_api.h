@@ -362,7 +362,8 @@
 #define UI_CURSOR_RESIZE_V  5
 #define UI_CURSOR_RESIZE_D  6
 #define UI_CURSOR_NODROP    7
-#define UI_CURSOR_COUNT     8
+#define UI_CURSOR_RESIZE_D2 8
+#define UI_CURSOR_COUNT     9
 
 #define UI_OVERFLOW_SCROLL  0  /* default: WM scrollbars when content overflows */
 #define UI_OVERFLOW_RESIZE  1  /* grow the window to fit content */

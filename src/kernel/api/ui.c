@@ -899,8 +899,11 @@ static int resize_cursor_for_edges(int edges)
 {
     int horiz = (edges & (RSZ_L | RSZ_R)) != 0;
     int vert = (edges & (RSZ_T | RSZ_B)) != 0;
-    if (horiz && vert)
+    if (horiz && vert) {
+        if (edges == (RSZ_L | RSZ_B) || edges == (RSZ_R | RSZ_T))
+            return UI_CURSOR_RESIZE_D2;
         return UI_CURSOR_RESIZE_D;
+    }
     if (horiz)
         return UI_CURSOR_RESIZE_H;
     if (vert)

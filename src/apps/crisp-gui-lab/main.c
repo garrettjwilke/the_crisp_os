@@ -1329,7 +1329,7 @@ static void draw_clip_window(void)
 static void draw_cursors_window(void)
 {
     static const char *names[] = {
-        "Arrow", "I-beam", "Hand", "Wait", "Resize H", "Resize V", "Resize D", "No Drop"
+        "Arrow", "I-beam", "Hand", "Wait", "Resize H", "Resize V", "Resize D", "No Drop", "Resize D2"
     };
     gfx_rect_t c;
     int i;

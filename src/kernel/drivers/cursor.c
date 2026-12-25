@@ -8,7 +8,7 @@
 
 #define CURSOR_W 16
 #define CURSOR_H 16
-#define CURSOR_N CRISP_PNG_CURSOR_COUNT
+#define CURSOR_N UI_CURSOR_COUNT
 
 static uint16_t g_arrow[CURSOR_H];
 static uint16_t g_mask[CURSOR_H];
@@ -129,11 +129,29 @@ static void cursor_origin(int16_t *x, int16_t *y)
     *y = (int16_t)(mouse_y() - g_hoty);
 }
 
+static uint16_t flip_bits16(uint16_t v)
+{
+    v = (uint16_t)(((v & 0x5555U) << 1) | ((v >> 1) & 0x5555U));
+    v = (uint16_t)(((v & 0x3333U) << 2) | ((v >> 2) & 0x3333U));
+    v = (uint16_t)(((v & 0x0F0FU) << 4) | ((v >> 4) & 0x0F0FU));
+    return (uint16_t)((v << 8) | (v >> 8));
+}
+
 static void cursor_load_cache(int shape)
 {
     int i;
     if (shape < 0 || shape >= CURSOR_N)
         shape = UI_CURSOR_ARROW;
+    if (shape == UI_CURSOR_RESIZE_D2) {
+        for (i = 0; i < CURSOR_H; i++) {
+            g_arrow[i] = flip_bits16(g_png_cursors[UI_CURSOR_RESIZE_D].ink[i]);
+            g_mask[i] = flip_bits16(g_png_cursors[UI_CURSOR_RESIZE_D].mask[i]);
+        }
+        g_hotx = (int16_t)(15 - g_png_cursors[UI_CURSOR_RESIZE_D].hotx);
+        g_hoty = g_png_cursors[UI_CURSOR_RESIZE_D].hoty;
+        g_shape = shape;
+        return;
+    }
     for (i = 0; i < CURSOR_H; i++) {
         g_arrow[i] = g_png_cursors[shape].ink[i];
         g_mask[i] = g_png_cursors[shape].mask[i];
