@@ -149,16 +149,16 @@ static uint32_t default_flags_for_type(uint16_t type)
                UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_ACTIVATE;
     case UI_WIN_POPUP:
         return UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_ACTIVATE |
-               UI_WF_DISMISS_OUTSIDE;
+               UI_WF_DISMISS_OUTSIDE | UI_WF_CONFINED;
     case UI_WIN_TOOLTIP:
         return UI_WF_BORDER | UI_WF_NO_ACTIVATE | UI_WF_CLICK_THROUGH |
-               UI_WF_NO_MARGIN;
+               UI_WF_NO_MARGIN | UI_WF_CONFINED;
     case UI_WIN_TOAST:
         return UI_WF_CLOSE_BTN | UI_WF_BORDER | UI_WF_SHADOW |
-               UI_WF_NO_ACTIVATE;
+               UI_WF_NO_ACTIVATE | UI_WF_CONFINED;
     case UI_WIN_OVERLAY:
         return UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW |
-               UI_WF_DISMISS_OUTSIDE;
+               UI_WF_DISMISS_OUTSIDE | UI_WF_CONFINED;
     case UI_WIN_FULLSCREEN:
         return UI_WF_NO_MARGIN;
     case UI_WIN_DESKTOP:
@@ -637,15 +637,23 @@ static void win_damage_rect(const ui_win_t *w, gfx_rect_t *out)
 {
     fb_info_t *fb = gfx_fb();
     int sh = (w->flags & UI_WF_SHADOW) ? 1 : 0;
+    int x0 = w->x;
+    int y0 = w->y;
     int x1 = w->x + w->w + sh;
     int y1 = w->y + w->h + sh;
 
-    out->x = w->x;
-    out->y = w->y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
     if (x1 > (int)fb->width) x1 = (int)fb->width;
     if (y1 > (int)fb->height) y1 = (int)fb->height;
-    out->w = (int16_t)(x1 - w->x);
-    out->h = (int16_t)(y1 - w->y);
+    if (x0 >= x1 || y0 >= y1) {
+        out->x = out->y = out->w = out->h = 0;
+        return;
+    }
+    out->x = (int16_t)x0;
+    out->y = (int16_t)y0;
+    out->w = (int16_t)(x1 - x0);
+    out->h = (int16_t)(y1 - y0);
 }
 
 static void win_mark_dirty(ui_win_t *w, const gfx_rect_t *r, int chrome)
@@ -844,10 +852,11 @@ static void redraw_title_only(int win)
     if (w->shaded) {
         win_damage_rect(w, &tr);
     } else {
+        int sh = (w->flags & UI_WF_SHADOW) ? 1 : 0;
         bw = win_border_w(w);
         tr.x = w->x;
         tr.y = w->y;
-        tr.w = w->w;
+        tr.w = (int16_t)(w->w + sh);
         tr.h = (int16_t)(bw + th + 1);
     }
 
@@ -1274,7 +1283,7 @@ static void win_clamp_size(const ui_win_t *w, int *pw, int *ph)
     if (*ph > max_h) *ph = max_h;
 }
 
-static void win_clamp_pos(ui_win_t *w, int x, int y)
+static void clamp_pos_to_policy(const ui_win_t *w, int x, int y, int16_t *ox, int16_t *oy)
 {
     gfx_rect_t wa;
     fb_info_t *fb = gfx_fb();
@@ -1288,14 +1297,38 @@ static void win_clamp_pos(ui_win_t *w, int x, int y)
         ui_get_work_area(&wa);
     }
 
-    if (x < wa.x) x = wa.x;
-    if (y < wa.y) y = wa.y;
-    if (x + w->w > wa.x + wa.w) x = wa.x + wa.w - w->w;
-    if (y + w->h > wa.y + wa.h) y = wa.y + wa.h - w->h;
-    if (x < wa.x) x = wa.x;
-    if (y < wa.y) y = wa.y;
-    w->x = (int16_t)x;
-    w->y = (int16_t)y;
+    if (w->flags & UI_WF_CONFINED ||
+        w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_DESKTOP || w->type == UI_WIN_PANEL) {
+        if (x < wa.x) x = wa.x;
+        if (y < wa.y) y = wa.y;
+        if (x + w->w > wa.x + wa.w) x = wa.x + wa.w - w->w;
+        if (y + w->h > wa.y + wa.h) y = wa.y + wa.h - w->h;
+        if (x < wa.x) x = wa.x;
+        if (y < wa.y) y = wa.y;
+    } else {
+        /* Free by default: allow sliding off left/right/bottom while keeping
+         * a grabbable strip of the title bar reachable inside the work area. */
+        int keep_x = w->w < 32 ? w->w : 32;
+        int th = win_title_h(w);
+        int keep_y = th > 0 ? (th + 2 * win_border_w(w)) : (w->h < 24 ? w->h : 24);
+        int min_x = wa.x + keep_x - w->w;
+        int max_x = wa.x + wa.w - keep_x;
+        int min_y = wa.y;
+        int max_y = wa.y + wa.h - keep_y;
+
+        if (x < min_x) x = min_x;
+        if (x > max_x) x = max_x;
+        if (y < min_y) y = min_y;
+        if (y > max_y) y = max_y;
+    }
+
+    *ox = (int16_t)x;
+    *oy = (int16_t)y;
+}
+
+static void win_clamp_pos(ui_win_t *w, int x, int y)
+{
+    clamp_pos_to_policy(w, x, y, &w->x, &w->y);
 }
 
 int ui_win_create(const ui_win_desc_t *desc)
@@ -1385,16 +1418,7 @@ int ui_win_destroy(int win)
 
 static void drag_clamp(const ui_win_t *w, int x, int y, int16_t *ox, int16_t *oy)
 {
-    gfx_rect_t wa;
-    ui_get_work_area(&wa);
-    if (x < wa.x) x = wa.x;
-    if (y < wa.y) y = wa.y;
-    if (x + w->w > wa.x + wa.w) x = wa.x + wa.w - w->w;
-    if (y + w->h > wa.y + wa.h) y = wa.y + wa.h - w->h;
-    if (x < wa.x) x = wa.x;
-    if (y < wa.y) y = wa.y;
-    *ox = (int16_t)x;
-    *oy = (int16_t)y;
+    clamp_pos_to_policy(w, x, y, ox, oy);
 }
 
 static void drag_erase_outline(void)
@@ -2295,7 +2319,6 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                             g_drag_y = w->y;
                             g_drag_w = w->w;
                             g_drag_h = w->h;
-                            drag_draw_outline();
                         }
                     } else {
                         g_implicit_cap = win;

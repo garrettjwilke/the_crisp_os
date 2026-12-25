@@ -129,6 +129,7 @@
 #define UI_WF_DISMISS_OUTSIDE (1UL << 14)
 #define UI_WF_CLICK_THROUGH   (1UL << 15)
 #define UI_WF_NO_MARGIN       (1UL << 16)
+#define UI_WF_CONFINED        (1UL << 17)
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1

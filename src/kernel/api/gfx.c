@@ -666,12 +666,25 @@ void gfx_outline_hide(void)
 {
     if (!g_ol_shown || !g_fb.base)
         return;
+    g_ol_shown = 0;
+    if (g_back) {
+        /* Restore directly from the up-to-date backbuffer so outline erase can
+         * never overwrite newly drawn window borders with stale pixels. */
+        gfx_present_rect(g_ol_x, g_ol_y, g_ol_w, 1);
+        if (g_ol_h > 1)
+            gfx_present_rect(g_ol_x, g_ol_y + g_ol_h - 1, g_ol_w, 1);
+        if (g_ol_h > 2) {
+            gfx_present_rect(g_ol_x, g_ol_y + 1, 1, g_ol_h - 2);
+            if (g_ol_w > 1)
+                gfx_present_rect(g_ol_x + g_ol_w - 1, g_ol_y + 1, 1, g_ol_h - 2);
+        }
+        return;
+    }
     cursor_lock();
     ol_restore_row(g_ol_top, g_ol_x, g_ol_y, g_ol_nb);
     if (g_ol_h > 1)
         ol_restore_row(g_ol_bot, g_ol_x, g_ol_y + g_ol_h - 1, g_ol_nb);
     ol_restore_bits(g_ol_x, g_ol_y, g_ol_w, g_ol_h);
-    g_ol_shown = 0;
     cursor_unlock();
 }
 
