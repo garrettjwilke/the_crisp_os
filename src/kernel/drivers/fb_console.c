@@ -26,15 +26,16 @@
  */
 #include "crisp.h"
 #include "kstring.h"
-#include "font_terminus_8x14.h"
+#include "font_terminus_6x12.h"
 
-#define CON_MAX_ROWS 64
-#define CON_MAX_COLS 80
+#define CON_MAX_ROWS 72
+#define CON_MAX_COLS 108
 
 static fb_info_t g_fb;
 static uint16_t  g_cols;
 static uint16_t  g_rows;
 static uint16_t  g_top_pad;
+static uint16_t  g_left_pad;
 static uint16_t  g_cx;
 static uint16_t  g_cy;
 static bool      g_dark = true;
@@ -61,17 +62,17 @@ static uint8_t  g_csi_nparams;
 static bool     g_csi_priv;
 static bool     g_csi_has_digit;
 
-static inline uint8_t *cell_ptr(uint16_t col, uint16_t row)
+static inline uint8_t *row_ptr(uint16_t row)
 {
-    uint32_t y = (uint32_t)g_top_pad + (uint32_t)row * CONSOLE_FONT_H;
+    uint32_t y = (uint32_t)g_top_pad + (uint32_t)row * TTY_FONT_H;
     uint8_t *base = g_draw ? g_draw : g_fb.base;
-    return base + y * g_fb.stride + col;
+    return base + y * g_fb.stride;
 }
 
-static inline uint8_t *live_cell_ptr(uint16_t col, uint16_t row)
+static inline uint8_t *live_row_ptr(uint16_t row)
 {
-    uint32_t y = (uint32_t)g_top_pad + (uint32_t)row * CONSOLE_FONT_H;
-    return g_fb.base + y * g_fb.stride + col;
+    uint32_t y = (uint32_t)g_top_pad + (uint32_t)row * TTY_FONT_H;
+    return g_fb.base + y * g_fb.stride;
 }
 
 static void draw_cursor_cell(bool on);
@@ -96,12 +97,12 @@ static void present_console(void)
             bytes = (uint32_t)g_fb.stride * g_fb.height;
             fb_scroll_asm(g_fb.base, g_draw, bytes >> 2);
         } else {
-            uint32_t row_bytes = (uint32_t)g_fb.stride * CONSOLE_FONT_H;
+            uint32_t row_bytes = (uint32_t)g_fb.stride * TTY_FONT_H;
             for (row = 0; row < g_rows; row++) {
                 uint32_t y;
                 if (!g_dirty_row[row])
                     continue;
-                y = (uint32_t)g_top_pad + (uint32_t)row * CONSOLE_FONT_H;
+                y = (uint32_t)g_top_pad + (uint32_t)row * TTY_FONT_H;
                 fb_scroll_asm(g_fb.base + y * g_fb.stride,
                               g_draw + y * g_fb.stride,
                               row_bytes >> 2);
@@ -175,21 +176,40 @@ static void put_cell(uint16_t col, uint16_t row, uint8_t ch, bool rev)
     }
     mark_row_dirty(row);
     idx = (uint8_t)(ch - 0x20);
-    fb_blit_glyph14_asm(cell_ptr(col, row), font_terminus_8x14[idx],
-                        g_fb.stride, glyph_invert_flag(rev));
+    fb_blit_glyph6x12_asm(row_ptr(row), font_terminus_6x12[idx],
+                          g_fb.stride, (uint32_t)g_left_pad + (uint32_t)col * TTY_FONT_W,
+                          glyph_invert_flag(rev));
 }
 
 /* Toggle cursor by XORing directly on the framebuffer so the character under
  * the cursor stays visible and is restored losslessly when turned off. */
 static void draw_cursor_cell(bool on)
 {
+    uint32_t x;
+    uint32_t bx;
+    uint32_t shift;
+    uint16_t mask16;
+    uint8_t mhi, mlo;
+    uint8_t *p;
+    int start_row;
+
     if (!g_fb.base || g_cursor_drawn == on)
         return;
     g_cursor_drawn = on;
-    uint8_t *p = live_cell_ptr(g_cx, g_cy);
-    int start_row = g_cursor_block ? 0 : 12;
-    for (int r = start_row; r < (int)CONSOLE_FONT_H; r++)
-        p[r * g_fb.stride] ^= 0xFFU;
+    x = (uint32_t)g_left_pad + (uint32_t)g_cx * TTY_FONT_W;
+    bx = x >> 3;
+    shift = x & 7U;
+    mask16 = (uint16_t)(0xFC00U >> shift);
+    mhi = (uint8_t)(mask16 >> 8);
+    mlo = (uint8_t)(mask16 & 0xFFU);
+    p = live_row_ptr(g_cy) + bx;
+    start_row = g_cursor_block ? 0 : 10;
+    for (int r = start_row; r < (int)TTY_FONT_H; r++) {
+        uint8_t *dst = p + (uint32_t)r * g_fb.stride;
+        dst[0] ^= mhi;
+        if (mlo)
+            dst[1] ^= mlo;
+    }
 }
 
 void fb_console_set_cursor_block(bool block)
@@ -282,9 +302,10 @@ void fb_console_resume(void)
 void fb_console_init(const fb_info_t *fb)
 {
     g_fb = *fb;
-    g_cols = fb->width / CONSOLE_FONT_W;
-    g_rows = fb->height / CONSOLE_FONT_H;
-    g_top_pad = (fb->height - g_rows * CONSOLE_FONT_H) / 2U;
+    g_cols = fb->width / TTY_FONT_W;
+    g_rows = fb->height / TTY_FONT_H;
+    g_left_pad = (fb->width - g_cols * TTY_FONT_W) / 2U;
+    g_top_pad = (fb->height - g_rows * TTY_FONT_H) / 2U;
     g_cx = 0;
     g_cy = 0;
     g_reverse = false;
@@ -304,7 +325,7 @@ void fb_console_init(const fb_info_t *fb)
 static void scroll_up(void)
 {
     uint8_t *base = g_draw ? g_draw : g_fb.base;
-    uint32_t row_bytes = (uint32_t)g_fb.stride * CONSOLE_FONT_H;
+    uint32_t row_bytes = (uint32_t)g_fb.stride * TTY_FONT_H;
     uint8_t *top = base + (uint32_t)g_top_pad * g_fb.stride;
     uint32_t move_longs = (row_bytes * (g_rows - 1U)) >> 2;
     fb_scroll_asm(top, top + row_bytes, move_longs);

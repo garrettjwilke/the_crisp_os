@@ -608,6 +608,97 @@ blit16_done:
 |                                 uint32_t stride, uint32_t height, uint32_t mode)
 | Byte-aligned 8px-wide glyph blitter for arbitrary height.
 | mode: 0 = transparent (OR), 1 = inverted opaque, 2 = opaque (copy).
+| void fb_blit_glyph6x12_asm(uint8_t *row_base, const uint8_t *glyph12,
+|                            uint32_t stride, uint32_t x, uint32_t invert)
+| Fast 6x12 opaque console glyph blitter. Uses 1-byte path when shift <= 2
+| and 2-byte path when shift > 2 (never reads/writes past right edge).
+	.globl	fb_blit_glyph6x12_asm
+fb_blit_glyph6x12_asm:
+	movem.l	%d2-%d6,-(%sp)
+	movea.l	24(%sp),%a0		| row_base
+	movea.l	28(%sp),%a1		| glyph12 (12 bytes, top 6 bits valid)
+	move.l	32(%sp),%d6		| stride
+	move.l	36(%sp),%d1		| x
+	move.l	40(%sp),%d5		| invert (0 or 1)
+
+	move.l	%d1,%d0
+	lsr.l	#3,%d0
+	adda.l	%d0,%a0			| dst = row_base + (x >> 3)
+	andi.w	#7,%d1
+	move.w	%d1,%d4			| d4 = shift (0..7)
+
+	cmpi.w	#2,%d4
+	bhi.s	g6_two_byte
+
+	| 1-byte fast path (shift in 0..2: all 6 bits fit in byte 0)
+	moveq	#0,%d2
+	move.b	#0xFC,%d2
+	lsr.b	%d4,%d2
+	not.b	%d2			| d2.b = keep mask
+	moveq	#11,%d1
+	tst.l	%d5
+	bne.s	g6_1b_inv
+g6_1b_norm:
+	move.b	(%a1)+,%d0
+	lsr.b	%d4,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_1b_norm
+	bra.s	g6_done
+g6_1b_inv:
+	move.b	(%a1)+,%d0
+	not.b	%d0
+	andi.b	#0xFC,%d0
+	lsr.b	%d4,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_1b_inv
+	bra.s	g6_done
+
+g6_two_byte:
+	| 2-byte path (shift in 3..7: 6 bits span byte 0 and byte 1)
+	move.w	#0xFC00,%d2
+	lsr.w	%d4,%d2
+	not.w	%d2
+	move.b	%d2,%d3			| d3.b = keep_lo
+	lsr.w	#8,%d2			| d2.b = keep_hi
+	moveq	#11,%d1
+	tst.l	%d5
+	bne.s	g6_2b_inv
+g6_2b_norm:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.b	%d3,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_norm
+	bra.s	g6_done
+g6_2b_inv:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	not.b	%d0
+	andi.b	#0xFC,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.b	%d3,1(%a0)
+	or.b	%d0,1(%a0)
+	lsr.w	#8,%d0
+	and.b	%d2,(%a0)
+	or.b	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_inv
+
+g6_done:
+	movem.l	(%sp)+,%d2-%d6
+	rts
+
 	.globl	fb_blit_glyph8_aligned_asm
 fb_blit_glyph8_aligned_asm:
 	move.l	%d2,-(%sp)
