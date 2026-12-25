@@ -894,6 +894,22 @@ int ui_get_theme_pats(ui_theme_pats_t *out)
     return (int)api_call1(API_UI_GET_THEME_PATS, (uint32_t)(uintptr_t)out);
 }
 
+int ui_set_theme_fonts(const ui_theme_fonts_t *fonts)
+{
+    return (int)api_call1(API_UI_SET_THEME_FONTS, (uint32_t)(uintptr_t)fonts);
+}
+
+int ui_get_theme_fonts(ui_theme_fonts_t *out)
+{
+    return (int)api_call1(API_UI_GET_THEME_FONTS, (uint32_t)(uintptr_t)out);
+}
+
+int gfx_get_builtin_pat(int id, gfx_pattern_t *out, uint32_t *rows_out)
+{
+    return (int)api_call3(API_GFX_GET_BUILTIN_PAT, (uint32_t)id,
+                          (uint32_t)(uintptr_t)out, (uint32_t)(uintptr_t)rows_out);
+}
+
 int ui_win_set_bg_pat(int win, uint32_t pat_id, const gfx_pattern_t *custom)
 {
     return (int)api_call3(API_UI_WIN_SET_BG_PAT, (uint32_t)win, pat_id, (uint32_t)(uintptr_t)custom);

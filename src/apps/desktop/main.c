@@ -255,6 +255,7 @@ void desk_prefs_reload(int apply_theme)
     }
     if (g_desk > 0 &&
         (old.wallpaper != g_prefs.wallpaper ||
+         strcmp(old.desktop_pat, g_prefs.desktop_pat) != 0 ||
          old.panel_corner != g_prefs.panel_corner ||
          old.panel_indicator != g_prefs.panel_indicator)) {
         ui_win_invalidate(g_desk, 0);
@@ -287,7 +288,10 @@ void desk_draw(void)
     }
     do {
         gfx_rect_t fill = { 0, 0, c.w, c.h };
-        gfx_fill_rect(&fill, (uint32_t)g_prefs.wallpaper);
+        if (pats.desktop_custom)
+            gfx_fill_pattern(&fill, pats.desktop_custom);
+        else
+            gfx_fill_rect(&fill, (uint32_t)g_prefs.wallpaper);
         {
             int i;
             for (i = 0; i < DI_COUNT; i++) {

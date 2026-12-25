@@ -172,6 +172,19 @@ static ui_theme_pats_t g_theme_pats = {
     GFX_PAT_WHITE,
     NULL, NULL, NULL, NULL
 };
+static uint32_t      g_theme_pat_rows[4][32];
+static gfx_pattern_t g_theme_pat_copy[4];
+static ui_theme_fonts_t g_theme_fonts = {
+    UI_FONT_BODY,
+    UI_FONT_HEADER,
+    UI_FONT_CHROME,
+    UI_FONT_MONO
+};
+
+int ui_theme_font_body(void)   { return (int)g_theme_fonts.body_font; }
+int ui_theme_font_header(void) { return (int)g_theme_fonts.header_font; }
+int ui_theme_font_chrome(void) { return (int)g_theme_fonts.chrome_font; }
+int ui_theme_font_mono(void)   { return (int)g_theme_fonts.mono_font; }
 
 static void fill_pat_or_id(int x, int y, int w, int h, uint32_t pat_id, const gfx_pattern_t *custom)
 {
@@ -989,7 +1002,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int menu_sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         char clipped[UI_TITLE_MAX + 1];
 
-        gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+        gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? ui_theme_font_body() : ui_theme_font_chrome());
         font_h = gfx_font_height();
         text_y = title_y + (th - 1 - font_h) / 2;
 
@@ -1793,12 +1806,12 @@ void ui_get_metrics(ui_metrics_t *out)
     out->slim_title_h = UI_SLIM_TITLE_H;
     out->content_margin = UI_CONTENT_MARGIN;
     out->button_h = UI_BUTTON_H;
-    out->font_h = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (uint16_t)fi.height : UI_FONT_H;
-    out->header_font_h = (gfx_font_info(UI_FONT_HEADER, &fi) == 0) ? (uint16_t)fi.height : 15;
-    out->body_font = UI_FONT_BODY;
-    out->header_font = UI_FONT_HEADER;
-    out->chrome_font = UI_FONT_CHROME;
-    out->mono_font = UI_FONT_MONO;
+    out->font_h = (gfx_font_info(ui_theme_font_body(), &fi) == 0) ? (uint16_t)fi.height : UI_FONT_H;
+    out->header_font_h = (gfx_font_info(ui_theme_font_header(), &fi) == 0) ? (uint16_t)fi.height : 15;
+    out->body_font = (uint16_t)ui_theme_font_body();
+    out->header_font = (uint16_t)ui_theme_font_header();
+    out->chrome_font = (uint16_t)ui_theme_font_chrome();
+    out->mono_font = (uint16_t)ui_theme_font_mono();
     out->grow_size = UI_GROW_SIZE;
     out->pad = UI_PAD;
     out->scrollbar_w = UI_SCROLLBAR_W;
@@ -3495,12 +3508,12 @@ void ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags)
     if (label) {
         gfx_text_req_t req;
         gfx_font_info_t fi;
-        req.font_id = UI_FONT_BODY;
+        req.font_id = (int16_t)ui_theme_font_body();
         req.len = -1;
         req.style = (flags & UI_BUTTON_DEFAULT) ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL;
         req.text = label;
         tw = gfx_measure_text_ex(&req);
-        th = (gfx_font_info(UI_FONT_BODY, &fi) == 0) ? (int)fi.height : UI_FONT_H;
+        th = (gfx_font_info(ui_theme_font_body(), &fi) == 0) ? (int)fi.height : UI_FONT_H;
         tx = r->x + (r->w - tw) / 2;
         ty = r->y + (h - th) / 2;
         req.x = (int16_t)tx;
@@ -5598,6 +5611,39 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
     return 0;
 }
 
+static int theme_pat_equal(const gfx_pattern_t *a, const gfx_pattern_t *b)
+{
+    int i;
+    if (a == b)
+        return 1;
+    if (!a || !b)
+        return 0;
+    if (a->w != b->w || a->h != b->h)
+        return 0;
+    if (!a->rows || !b->rows)
+        return a->rows == b->rows;
+    for (i = 0; i < (int)a->h && i < 32; i++) {
+        if (a->rows[i] != b->rows[i])
+            return 0;
+    }
+    return 1;
+}
+
+static const gfx_pattern_t *theme_pat_store(int slot, const gfx_pattern_t *src)
+{
+    int i, h;
+    if (!src || !src->rows || (src->h != 8 && src->h != 16 && src->h != 32))
+        return NULL;
+    h = (int)src->h;
+    for (i = 0; i < h; i++)
+        g_theme_pat_rows[slot][i] = src->rows[i];
+    g_theme_pat_copy[slot].w = src->w;
+    g_theme_pat_copy[slot].h = src->h;
+    g_theme_pat_copy[slot].reserved = 0;
+    g_theme_pat_copy[slot].rows = g_theme_pat_rows[slot];
+    return &g_theme_pat_copy[slot];
+}
+
 int ui_set_theme_pats(const ui_theme_pats_t *pats)
 {
     int i;
@@ -5610,16 +5656,23 @@ int ui_set_theme_pats(const ui_theme_pats_t *pats)
     title_changed = (pats->active_title_pat != g_theme_pats.active_title_pat ||
                      pats->inactive_title_pat != g_theme_pats.inactive_title_pat ||
                      pats->slim_title_pat != g_theme_pats.slim_title_pat ||
-                     pats->active_title_custom != g_theme_pats.active_title_custom ||
-                     pats->inactive_title_custom != g_theme_pats.inactive_title_custom ||
-                     pats->slim_title_custom != g_theme_pats.slim_title_custom);
+                     !theme_pat_equal(pats->active_title_custom, g_theme_pats.active_title_custom) ||
+                     !theme_pat_equal(pats->inactive_title_custom, g_theme_pats.inactive_title_custom) ||
+                     !theme_pat_equal(pats->slim_title_custom, g_theme_pats.slim_title_custom));
     desk_changed = (pats->desktop_pat != g_theme_pats.desktop_pat ||
-                    pats->desktop_custom != g_theme_pats.desktop_custom);
+                    !theme_pat_equal(pats->desktop_custom, g_theme_pats.desktop_custom));
     if (!title_changed && !desk_changed) {
         ui_gui_unlock();
         return 0;
     }
-    g_theme_pats = *pats;
+    g_theme_pats.active_title_pat = pats->active_title_pat;
+    g_theme_pats.inactive_title_pat = pats->inactive_title_pat;
+    g_theme_pats.slim_title_pat = pats->slim_title_pat;
+    g_theme_pats.desktop_pat = pats->desktop_pat;
+    g_theme_pats.active_title_custom = theme_pat_store(0, pats->active_title_custom);
+    g_theme_pats.inactive_title_custom = theme_pat_store(1, pats->inactive_title_custom);
+    g_theme_pats.slim_title_custom = theme_pat_store(2, pats->slim_title_custom);
+    g_theme_pats.desktop_custom = theme_pat_store(3, pats->desktop_custom);
     if (title_changed) {
         for (i = 0; i < (int)g_order_n; i++) {
             int slot = (int)g_order[i];
@@ -5656,6 +5709,50 @@ void ui_get_theme_pats(ui_theme_pats_t *out)
     if (!out)
         return;
     *out = g_theme_pats;
+}
+
+int ui_set_theme_fonts(const ui_theme_fonts_t *fonts)
+{
+    int cnt = gfx_font_count();
+    ui_theme_fonts_t next;
+    int i;
+
+    if (!fonts)
+        return -1;
+    next = g_theme_fonts;
+    if (fonts->body_font >= 0 && fonts->body_font < cnt)
+        next.body_font = fonts->body_font;
+    if (fonts->header_font >= 0 && fonts->header_font < cnt)
+        next.header_font = fonts->header_font;
+    if (fonts->chrome_font >= 0 && fonts->chrome_font < cnt)
+        next.chrome_font = fonts->chrome_font;
+    if (fonts->mono_font >= 0 && fonts->mono_font < cnt)
+        next.mono_font = fonts->mono_font;
+
+    ui_gui_lock();
+    if (next.body_font == g_theme_fonts.body_font &&
+        next.header_font == g_theme_fonts.header_font &&
+        next.chrome_font == g_theme_fonts.chrome_font &&
+        next.mono_font == g_theme_fonts.mono_font) {
+        ui_gui_unlock();
+        return 0;
+    }
+    g_theme_fonts = next;
+    gfx_set_font((int)g_theme_fonts.body_font);
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        if (g_wins[i].used && !g_wins[i].minimized)
+            damage_win(&g_wins[i]);
+    }
+    post_redraw();
+    ui_gui_unlock();
+    return 0;
+}
+
+void ui_get_theme_fonts(ui_theme_fonts_t *out)
+{
+    if (!out)
+        return;
+    *out = g_theme_fonts;
 }
 
 int ui_win_set_bg_pat(int win, uint32_t pat_id, const gfx_pattern_t *custom)

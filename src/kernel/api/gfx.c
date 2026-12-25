@@ -540,6 +540,30 @@ void gfx_fill_pattern(int x, int y, int w, int h, const gfx_pattern_t *pat)
         cursor_unshield(sh);
 }
 
+int gfx_get_builtin_pat(int id, gfx_pattern_t *out, uint32_t *rows_out)
+{
+    int i;
+    if (!out || !rows_out || id < 0 || id >= CRISP_PNG_PAT_COUNT)
+        return -1;
+    if (id == GFX_PAT_WHITE || id == GFX_PAT_BLACK) {
+        uint32_t fill = (id == GFX_PAT_BLACK) ? 0xFFFFFFFFU : 0U;
+        out->w = 8;
+        out->h = 8;
+        out->reserved = 0;
+        for (i = 0; i < 8; i++)
+            rows_out[i] = fill;
+        out->rows = rows_out;
+        return 0;
+    }
+    out->w = g_builtin_pats[id].w;
+    out->h = g_builtin_pats[id].h;
+    out->reserved = 0;
+    for (i = 0; i < (int)out->h && i < 32; i++)
+        rows_out[i] = g_builtin_pats[id].rows[i];
+    out->rows = rows_out;
+    return 0;
+}
+
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 {
     uint8_t byte;

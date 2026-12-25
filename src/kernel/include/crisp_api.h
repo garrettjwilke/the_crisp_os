@@ -172,6 +172,9 @@
 #define API_UI_W_TERM_FIT     157
 #define API_UI_FLOAT_LABEL_SHOW 158
 #define API_UI_FLOAT_LABEL_HIDE 159
+#define API_UI_SET_THEME_FONTS  160
+#define API_UI_GET_THEME_FONTS  161
+#define API_GFX_GET_BUILTIN_PAT 162
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -660,6 +663,13 @@ typedef struct {
     const gfx_pattern_t *slim_title_custom;
     const gfx_pattern_t *desktop_custom;
 } ui_theme_pats_t;
+
+typedef struct {
+    int16_t body_font;
+    int16_t header_font;
+    int16_t chrome_font;
+    int16_t mono_font;
+} ui_theme_fonts_t;
 
 typedef struct {
     int16_t              active_pat;   /* GFX_PAT_* or GFX_PAT_INHERIT (-1) */

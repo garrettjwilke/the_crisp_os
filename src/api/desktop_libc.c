@@ -114,6 +114,42 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
     return &g_icon_app;
 }
 
+static __attribute__((noinline)) int catalog_load_index(const char *idx_path, crisp_app_ent_t *out, int max, int n)
+{
+    FILE *fp = fopen(idx_path, "r");
+    char line[96];
+    int loaded = 0;
+
+    if (!fp)
+        return -1;
+    while (n < max && fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        char *sp;
+        size_t len;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '#' || *p == '\0' || *p == '\n' || *p == '\r')
+            continue;
+        len = strlen(p);
+        while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r'))
+            p[--len] = '\0';
+        sp = strchr(p, ' ');
+        if (!sp || sp == p || !sp[1])
+            continue;
+        *sp = '\0';
+        if (catalog_has(out, n, p))
+            continue;
+        strncpy(out[n].name, p, CRISP_APP_NAME - 1);
+        out[n].name[CRISP_APP_NAME - 1] = '\0';
+        strncpy(out[n].path, sp + 1, CRISP_APP_PATH - 1);
+        out[n].path[CRISP_APP_PATH - 1] = '\0';
+        n++;
+        loaded = 1;
+    }
+    fclose(fp);
+    return loaded ? n : -1;
+}
+
 int crisp_app_scan(crisp_app_ent_t *out, int max)
 {
     static crisp_app_ent_t cache[CRISP_APP_MAX];
@@ -125,7 +161,9 @@ int crisp_app_scan(crisp_app_ent_t *out, int max)
     if (!out || max <= 0)
         return -1;
     if (cache_n < 0) {
-        n = catalog_add_dir("/bin", cache, CRISP_APP_MAX, 0);
+        n = catalog_load_index("/etc/gui_apps", cache, CRISP_APP_MAX, 0);
+        if (n < 0)
+            n = catalog_add_dir("/bin", cache, CRISP_APP_MAX, 0);
         if (crisp_xdg_bin(local, sizeof(local)) == 0)
             n = catalog_add_dir(local, cache, CRISP_APP_MAX, n);
         catalog_sort(cache, n);
@@ -141,9 +179,11 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
 {
     if (!p)
         return;
+    memset(p, 0, sizeof(*p));
     p->wallpaper = GFX_PAT_LTGRAY;
     p->dock_icon = CRISP_DOCK_ICON_32;
     p->dock_edit_side = 1;
+    p->dock_apps_view = 0;
     p->dock_autohide = 0;
     p->dock_autohide_delay = 1;
     p->title_side = 0;
@@ -152,14 +192,503 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->panel_corner = CRISP_PANEL_TL;
     p->panel_indicator = 1;
     p->panel_hotkey = '/';
+    strcpy(p->theme_name, "Classic");
+    snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", GFX_PAT_LTGRAY);
+    snprintf(p->active_title_pat, sizeof(p->active_title_pat), "%d", GFX_PAT_WHITE);
+    snprintf(p->inactive_title_pat, sizeof(p->inactive_title_pat), "%d", GFX_PAT_LTGRAY);
+    snprintf(p->slim_title_pat, sizeof(p->slim_title_pat), "%d", GFX_PAT_LTGRAY);
+    p->body_font[0] = '\0';
+    p->header_font[0] = '\0';
+    p->chrome_font[0] = '\0';
 }
 
-static int parse_int_key(const char *path, const char *key, int fallback)
+static __attribute__((noinline)) int parse_int_key(const char *path, const char *key, int fallback)
 {
     char val[16];
     if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
         return fallback;
     return atoi(val);
+}
+
+static __attribute__((noinline)) void parse_str_key(const char *path, const char *key, char *dst, size_t cap)
+{
+    char val[64];
+    if (!dst || cap == 0)
+        return;
+    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+        return;
+    strncpy(dst, val, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+uint32_t crisp_pat_tile_bits(uint8_t size, uint32_t raw_bits)
+{
+    if (size == 8) {
+        uint32_t b = raw_bits & 0xFFU;
+        return (b << 24) | (b << 16) | (b << 8) | b;
+    }
+    if (size == 16) {
+        uint32_t s = raw_bits & 0xFFFFU;
+        return (s << 16) | s;
+    }
+    return raw_bits;
+}
+
+int crisp_pat_dir(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    if (crisp_config_app_path("desktop", "patterns", out, cap) != 0)
+        return -1;
+    crisp_config_mkdirs(out);
+    return 0;
+}
+
+int crisp_pat_list(char names[][CRISP_PAT_NAME_MAX], int max)
+{
+    char dir[128];
+    DIR *dp;
+    struct dirent *de;
+    int n = 0;
+
+    if (!names || max <= 0)
+        return 0;
+    if (crisp_pat_dir(dir, sizeof(dir)) != 0)
+        return 0;
+    dp = opendir(dir);
+    if (!dp)
+        return 0;
+    while (n < max && (de = readdir(dp)) != 0) {
+        size_t len;
+        if (de->d_name[0] == '.')
+            continue;
+        len = strlen(de->d_name);
+        if (len <= 4 || strcmp(de->d_name + len - 4, ".pat") != 0)
+            continue;
+        len -= 4;
+        if (len >= CRISP_PAT_NAME_MAX)
+            len = CRISP_PAT_NAME_MAX - 1;
+        memcpy(names[n], de->d_name, len);
+        names[n][len] = '\0';
+        n++;
+    }
+    closedir(dp);
+    return n;
+}
+
+static uint32_t parse_hex_u32(const char *s)
+{
+    uint32_t v = 0;
+    while (*s) {
+        char c = *s++;
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+    }
+    return v;
+}
+
+int crisp_pat_load(const char *name, crisp_pat_t *out)
+{
+    char dir[128], path[168], line[48];
+    FILE *fp;
+    int size = 8;
+    int row = 0;
+
+    if (!name || !name[0] || !out)
+        return -1;
+    if (crisp_pat_dir(dir, sizeof(dir)) != 0)
+        return -1;
+    snprintf(path, sizeof(path), "%s/%s.pat", dir, name);
+    fp = fopen(path, "r");
+    if (!fp)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, name, sizeof(out->name) - 1);
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+            continue;
+        if (strncmp(p, "size=", 5) == 0) {
+            size = atoi(p + 5);
+            if (size != 8 && size != 16 && size != 32)
+                size = 8;
+            continue;
+        }
+        if (row < size && row < 32) {
+            out->rows[row] = crisp_pat_tile_bits((uint8_t)size, parse_hex_u32(p));
+            row++;
+        }
+    }
+    fclose(fp);
+    out->size = (uint8_t)size;
+    out->pat.w = (uint8_t)size;
+    out->pat.h = (uint8_t)size;
+    out->pat.reserved = 0;
+    out->pat.rows = out->rows;
+    return 0;
+}
+
+int crisp_pat_save(const char *name, const crisp_pat_t *pat)
+{
+    char dir[128], path[168], body[512];
+    int size, i, pos = 0;
+
+    if (!name || !name[0] || !pat)
+        return -1;
+    size = pat->size;
+    if (size != 8 && size != 16 && size != 32)
+        size = 8;
+    if (crisp_pat_dir(dir, sizeof(dir)) != 0)
+        return -1;
+    snprintf(path, sizeof(path), "%s/%s.pat", dir, name);
+    pos += snprintf(body + pos, sizeof(body) - (size_t)pos, "size=%d\n", size);
+    for (i = 0; i < size && pos < (int)sizeof(body) - 12; i++) {
+        if (size == 8)
+            pos += snprintf(body + pos, sizeof(body) - (size_t)pos, "%02X\n",
+                            (unsigned)((pat->rows[i] >> 24) & 0xFFU));
+        else if (size == 16)
+            pos += snprintf(body + pos, sizeof(body) - (size_t)pos, "%04X\n",
+                            (unsigned)((pat->rows[i] >> 16) & 0xFFFFU));
+        else
+            pos += snprintf(body + pos, sizeof(body) - (size_t)pos, "%08X\n",
+                            (unsigned)pat->rows[i]);
+    }
+    return crisp_config_write(path, body);
+}
+
+void crisp_pat_parse_ref(const char *ref, char *base_out, size_t base_cap,
+                         crisp_pat_xform_t *xf_out)
+{
+    const char *bar;
+    size_t blen;
+
+    if (xf_out)
+        memset(xf_out, 0, sizeof(*xf_out));
+    if (base_out && base_cap > 0)
+        base_out[0] = '\0';
+    if (!ref || !ref[0])
+        return;
+
+    bar = strchr(ref, '|');
+    blen = bar ? (size_t)(bar - ref) : strlen(ref);
+    if (base_out && base_cap > 0) {
+        if (blen >= base_cap)
+            blen = base_cap - 1;
+        memcpy(base_out, ref, blen);
+        base_out[blen] = '\0';
+    }
+    if (bar && xf_out) {
+        const char *p = bar + 1;
+        while (*p) {
+            if (*p == 'h' || *p == 'H') {
+                xf_out->hflip = 1;
+                p++;
+            } else if (*p == 'v' || *p == 'V') {
+                xf_out->vflip = 1;
+                p++;
+            } else if (*p == 'r' || *p == 'R') {
+                int deg = atoi(p + 1);
+                if (deg == 90) xf_out->rot = 1;
+                else if (deg == 180) xf_out->rot = 2;
+                else if (deg == 270) xf_out->rot = 3;
+                else xf_out->rot = 0;
+                p++;
+                while (*p >= '0' && *p <= '9')
+                    p++;
+            } else {
+                p++;
+            }
+        }
+    }
+}
+
+void crisp_pat_format_ref(const char *base, const crisp_pat_xform_t *xf,
+                          char *out, size_t cap)
+{
+    char flags[16];
+    int pos = 0;
+
+    if (!out || cap == 0)
+        return;
+    if (!base)
+        base = "3";
+    if (!xf || (!xf->hflip && !xf->vflip && (xf->rot & 3) == 0)) {
+        snprintf(out, cap, "%s", base);
+        return;
+    }
+    if (xf->hflip)
+        flags[pos++] = 'h';
+    if (xf->vflip)
+        flags[pos++] = 'v';
+    if ((xf->rot & 3) == 1)
+        pos += snprintf(flags + pos, sizeof(flags) - (size_t)pos, "r90");
+    else if ((xf->rot & 3) == 2)
+        pos += snprintf(flags + pos, sizeof(flags) - (size_t)pos, "r180");
+    else if ((xf->rot & 3) == 3)
+        pos += snprintf(flags + pos, sizeof(flags) - (size_t)pos, "r270");
+    flags[pos] = '\0';
+    snprintf(out, cap, "%s|%s", base, flags);
+}
+
+void crisp_pat_transform(crisp_pat_t *pat, const crisp_pat_xform_t *xf)
+{
+    uint32_t dst_raw[32];
+    int n, x, y;
+    uint8_t rot;
+
+    if (!pat || !xf)
+        return;
+    rot = xf->rot & 3;
+    if (!xf->hflip && !xf->vflip && rot == 0)
+        return;
+    n = (int)pat->size;
+    if (n != 8 && n != 16 && n != 32)
+        return;
+    memset(dst_raw, 0, sizeof(dst_raw));
+    for (y = 0; y < n; y++) {
+        for (x = 0; x < n; x++) {
+            int bit = (int)((pat->rows[y] >> (31 - x)) & 1U);
+            int tx, ty, dx, dy;
+            if (!bit)
+                continue;
+            tx = xf->hflip ? (n - 1 - x) : x;
+            ty = xf->vflip ? (n - 1 - y) : y;
+            if (rot == 1) {
+                dx = n - 1 - ty;
+                dy = tx;
+            } else if (rot == 2) {
+                dx = n - 1 - tx;
+                dy = n - 1 - ty;
+            } else if (rot == 3) {
+                dx = ty;
+                dy = n - 1 - tx;
+            } else {
+                dx = tx;
+                dy = ty;
+            }
+            dst_raw[dy] |= (1U << (n - 1 - dx));
+        }
+    }
+    for (y = 0; y < n; y++)
+        pat->rows[y] = crisp_pat_tile_bits(pat->size, dst_raw[y]);
+    pat->pat.w = pat->size;
+    pat->pat.h = pat->size;
+    pat->pat.reserved = 0;
+    pat->pat.rows = pat->rows;
+}
+
+int crisp_pat_load_ref(const char *ref, uint16_t *builtin_id_out, crisp_pat_t *custom_out)
+{
+    char base[CRISP_PAT_REF_MAX];
+    crisp_pat_xform_t xf;
+    int id = GFX_PAT_LTGRAY;
+    int has_xf;
+
+    if (builtin_id_out)
+        *builtin_id_out = GFX_PAT_LTGRAY;
+    if (!ref || !ref[0])
+        return 0;
+    crisp_pat_parse_ref(ref, base, sizeof(base), &xf);
+    has_xf = (xf.hflip || xf.vflip || (xf.rot & 3) != 0);
+
+    if (strncmp(base, "custom:", 7) == 0 && base[7]) {
+        if (custom_out && crisp_pat_load(base + 7, custom_out) == 0) {
+            if (has_xf)
+                crisp_pat_transform(custom_out, &xf);
+            return 1;
+        }
+        return 0;
+    }
+    id = atoi(base);
+    if (id < 0 || id >= GFX_PAT_COUNT)
+        id = GFX_PAT_LTGRAY;
+    if (builtin_id_out)
+        *builtin_id_out = (uint16_t)id;
+    if (has_xf && custom_out) {
+        gfx_pattern_t bp;
+        memset(custom_out, 0, sizeof(*custom_out));
+        if (gfx_get_builtin_pat(id, &bp, custom_out->rows) == 0 &&
+            (bp.h == 8 || bp.h == 16 || bp.h == 32)) {
+            custom_out->size = bp.h;
+            custom_out->pat.w = bp.w;
+            custom_out->pat.h = bp.h;
+            custom_out->pat.rows = custom_out->rows;
+            crisp_pat_transform(custom_out, &xf);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const crisp_theme_t g_builtin_themes[] = {
+    { "Classic",    "3", "0", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12" },
+    { "Dark Title", "3", "1", "4", "4", "Geneva 9", "Geneva 12", "Chicago 12" },
+    { "Light",      "0", "0", "0", "0", "Geneva 9", "Geneva 12", "Chicago 12" },
+    { "Diagonal",   "6", "5", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12" }
+};
+
+int crisp_theme_dir(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    if (crisp_config_app_path("desktop", "themes", out, cap) != 0)
+        return -1;
+    crisp_config_mkdirs(out);
+    return 0;
+}
+
+int crisp_theme_list(char names[][CRISP_THEME_NAME_MAX], int max)
+{
+    char dir[128];
+    DIR *dp;
+    struct dirent *de;
+    int n = 0, i;
+    int nbi = (int)(sizeof(g_builtin_themes) / sizeof(g_builtin_themes[0]));
+
+    if (!names || max <= 0)
+        return 0;
+    for (i = 0; i < nbi && n < max; i++) {
+        strncpy(names[n], g_builtin_themes[i].name, CRISP_THEME_NAME_MAX - 1);
+        names[n][CRISP_THEME_NAME_MAX - 1] = '\0';
+        n++;
+    }
+    if (crisp_theme_dir(dir, sizeof(dir)) != 0)
+        return n;
+    dp = opendir(dir);
+    if (!dp)
+        return n;
+    while (n < max && (de = readdir(dp)) != 0) {
+        size_t len;
+        char nm[CRISP_THEME_NAME_MAX];
+        int dup = 0;
+        if (de->d_name[0] == '.')
+            continue;
+        len = strlen(de->d_name);
+        if (len <= 4 || strcmp(de->d_name + len - 4, ".thm") != 0)
+            continue;
+        len -= 4;
+        if (len >= sizeof(nm))
+            len = sizeof(nm) - 1;
+        memcpy(nm, de->d_name, len);
+        nm[len] = '\0';
+        for (i = 0; i < n; i++) {
+            if (strcmp(names[i], nm) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup) {
+            strcpy(names[n], nm);
+            n++;
+        }
+    }
+    closedir(dp);
+    return n;
+}
+
+int crisp_theme_load(const char *name, crisp_theme_t *out)
+{
+    char dir[128], path[168];
+    int i;
+    int nbi = (int)(sizeof(g_builtin_themes) / sizeof(g_builtin_themes[0]));
+    FILE *fp;
+
+    if (!name || !name[0] || !out)
+        return -1;
+    *out = g_builtin_themes[0];
+    strncpy(out->name, name, sizeof(out->name) - 1);
+    out->name[sizeof(out->name) - 1] = '\0';
+
+    if (crisp_theme_dir(dir, sizeof(dir)) == 0) {
+        snprintf(path, sizeof(path), "%s/%s.thm", dir, name);
+        fp = fopen(path, "r");
+        if (fp) {
+            fclose(fp);
+            parse_str_key(path, "desktop_pat", out->desktop_pat, sizeof(out->desktop_pat));
+            parse_str_key(path, "active_title_pat", out->active_title_pat, sizeof(out->active_title_pat));
+            parse_str_key(path, "inactive_title_pat", out->inactive_title_pat, sizeof(out->inactive_title_pat));
+            parse_str_key(path, "slim_title_pat", out->slim_title_pat, sizeof(out->slim_title_pat));
+            parse_str_key(path, "body_font", out->body_font, sizeof(out->body_font));
+            parse_str_key(path, "header_font", out->header_font, sizeof(out->header_font));
+            parse_str_key(path, "chrome_font", out->chrome_font, sizeof(out->chrome_font));
+            return 0;
+        }
+    }
+    for (i = 0; i < nbi; i++) {
+        if (strcmp(g_builtin_themes[i].name, name) == 0) {
+            *out = g_builtin_themes[i];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int crisp_theme_save(const char *name, const crisp_theme_t *th)
+{
+    char dir[128], path[168], body[384];
+    if (!name || !name[0] || !th)
+        return -1;
+    if (crisp_theme_dir(dir, sizeof(dir)) != 0)
+        return -1;
+    snprintf(path, sizeof(path), "%s/%s.thm", dir, name);
+    snprintf(body, sizeof(body),
+             "desktop_pat=%s\n"
+             "active_title_pat=%s\n"
+             "inactive_title_pat=%s\n"
+             "slim_title_pat=%s\n"
+             "body_font=%s\n"
+             "header_font=%s\n"
+             "chrome_font=%s\n",
+             th->desktop_pat, th->active_title_pat,
+             th->inactive_title_pat, th->slim_title_pat,
+             th->body_font, th->header_font, th->chrome_font);
+    return crisp_config_write(path, body);
+}
+
+void crisp_theme_to_prefs(const crisp_theme_t *th, crisp_desk_prefs_t *p)
+{
+    uint16_t bid = GFX_PAT_LTGRAY;
+    if (!th || !p)
+        return;
+    strncpy(p->theme_name, th->name, sizeof(p->theme_name) - 1);
+    p->theme_name[sizeof(p->theme_name) - 1] = '\0';
+    strncpy(p->desktop_pat, th->desktop_pat, sizeof(p->desktop_pat) - 1);
+    p->desktop_pat[sizeof(p->desktop_pat) - 1] = '\0';
+    strncpy(p->active_title_pat, th->active_title_pat, sizeof(p->active_title_pat) - 1);
+    p->active_title_pat[sizeof(p->active_title_pat) - 1] = '\0';
+    strncpy(p->inactive_title_pat, th->inactive_title_pat, sizeof(p->inactive_title_pat) - 1);
+    p->inactive_title_pat[sizeof(p->inactive_title_pat) - 1] = '\0';
+    strncpy(p->slim_title_pat, th->slim_title_pat, sizeof(p->slim_title_pat) - 1);
+    p->slim_title_pat[sizeof(p->slim_title_pat) - 1] = '\0';
+    strncpy(p->body_font, th->body_font, sizeof(p->body_font) - 1);
+    p->body_font[sizeof(p->body_font) - 1] = '\0';
+    strncpy(p->header_font, th->header_font, sizeof(p->header_font) - 1);
+    p->header_font[sizeof(p->header_font) - 1] = '\0';
+    strncpy(p->chrome_font, th->chrome_font, sizeof(p->chrome_font) - 1);
+    p->chrome_font[sizeof(p->chrome_font) - 1] = '\0';
+    if (crisp_pat_load_ref(th->desktop_pat, &bid, 0) == 0)
+        p->wallpaper = (int)bid;
+}
+
+void crisp_theme_from_prefs(const crisp_desk_prefs_t *p, crisp_theme_t *th)
+{
+    if (!p || !th)
+        return;
+    memset(th, 0, sizeof(*th));
+    strncpy(th->name, p->theme_name, sizeof(th->name) - 1);
+    strncpy(th->desktop_pat, p->desktop_pat, sizeof(th->desktop_pat) - 1);
+    strncpy(th->active_title_pat, p->active_title_pat, sizeof(th->active_title_pat) - 1);
+    strncpy(th->inactive_title_pat, p->inactive_title_pat, sizeof(th->inactive_title_pat) - 1);
+    strncpy(th->slim_title_pat, p->slim_title_pat, sizeof(th->slim_title_pat) - 1);
+    strncpy(th->body_font, p->body_font, sizeof(th->body_font) - 1);
+    strncpy(th->header_font, p->header_font, sizeof(th->header_font) - 1);
+    strncpy(th->chrome_font, p->chrome_font, sizeof(th->chrome_font) - 1);
 }
 
 int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
@@ -176,6 +705,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     if (p->dock_icon != CRISP_DOCK_ICON_16)
         p->dock_icon = CRISP_DOCK_ICON_32;
     p->dock_edit_side = parse_int_key(path, "dock_edit_side", p->dock_edit_side) ? 1 : 0;
+    p->dock_apps_view = parse_int_key(path, "dock_apps_view", p->dock_apps_view) ? 1 : 0;
     p->dock_autohide = parse_int_key(path, "dock_autohide", p->dock_autohide) ? 1 : 0;
     p->dock_autohide_delay = parse_int_key(path, "dock_autohide_delay", p->dock_autohide_delay);
     if (p->dock_autohide_delay < 0)
@@ -191,6 +721,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
         p->mouse_speed = 3;
     if (p->wallpaper < 0 || p->wallpaper >= GFX_PAT_COUNT)
         p->wallpaper = GFX_PAT_LTGRAY;
+    snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", p->wallpaper);
     p->panel_corner = parse_int_key(path, "panel_corner", p->panel_corner);
     if (p->panel_corner < CRISP_PANEL_TL || p->panel_corner > CRISP_PANEL_OFF)
         p->panel_corner = CRISP_PANEL_TL;
@@ -198,13 +729,21 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     p->panel_hotkey = parse_int_key(path, "panel_hotkey", p->panel_hotkey);
     if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
         p->panel_hotkey = '/';
+    parse_str_key(path, "theme_name", p->theme_name, sizeof(p->theme_name));
+    parse_str_key(path, "desktop_pat", p->desktop_pat, sizeof(p->desktop_pat));
+    parse_str_key(path, "active_title_pat", p->active_title_pat, sizeof(p->active_title_pat));
+    parse_str_key(path, "inactive_title_pat", p->inactive_title_pat, sizeof(p->inactive_title_pat));
+    parse_str_key(path, "slim_title_pat", p->slim_title_pat, sizeof(p->slim_title_pat));
+    parse_str_key(path, "body_font", p->body_font, sizeof(p->body_font));
+    parse_str_key(path, "header_font", p->header_font, sizeof(p->header_font));
+    parse_str_key(path, "chrome_font", p->chrome_font, sizeof(p->chrome_font));
     return 0;
 }
 
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[128];
-    char body[320];
+    char body[640];
 
     if (!p)
         return -1;
@@ -214,6 +753,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "wallpaper=%d\n"
              "dock_icon=%d\n"
              "dock_edit_side=%d\n"
+             "dock_apps_view=%d\n"
              "dock_autohide=%d\n"
              "dock_autohide_delay=%d\n"
              "title_side=%d\n"
@@ -221,26 +761,59 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "mouse_speed=%d\n"
              "panel_corner=%d\n"
              "panel_indicator=%d\n"
-             "panel_hotkey=%d\n",
-             p->wallpaper, p->dock_icon, p->dock_edit_side,
+             "panel_hotkey=%d\n"
+             "theme_name=%s\n"
+             "desktop_pat=%s\n"
+             "active_title_pat=%s\n"
+             "inactive_title_pat=%s\n"
+             "slim_title_pat=%s\n"
+             "body_font=%s\n"
+             "header_font=%s\n"
+             "chrome_font=%s\n",
+             p->wallpaper, p->dock_icon, p->dock_edit_side, p->dock_apps_view,
              p->dock_autohide, p->dock_autohide_delay,
              p->title_side, p->title_dbl, p->mouse_speed,
-             p->panel_corner, p->panel_indicator, p->panel_hotkey);
+             p->panel_corner, p->panel_indicator, p->panel_hotkey,
+             p->theme_name, p->desktop_pat, p->active_title_pat,
+             p->inactive_title_pat, p->slim_title_pat,
+             p->body_font, p->header_font, p->chrome_font);
     return crisp_config_write(path, body);
+}
+
+static int resolve_font_id(const char *name, int fallback)
+{
+    int id;
+    if (!name || !name[0])
+        return fallback;
+    id = gfx_font_find(name);
+    return id >= 0 ? id : fallback;
 }
 
 int crisp_desk_prefs_apply(const crisp_desk_prefs_t *p)
 {
     ui_theme_pats_t pats;
+    ui_theme_fonts_t fonts;
+    crisp_pat_t dp, ap, ip, sp;
 
     if (!p)
         return -1;
-    ui_get_theme_pats(&pats);
-    if (pats.desktop_pat != (uint16_t)p->wallpaper || pats.desktop_custom != 0) {
-        pats.desktop_pat = (uint16_t)p->wallpaper;
-        pats.desktop_custom = 0;
-        ui_set_theme_pats(&pats);
-    }
+    memset(&pats, 0, sizeof(pats));
+    if (crisp_pat_load_ref(p->desktop_pat, &pats.desktop_pat, &dp))
+        pats.desktop_custom = &dp.pat;
+    if (crisp_pat_load_ref(p->active_title_pat, &pats.active_title_pat, &ap))
+        pats.active_title_custom = &ap.pat;
+    if (crisp_pat_load_ref(p->inactive_title_pat, &pats.inactive_title_pat, &ip))
+        pats.inactive_title_custom = &ip.pat;
+    if (crisp_pat_load_ref(p->slim_title_pat, &pats.slim_title_pat, &sp))
+        pats.slim_title_custom = &sp.pat;
+    ui_set_theme_pats(&pats);
+
+    fonts.body_font = (int16_t)resolve_font_id(p->body_font, UI_FONT_BODY);
+    fonts.header_font = (int16_t)resolve_font_id(p->header_font, UI_FONT_HEADER);
+    fonts.chrome_font = (int16_t)resolve_font_id(p->chrome_font, UI_FONT_CHROME);
+    fonts.mono_font = UI_FONT_MONO;
+    ui_set_theme_fonts(&fonts);
+
     ui_set_title_btn_side(p->title_side);
     ui_set_title_dblclick(p->title_dbl);
     ui_mouse_set_speed(p->mouse_speed);
@@ -406,6 +979,7 @@ int crisp_launch_uses_bump(const char *name)
 }
 
 static const crisp_panel_setting_t g_panel_catalog[] = {
+    { "theme",         "Theme",               CRISP_POPT_CYCLE  },
     { "dock_autohide", "Dock auto-hide",      CRISP_POPT_TOGGLE },
     { "wallpaper",     "Wallpaper",           CRISP_POPT_CYCLE  },
     { "dock_icon",     "Compact dock (16px)", CRISP_POPT_TOGGLE },

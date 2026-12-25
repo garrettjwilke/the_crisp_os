@@ -404,7 +404,12 @@ static int setting_toggle_val(const char *id)
 
 static const char *setting_cycle_text(const char *id)
 {
+    if (strcmp(id, "theme") == 0) {
+        return g_prefs.theme_name[0] ? g_prefs.theme_name : "Custom";
+    }
     if (strcmp(id, "wallpaper") == 0) {
+        if (strncmp(g_prefs.desktop_pat, "custom:", 7) == 0 && g_prefs.desktop_pat[7])
+            return g_prefs.desktop_pat + 7;
         int v = g_prefs.wallpaper;
         if (v < 0 || v >= GFX_PAT_COUNT) v = 0;
         return g_wall_short[v];
@@ -426,7 +431,25 @@ static void setting_activate(const char *id)
 {
     int dirty = 0;
 
-    if (strcmp(id, "dock_autohide") == 0) {
+    if (strcmp(id, "theme") == 0) {
+        char themes[24][CRISP_THEME_NAME_MAX];
+        int nt = crisp_theme_list(themes, 24);
+        if (nt > 0) {
+            int cur = -1, next, i;
+            crisp_theme_t th;
+            for (i = 0; i < nt; i++) {
+                if (strcmp(themes[i], g_prefs.theme_name) == 0) {
+                    cur = i;
+                    break;
+                }
+            }
+            next = (cur + 1) % nt;
+            if (crisp_theme_load(themes[next], &th) == 0) {
+                crisp_theme_to_prefs(&th, &g_prefs);
+                dirty = 1;
+            }
+        }
+    } else if (strcmp(id, "dock_autohide") == 0) {
         g_prefs.dock_autohide = !g_prefs.dock_autohide;
         dirty = 1;
     } else if (strcmp(id, "dock_icon") == 0) {
@@ -438,6 +461,7 @@ static void setting_activate(const char *id)
         dirty = 1;
     } else if (strcmp(id, "wallpaper") == 0) {
         g_prefs.wallpaper = (g_prefs.wallpaper + 1) % GFX_PAT_COUNT;
+        snprintf(g_prefs.desktop_pat, sizeof(g_prefs.desktop_pat), "%d", g_prefs.wallpaper);
         dirty = 1;
     } else if (strcmp(id, "mouse_speed") == 0) {
         g_prefs.mouse_speed = (g_prefs.mouse_speed + 1) % 4;

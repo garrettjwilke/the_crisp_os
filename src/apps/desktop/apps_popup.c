@@ -3,13 +3,18 @@
 #include <crisp_desktop.h>
 #include <string.h>
 
-#define APPS_COLS     4
-#define APPS_MAX_ROWS 3
-#define APPS_CELL_W   64
-#define APPS_CELL_H   50
-#define APPS_PAD      6
+#define APPS_COLS          4
+#define APPS_MAX_ROWS      3
+#define APPS_CELL_W        64
+#define APPS_CELL_H        50
+#define APPS_LIST_W        168
+#define APPS_LIST_ROW_H    20
+#define APPS_LIST_MAX_ROWS 7
+#define APPS_PAD           6
 
 static crisp_app_ent_t g_apps[CRISP_APP_MAX];
+static char g_labels[CRISP_APP_MAX][CRISP_APP_NAME];
+static int16_t g_label_w[CRISP_APP_MAX];
 static int g_napps;
 static int g_hot = -1;
 static int g_held = -1;
@@ -44,35 +49,59 @@ static void apps_scan(void)
     if (n < 0)
         n = 0;
     for (i = 0; i < n && g_napps < CRISP_APP_MAX; i++) {
+        int len, tw;
         if (!all[i].name[0] || strcmp(all[i].name, "desktop") == 0)
             continue;
-        g_apps[g_napps++] = all[i];
+        g_apps[g_napps] = all[i];
+        strncpy(g_labels[g_napps], all[i].name, CRISP_APP_NAME - 1);
+        g_labels[g_napps][CRISP_APP_NAME - 1] = '\0';
+        len = (int)strlen(g_labels[g_napps]);
+        tw = gfx_measure_text(g_labels[g_napps]);
+        while (tw > APPS_CELL_W - 4 && len > 2) {
+            g_labels[g_napps][--len] = '\0';
+            tw = gfx_measure_text(g_labels[g_napps]);
+        }
+        g_label_w[g_napps] = (int16_t)tw;
+        g_napps++;
     }
 }
 
 static void cell_rect(int idx, gfx_rect_t *r)
 {
-    int col = idx % APPS_COLS;
-    int row = idx / APPS_COLS;
-    r->x = (int16_t)(APPS_PAD + col * APPS_CELL_W);
-    r->y = (int16_t)(APPS_PAD + row * APPS_CELL_H);
-    r->w = APPS_CELL_W;
-    r->h = APPS_CELL_H;
+    if (g_prefs.dock_apps_view) {
+        r->x = APPS_PAD;
+        r->y = (int16_t)(APPS_PAD + idx * APPS_LIST_ROW_H);
+        r->w = APPS_LIST_W - APPS_PAD * 2;
+        r->h = APPS_LIST_ROW_H;
+        return;
+    }
+    {
+        int col = idx % APPS_COLS;
+        int row = idx / APPS_COLS;
+        r->x = (int16_t)(APPS_PAD + col * APPS_CELL_W);
+        r->y = (int16_t)(APPS_PAD + row * APPS_CELL_H);
+        r->w = APPS_CELL_W;
+        r->h = APPS_CELL_H;
+    }
 }
 
 static int hit_cell(int x, int y)
 {
-    int col, row, idx;
+    int idx;
     if (x < APPS_PAD || y < APPS_PAD)
         return -1;
-    col = (x - APPS_PAD) / APPS_CELL_W;
-    row = (y - APPS_PAD) / APPS_CELL_H;
-    if (col < 0 || col >= APPS_COLS || row < 0)
-        return -1;
-    idx = row * APPS_COLS + col;
-    if (idx < 0 || idx >= g_napps)
-        return -1;
-    return idx;
+    if (g_prefs.dock_apps_view) {
+        if (x >= APPS_LIST_W - APPS_PAD)
+            return -1;
+        idx = (y - APPS_PAD) / APPS_LIST_ROW_H;
+    } else {
+        int col = (x - APPS_PAD) / APPS_CELL_W;
+        int row = (y - APPS_PAD) / APPS_CELL_H;
+        if (col < 0 || col >= APPS_COLS || row < 0)
+            return -1;
+        idx = row * APPS_COLS + col;
+    }
+    return (idx >= 0 && idx < g_napps) ? idx : -1;
 }
 
 static void set_hot(int h)
@@ -110,16 +139,26 @@ void apps_popup_toggle(void)
     dock_clear_hot();
     apps_scan();
 
-    rows = (g_napps + APPS_COLS - 1) / APPS_COLS;
-    if (rows < 1)
-        rows = 1;
-    vis_rows = rows > APPS_MAX_ROWS ? APPS_MAX_ROWS : rows;
-    need_sb = rows > vis_rows;
+    if (g_prefs.dock_apps_view) {
+        rows = g_napps > 0 ? g_napps : 1;
+        vis_rows = rows > APPS_LIST_MAX_ROWS ? APPS_LIST_MAX_ROWS : rows;
+        need_sb = rows > vis_rows;
+        cw = APPS_LIST_W;
+        ch = rows * APPS_LIST_ROW_H + APPS_PAD * 2;
+        w = cw + 2 + (need_sb ? (int)g_m.scrollbar_w : 0);
+        h = vis_rows * APPS_LIST_ROW_H + APPS_PAD * 2 + 2;
+    } else {
+        rows = (g_napps + APPS_COLS - 1) / APPS_COLS;
+        if (rows < 1)
+            rows = 1;
+        vis_rows = rows > APPS_MAX_ROWS ? APPS_MAX_ROWS : rows;
+        need_sb = rows > vis_rows;
 
-    cw = APPS_COLS * APPS_CELL_W + APPS_PAD * 2;
-    ch = rows * APPS_CELL_H + APPS_PAD * 2;
-    w = cw + 2 + (need_sb ? (int)g_m.scrollbar_w : 0);
-    h = vis_rows * APPS_CELL_H + APPS_PAD * 2 + 2;
+        cw = APPS_COLS * APPS_CELL_W + APPS_PAD * 2;
+        ch = rows * APPS_CELL_H + APPS_PAD * 2;
+        w = cw + 2 + (need_sb ? (int)g_m.scrollbar_w : 0);
+        h = vis_rows * APPS_CELL_H + APPS_PAD * 2 + 2;
+    }
 
     if (w > (int)g_fb.width - 8)
         w = (int)g_fb.width - 8;
@@ -152,28 +191,10 @@ void apps_popup_toggle(void)
     g_held = -1;
     g_last_cursor = -1;
     g_apps_win = ui_win_create(&d);
-    if (g_apps_win > 0) {
+    if (g_apps_win > 0 && need_sb) {
         ui_win_set_overflow(g_apps_win, UI_OVERFLOW_SCROLL);
         ui_win_set_content_size(g_apps_win, 0, ch);
     }
-}
-
-static void draw_centered_trunc(int cx, int y, int max_w, const char *s)
-{
-    char buf[CRISP_APP_NAME];
-    int len, tw;
-
-    if (!s || !s[0])
-        return;
-    strncpy(buf, s, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-    len = (int)strlen(buf);
-    tw = gfx_measure_text(buf);
-    while (tw > max_w && len > 2) {
-        buf[--len] = '\0';
-        tw = gfx_measure_text(buf);
-    }
-    gfx_draw_text(cx - tw / 2, y, buf);
 }
 
 void apps_popup_draw(void)
@@ -190,10 +211,15 @@ void apps_popup_draw(void)
         return;
     }
 
-    rows = (g_napps + APPS_COLS - 1) / APPS_COLS;
-    if (rows < 1)
-        rows = 1;
-    total_h = rows * APPS_CELL_H + APPS_PAD * 2;
+    if (g_prefs.dock_apps_view) {
+        rows = g_napps > 0 ? g_napps : 1;
+        total_h = rows * APPS_LIST_ROW_H + APPS_PAD * 2;
+    } else {
+        rows = (g_napps + APPS_COLS - 1) / APPS_COLS;
+        if (rows < 1)
+            rows = 1;
+        total_h = rows * APPS_CELL_H + APPS_PAD * 2;
+    }
     if (total_h < c.h)
         total_h = c.h;
 
@@ -206,12 +232,17 @@ void apps_popup_draw(void)
             continue;
         }
         for (i = 0; i < g_napps; i++) {
-            int cx;
             cell_rect(i, &r);
-            cx = r.x + r.w / 2;
-            gfx_draw_icon_size(cx - 16, r.y + 3,
-                               crisp_app_icon(g_apps[i].name), GFX_ICON_LARGE);
-            draw_centered_trunc(cx, r.y + 37, r.w - 4, g_apps[i].name);
+            if (g_prefs.dock_apps_view) {
+                gfx_draw_icon_size(r.x + 2, r.y + 2,
+                                   crisp_app_icon(g_apps[i].name), GFX_ICON_SMALL);
+                gfx_draw_text(r.x + 22, r.y + 4, g_apps[i].name);
+            } else {
+                int cx = r.x + r.w / 2;
+                gfx_draw_icon_size(cx - 16, r.y + 3,
+                                   crisp_app_icon(g_apps[i].name), GFX_ICON_LARGE);
+                gfx_draw_text(cx - g_label_w[i] / 2, r.y + 37, g_labels[i]);
+            }
             if (i == g_hot)
                 gfx_invert_rect(&r);
         }

@@ -2,6 +2,7 @@
 #ifndef THE_CRISP_DESKTOP_H
 #define THE_CRISP_DESKTOP_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "crisp_api.h"
 
@@ -23,6 +24,11 @@
 #define CRISP_PANEL_PIN_MAX 8
 #define CRISP_PANEL_ID_MAX  20
 
+#define CRISP_PAT_NAME_MAX   28
+#define CRISP_PAT_REF_MAX    44
+#define CRISP_THEME_NAME_MAX 28
+#define CRISP_FONT_NAME_MAX  20
+
 #define CRISP_POPT_TOGGLE  0
 #define CRISP_POPT_CYCLE   1
 #define CRISP_POPT_ACTION  2
@@ -36,9 +42,10 @@ typedef struct {
 } crisp_app_ent_t;
 
 typedef struct {
-    int  wallpaper;           /* GFX_PAT_* */
+    int  wallpaper;           /* GFX_PAT_* (legacy fallback) */
     int  dock_icon;           /* 16 or 32 */
     int  dock_edit_side;      /* 0 = left, 1 = right */
+    int  dock_apps_view;      /* 0 = icons, 1 = list */
     int  dock_autohide;       /* 0 = always visible, 1 = auto-hide */
     int  dock_autohide_delay; /* 0 = 1s, 1 = 2s, 2 = 3s */
     int  title_side;          /* 0 = left, 1 = right */
@@ -47,7 +54,39 @@ typedef struct {
     int  panel_corner;        /* CRISP_PANEL_* */
     int  panel_indicator;     /* 0/1 */
     int  panel_hotkey;        /* Cmd+<char> key (default '/'), 0 = off */
+    char theme_name[CRISP_THEME_NAME_MAX];
+    char desktop_pat[CRISP_PAT_REF_MAX];
+    char active_title_pat[CRISP_PAT_REF_MAX];
+    char inactive_title_pat[CRISP_PAT_REF_MAX];
+    char slim_title_pat[CRISP_PAT_REF_MAX];
+    char body_font[CRISP_FONT_NAME_MAX];
+    char header_font[CRISP_FONT_NAME_MAX];
+    char chrome_font[CRISP_FONT_NAME_MAX];
 } crisp_desk_prefs_t;
+
+typedef struct {
+    uint8_t hflip;  /* 0 or 1 */
+    uint8_t vflip;  /* 0 or 1 */
+    uint8_t rot;    /* 0=0, 1=90, 2=180, 3=270 */
+} crisp_pat_xform_t;
+
+typedef struct {
+    uint8_t       size;        /* 8, 16, or 32 */
+    char          name[CRISP_PAT_NAME_MAX];
+    uint32_t      rows[32];    /* pre-tiled to 32 pixels wide */
+    gfx_pattern_t pat;
+} crisp_pat_t;
+
+typedef struct {
+    char name[CRISP_THEME_NAME_MAX];
+    char desktop_pat[CRISP_PAT_REF_MAX];
+    char active_title_pat[CRISP_PAT_REF_MAX];
+    char inactive_title_pat[CRISP_PAT_REF_MAX];
+    char slim_title_pat[CRISP_PAT_REF_MAX];
+    char body_font[CRISP_FONT_NAME_MAX];
+    char header_font[CRISP_FONT_NAME_MAX];
+    char chrome_font[CRISP_FONT_NAME_MAX];
+} crisp_theme_t;
 
 typedef struct {
     const char *id;
@@ -70,6 +109,23 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_load(crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_save(const crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_apply(const crisp_desk_prefs_t *p);
+
+int  crisp_pat_dir(char *out, size_t cap);
+int  crisp_pat_list(char names[][CRISP_PAT_NAME_MAX], int max);
+int  crisp_pat_load(const char *name, crisp_pat_t *out);
+int  crisp_pat_save(const char *name, const crisp_pat_t *pat);
+int  crisp_pat_load_ref(const char *ref, uint16_t *builtin_id_out, crisp_pat_t *custom_out);
+void crisp_pat_parse_ref(const char *ref, char *base_out, size_t base_cap, crisp_pat_xform_t *xf_out);
+void crisp_pat_format_ref(const char *base, const crisp_pat_xform_t *xf, char *out, size_t cap);
+void crisp_pat_transform(crisp_pat_t *pat, const crisp_pat_xform_t *xf);
+uint32_t crisp_pat_tile_bits(uint8_t size, uint32_t raw_bits);
+
+int  crisp_theme_dir(char *out, size_t cap);
+int  crisp_theme_list(char names[][CRISP_THEME_NAME_MAX], int max);
+int  crisp_theme_load(const char *name, crisp_theme_t *out);
+int  crisp_theme_save(const char *name, const crisp_theme_t *th);
+void crisp_theme_to_prefs(const crisp_theme_t *th, crisp_desk_prefs_t *p);
+void crisp_theme_from_prefs(const crisp_desk_prefs_t *p, crisp_theme_t *th);
 
 int  crisp_panel_settings_catalog(const crisp_panel_setting_t **out);
 int  crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max);

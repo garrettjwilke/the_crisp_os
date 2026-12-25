@@ -271,6 +271,161 @@ int ui_save_file(char *path, int cap)
     return file_dialog(path, cap, 1);
 }
 
+static int valid_scoped_name(const char *s)
+{
+    if (!s || !s[0])
+        return 0;
+    if (strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
+        return 0;
+    while (*s) {
+        if (*s == '/' || *s == '\\')
+            return 0;
+        s++;
+    }
+    return 1;
+}
+
+int ui_save_file_in_dir(const char *title, const char *dir,
+                        const char *ext, char *name_buf, int cap)
+{
+    ui_win_desc_t d;
+    ui_event_t ev;
+    int win;
+    int result = -1;
+    char names[32][32];
+    const char *items[32];
+    int n = 0;
+    size_t ext_len = ext ? strlen(ext) : 0;
+    ui_list_t list;
+    ui_textfield_t tf;
+    ui_button_t okb = { "Save", UI_W_DEFAULT, 0, 0 };
+    ui_button_t cab = { "Cancel", UI_W_CANCEL, 0, 0 };
+    DIR *dp;
+    struct dirent *de;
+
+    if (!dir || !dir[0] || !name_buf || cap < 2)
+        return -1;
+
+    dp = opendir(dir);
+    if (dp) {
+        while (n < 32 && (de = readdir(dp)) != 0) {
+            size_t len;
+            if (de->d_name[0] == '.')
+                continue;
+            len = strlen(de->d_name);
+            if (ext_len > 0) {
+                if (len <= ext_len || strcmp(de->d_name + len - ext_len, ext) != 0)
+                    continue;
+                len -= ext_len;
+            }
+            if (len >= sizeof(names[0]))
+                len = sizeof(names[0]) - 1;
+            memcpy(names[n], de->d_name, len);
+            names[n][len] = '\0';
+            items[n] = names[n];
+            n++;
+        }
+        closedir(dp);
+    }
+
+    memset(&list, 0, sizeof(list));
+    list.items = items;
+    list.count = (int16_t)n;
+    list.selected = -1;
+    list.row_h = 14;
+    list.sb.step = 1;
+    list.sb.viewport = 6;
+    list.sb.content = n;
+
+    memset(&tf, 0, sizeof(tf));
+    tf.buf = name_buf;
+    tf.cap = (uint16_t)cap;
+    tf.len = (uint16_t)strlen(name_buf);
+    tf.cursor = tf.len;
+    tf.sel = tf.cursor;
+    tf.flags = UI_W_FOCUSED;
+    tf.caret_on = 1;
+    tf.placeholder = "Name...";
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_MODAL;
+    d.title = title ? title : "Save";
+    dlg_center(&d, 260, 200);
+    win = ui_win_create(&d);
+    if (win < 0)
+        return -1;
+
+    for (;;) {
+        gfx_rect_t c, list_r, tf_r, ok, cancel;
+        int try_save = 0;
+
+        if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
+            break;
+        if (ui_win_content(win, &c) != 0)
+            continue;
+        file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+
+        if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
+            if (ev.key == UI_KEY_ESC)
+                break;
+            if (ev.key == UI_KEY_ENTER)
+                try_save = 1;
+        }
+        if (!try_save && ev.win == (uint16_t)win &&
+            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
+             ev.type == UI_EV_MOUSE_UP || ev.type == UI_EV_KEY)) {
+            if (ui_w_list_event(&list_r, &list, &ev) && list.selected >= 0 &&
+                list.selected < n) {
+                strncpy(name_buf, names[list.selected], (size_t)cap - 1);
+                name_buf[cap - 1] = '\0';
+                tf.len = (uint16_t)strlen(name_buf);
+                tf.cursor = tf.len;
+                tf.sel = tf.cursor;
+                ui_win_invalidate(win, 0);
+            } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
+                ui_win_invalidate(win, &tf_r);
+            } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
+                try_save = 1;
+            } else if (ui_w_button_event(&cancel, &cab, &ev) == 2) {
+                break;
+            }
+        }
+        if (try_save) {
+            if (valid_scoped_name(name_buf)) {
+                int exists = 0;
+                int i;
+                for (i = 0; i < n; i++) {
+                    if (strcmp(names[i], name_buf) == 0) {
+                        exists = 1;
+                        break;
+                    }
+                }
+                if (!exists || ui_confirm("Overwrite", "Replace existing file?")) {
+                    result = 0;
+                    break;
+                }
+                ui_win_invalidate(win, 0);
+            }
+        }
+        if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
+            if (ui_win_content(win, &c) == 0) {
+                do {
+                    file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+                    ui_w_list_draw(&list_r, &list);
+                    ui_w_textfield_draw(&tf_r, &tf);
+                    ui_w_button_draw(&ok, &okb);
+                    ui_w_button_draw(&cancel, &cab);
+                } while (ui_win_more_draw(win));
+            }
+            ui_win_end_draw();
+        }
+    }
+    ui_win_destroy(win);
+    return result;
+}
+
 int ui_progress_dialog(const char *title)
 {
     ui_win_desc_t d;

@@ -176,11 +176,19 @@ def main():
     fs.mkdir(1, 'mnt')
     fs.mkdir(1, 'tmp')
 
+    gui_apps = []
     if a.bin_dir and os.path.isdir(a.bin_dir):
         for name in sorted(os.listdir(a.bin_dir)):
             full = os.path.join(a.bin_dir, name)
             if os.path.isfile(full):
-                fs.add_file(bin_dir, name, open(full, 'rb').read())
+                raw_bin = open(full, 'rb').read()
+                fs.add_file(bin_dir, name, raw_bin)
+                if len(raw_bin) >= 32 and raw_bin[:4] == b'CRX1':
+                    flags = struct.unpack_from('>I', raw_bin, 28)[0]
+                    if flags == 1:
+                        gui_apps.append(f'{name} /bin/{name}\n')
+    if gui_apps:
+        fs.add_file(etc, 'gui_apps', ''.join(gui_apps))
 
     if a.bin020_dir and os.path.isdir(a.bin020_dir):
         bin020_dir = fs.mkdir(1, 'bin020')

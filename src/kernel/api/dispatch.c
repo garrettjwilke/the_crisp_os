@@ -432,6 +432,14 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_UI_FLOAT_LABEL_HIDE:
         ui_float_label_hide();
         return 0;
+    case API_UI_SET_THEME_FONTS:
+        return ui_set_theme_fonts((const ui_theme_fonts_t *)(uintptr_t)a1);
+    case API_UI_GET_THEME_FONTS:
+        ui_get_theme_fonts((ui_theme_fonts_t *)(uintptr_t)a1);
+        return 0;
+    case API_GFX_GET_BUILTIN_PAT:
+        return gfx_get_builtin_pat((int)a1, (gfx_pattern_t *)(uintptr_t)a2,
+                                   (uint32_t *)(uintptr_t)a3);
     case API_RT_COPY_SEL:
         return rt_copy_selection((rt_doc_t *)(uintptr_t)a1);
     case API_RT_HANDLE_KEY:

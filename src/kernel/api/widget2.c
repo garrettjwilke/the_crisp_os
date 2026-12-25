@@ -13,7 +13,7 @@ static int pt_in(const gfx_rect_t *r, int x, int y)
 static int body_font_h(void)
 {
     gfx_font_info_t fi;
-    if (gfx_font_info(UI_FONT_BODY, &fi) == 0 && fi.height > 0)
+    if (gfx_font_info(ui_theme_font_body(), &fi) == 0 && fi.height > 0)
         return (int)fi.height;
     return UI_FONT_H;
 }
@@ -25,7 +25,7 @@ static void draw_body(int x, int y, const char *s, int len, uint32_t style)
         return;
     req.x = (int16_t)x;
     req.y = (int16_t)y;
-    req.font_id = UI_FONT_BODY;
+    req.font_id = (int16_t)ui_theme_font_body();
     req.len = (int16_t)len;
     req.style = style;
     req.text = s;
@@ -39,7 +39,7 @@ static int measure_body(const char *s)
         return 0;
     req.x = 0;
     req.y = 0;
-    req.font_id = UI_FONT_BODY;
+    req.font_id = (int16_t)ui_theme_font_body();
     req.len = -1;
     req.style = GFX_TEXT_NORMAL;
     req.text = s;

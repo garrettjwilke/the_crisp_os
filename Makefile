@@ -330,7 +330,7 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard sr
 	objs=""; \
 	for s in src/apps/$*/*.c; do \
 		o=$(OBJROOT)/src/apps/$*/$$(basename $$s .c).o; \
-		$(CC) $(APP_CFLAGS) -c $$s -o $$o; \
+		$(CC) $(APP_CFLAGS) $(if $(filter desktop,$*),$(if $(filter 1,$(DEBUG)),,-Os)) -c $$s -o $$o; \
 		objs="$$objs $$o"; \
 	done; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \

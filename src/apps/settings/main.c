@@ -1,6 +1,8 @@
 /*
  * /bin/settings — sidebar System Settings for the crisp desktop
  */
+#include "pat_editor.h"
+#include "font_picker.h"
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
@@ -16,7 +18,7 @@
 #include <unistd.h>
 
 enum {
-    PG_DESK = 0,
+    PG_THEME = 0,
     PG_DOCK,
     PG_PANEL,
     PG_WIN,
@@ -30,7 +32,7 @@ enum {
 };
 
 static const ui_sidebar_item_t g_items[] = {
-    { "Desktop", 0, 0 },
+    { "Themes", 0, 0 },
     { "Dock", 0, 0 },
     { "Status Panel", 0, 0 },
     { "Windows", 0, 0 },
@@ -44,11 +46,6 @@ static const ui_sidebar_item_t g_items[] = {
 
 static const char *const g_corner_names[] = {
     "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right", "Disabled"
-};
-
-static const char *const g_wall_names[] = {
-    "White", "Black", "Gray", "Light Gray", "Dark Gray",
-    "Stripes", "Diagonal", "Dots", "Wave", "Brick", "Tile"
 };
 
 static int g_win;
@@ -75,6 +72,86 @@ static struct tm g_tm;
 static char g_panel_pins[CRISP_PANEL_PIN_MAX][CRISP_PANEL_ID_MAX];
 static int g_npanel_pins;
 static int g_capturing_key;
+
+#define CUSTOM_PAT_MAX 19
+#define THEME_LIST_MAX 20
+
+static crisp_pat_t g_cpats[CUSTOM_PAT_MAX];
+static int g_ncpats;
+static char g_themes[THEME_LIST_MAX][CRISP_THEME_NAME_MAX];
+static const char *g_theme_ptrs[THEME_LIST_MAX];
+static int g_nthemes;
+static ui_list_t g_theme_list;
+
+static void reload_custom_pats(void)
+{
+    char names[CUSTOM_PAT_MAX][CRISP_PAT_NAME_MAX];
+    int n = crisp_pat_list(names, CUSTOM_PAT_MAX);
+    int i;
+
+    g_ncpats = 0;
+    for (i = 0; i < n; i++) {
+        if (crisp_pat_load(names[i], &g_cpats[g_ncpats]) == 0)
+            g_ncpats++;
+    }
+}
+
+static void reload_themes(void)
+{
+    int i;
+    g_nthemes = crisp_theme_list(g_themes, THEME_LIST_MAX);
+    g_theme_list.selected = -1;
+    for (i = 0; i < g_nthemes; i++) {
+        g_theme_ptrs[i] = g_themes[i];
+        if (strcmp(g_themes[i], g_prefs.theme_name) == 0)
+            g_theme_list.selected = (int16_t)i;
+    }
+    g_theme_list.items = g_theme_ptrs;
+    g_theme_list.count = (int16_t)g_nthemes;
+    g_theme_list.row_h = 14;
+    g_theme_list.sb.step = 1;
+    g_theme_list.sb.viewport = 4;
+    g_theme_list.sb.content = g_nthemes;
+}
+
+static char *pat_target_ref(int tgt)
+{
+    if (tgt == 1) return g_prefs.active_title_pat;
+    if (tgt == 2) return g_prefs.inactive_title_pat;
+    if (tgt == 3) return g_prefs.slim_title_pat;
+    return g_prefs.desktop_pat;
+}
+
+static void draw_pat_swatch_ref(const gfx_rect_t *r, const char *ref, int selected)
+{
+    gfx_rect_t inner = gfx_rect_inset(r, selected ? 2 : 1, selected ? 2 : 1);
+    uint16_t bid = GFX_PAT_LTGRAY;
+    crisp_pat_t cp;
+
+    gfx_fill_rect(r, GFX_PAT_WHITE);
+    if (crisp_pat_load_ref(ref, &bid, &cp))
+        gfx_fill_pattern(&inner, &cp.pat);
+    else
+        gfx_fill_rect(&inner, bid);
+    gfx_frame_rect(r);
+    if (selected) {
+        gfx_rect_t f2 = gfx_rect_inset(r, 1, 1);
+        gfx_frame_rect(&f2);
+    }
+}
+
+static const char *font_display_name(const char *stored, int fallback_id, char *tmp, size_t cap)
+{
+    gfx_font_info_t fi;
+    if (stored && stored[0])
+        return stored;
+    if (gfx_font_info(fallback_id, &fi) == 0 && fi.name[0]) {
+        strncpy(tmp, fi.name, cap - 1);
+        tmp[cap - 1] = '\0';
+        return tmp;
+    }
+    return "Default";
+}
 
 static int panel_pin_has(const char *id)
 {
@@ -154,6 +231,7 @@ static void save_prefs(void)
 {
     crisp_desk_prefs_save(&g_prefs);
     crisp_desk_prefs_apply(&g_prefs);
+    ui_get_metrics(&g_m);
 }
 
 static void layout(const gfx_rect_t *c, gfx_rect_t *side, gfx_rect_t *page)
@@ -195,6 +273,22 @@ static void draw_check(int x, int y, const char *label, int checked)
     ui_w_checkbox_draw(&r, &cb);
 }
 
+static void on_theme_pat_picked(const char *new_ref, void *ctx)
+{
+    int slot = *(int *)ctx;
+    char *dst = pat_target_ref(slot);
+    strncpy(dst, new_ref, CRISP_PAT_REF_MAX - 1);
+    dst[CRISP_PAT_REF_MAX - 1] = '\0';
+    if (slot == 0) {
+        uint16_t bid = GFX_PAT_LTGRAY;
+        if (crisp_pat_load_ref(new_ref, &bid, 0) == 0)
+            g_prefs.wallpaper = (int)bid;
+    }
+    strcpy(g_prefs.theme_name, "Custom");
+    reload_custom_pats();
+    save_prefs();
+}
+
 static void draw_page(const gfx_rect_t *page)
 {
     int y = 4;
@@ -203,41 +297,90 @@ static void draw_page(const gfx_rect_t *page)
     gfx_rect_t r;
 
     switch (g_sb.selected) {
-    case PG_DESK:
-        gfx_draw_header(page->x, page->y + y, "Wallpaper");
-        y += g_m.header_font_h + 6;
-        for (i = 0; i < GFX_PAT_COUNT; i++) {
-            draw_radio(page->x, page->y + y, g_wall_names[i], (int16_t)i,
-                       (int16_t)g_prefs.wallpaper);
-            y += 16;
+    case PG_THEME: {
+        static const char *const slot_lbls[4] = { "Desk", "Active", "Inact", "Slim" };
+        char ftmp[24];
+        gfx_rect_t lr = { page->x, (int16_t)(page->y + 4 + g_m.header_font_h + 4),
+                          (int16_t)(page->w - 4), 60 };
+        int sy, fy, bw;
+
+        gfx_draw_header(page->x, page->y + y, "Themes");
+        ui_w_list_draw(&lr, &g_theme_list);
+
+        /* 4 pattern preview swatches */
+        sy = lr.y + lr.h + 6;
+        bw = (page->w - 16) / 4;
+        for (i = 0; i < 4; i++) {
+            gfx_rect_t sr;
+            sr.x = (int16_t)(page->x + i * (bw + 4));
+            sr.y = (int16_t)sy;
+            sr.w = (int16_t)bw;
+            sr.h = 20;
+            draw_pat_swatch_ref(&sr, pat_target_ref(i), 0);
+            gfx_draw_text(sr.x + 2, sr.y + 22, slot_lbls[i]);
         }
+
+        /* UI Font selectors */
+        fy = sy + 38;
+        gfx_draw_text(page->x, fy + 2, "Body:");
+        snprintf(line, sizeof(line), "%s >",
+                 font_display_name(g_prefs.body_font, UI_FONT_BODY, ftmp, sizeof(ftmp)));
+        r.x = (int16_t)(page->x + 56); r.y = (int16_t)fy;
+        r.w = (int16_t)(page->w - 60); r.h = 16;
+        ui_draw_button(&r, line, 0);
+
+        fy += 19;
+        gfx_draw_text(page->x, fy + 2, "Header:");
+        snprintf(line, sizeof(line), "%s >",
+                 font_display_name(g_prefs.header_font, UI_FONT_HEADER, ftmp, sizeof(ftmp)));
+        r.y = (int16_t)fy;
+        ui_draw_button(&r, line, 0);
+
+        fy += 19;
+        gfx_draw_text(page->x, fy + 2, "Title:");
+        snprintf(line, sizeof(line), "%s >",
+                 font_display_name(g_prefs.chrome_font, UI_FONT_CHROME, ftmp, sizeof(ftmp)));
+        r.y = (int16_t)fy;
+        ui_draw_button(&r, line, 0);
+
+        /* Save Theme... button */
+        r.w = 96; r.h = 18;
+        r.x = (int16_t)(page->x + page->w - 4 - r.w);
+        r.y = (int16_t)(page->y + page->h - 22);
+        ui_draw_button(&r, "Save Theme...", UI_BUTTON_DEFAULT);
         break;
-    case PG_DOCK:
-        gfx_draw_header(page->x, page->y + y, "Dock icons");
-        y += g_m.header_font_h + 6;
-        draw_radio(page->x, page->y + y, "32 x 32", 32, (int16_t)g_prefs.dock_icon);
-        y += 16;
-        draw_radio(page->x, page->y + y, "16 x 16", 16, (int16_t)g_prefs.dock_icon);
-        y += 22;
-        gfx_draw_header(page->x, page->y + y, "Edit button");
-        y += g_m.header_font_h + 6;
-        draw_radio(page->x, page->y + y, "Left", 0, (int16_t)g_prefs.dock_edit_side);
-        y += 16;
-        draw_radio(page->x, page->y + y, "Right", 1, (int16_t)g_prefs.dock_edit_side);
-        y += 22;
-        gfx_draw_header(page->x, page->y + y, "Auto-hide");
-        y += g_m.header_font_h + 6;
-        draw_check(page->x, page->y + y, "Smart auto-hide", g_prefs.dock_autohide);
-        y += 18;
+    }
+    case PG_DOCK: {
+        int col2 = page->x + page->w / 2;
+        int y1 = y;
+        gfx_draw_header(page->x, page->y + y1, "Dock icons");
+        gfx_draw_header(col2, page->y + y1, "Edit button");
+        y1 += g_m.header_font_h + 6;
+        draw_radio(page->x, page->y + y1, "32 x 32", 32, (int16_t)g_prefs.dock_icon);
+        draw_radio(col2, page->y + y1, "Left", 0, (int16_t)g_prefs.dock_edit_side);
+        y1 += 16;
+        draw_radio(page->x, page->y + y1, "16 x 16", 16, (int16_t)g_prefs.dock_icon);
+        draw_radio(col2, page->y + y1, "Right", 1, (int16_t)g_prefs.dock_edit_side);
+        y1 += 22;
+        gfx_draw_header(page->x, page->y + y1, "Auto-hide");
+        y1 += g_m.header_font_h + 6;
+        draw_check(page->x, page->y + y1, "Smart auto-hide", g_prefs.dock_autohide);
+        y1 += 18;
         if (g_prefs.dock_autohide) {
             static const char *delays[] = { "Fast (1s)", "Normal (2s)", "Slow (3s)" };
             for (i = 0; i < 3; i++) {
-                draw_radio(page->x + 12, page->y + y, delays[i], (int16_t)i,
+                draw_radio(page->x + 12, page->y + y1, delays[i], (int16_t)i,
                            (int16_t)g_prefs.dock_autohide_delay);
-                y += 16;
+                y1 += 16;
             }
         }
+        y1 += 6;
+        gfx_draw_header(page->x, page->y + y1, "All Apps view");
+        y1 += g_m.header_font_h + 6;
+        draw_radio(page->x, page->y + y1, "Icons", 0, (int16_t)g_prefs.dock_apps_view);
+        draw_radio(col2, page->y + y1, "List", 1, (int16_t)g_prefs.dock_apps_view);
         break;
+    }
     case PG_PANEL: {
         const crisp_panel_setting_t *cat = 0;
         int ncat = crisp_panel_settings_catalog(&cat);
@@ -414,6 +557,11 @@ static void draw(void)
     ui_win_end_draw();
 }
 
+void settings_redraw_parent(void)
+{
+    draw();
+}
+
 static int hit_radio_col(const gfx_rect_t *page, int x, int y, int y0, int n, int row_h)
 {
     int i;
@@ -431,37 +579,113 @@ static int click_page(const gfx_rect_t *page, int x, int y)
     int y0;
 
     switch (g_sb.selected) {
-    case PG_DESK:
-        y0 = 4 + g_m.header_font_h + 6;
-        i = hit_radio_col(page, x, y, y0, GFX_PAT_COUNT, 16);
-        if (i >= 0 && g_prefs.wallpaper != i) {
-            g_prefs.wallpaper = i;
-            save_prefs();
+    case PG_THEME: {
+        static const char *const slot_titles[4] = {
+            "Wallpaper Pattern",
+            "Active Title Pattern",
+            "Inactive Title Pattern",
+            "Slim Title Pattern"
+        };
+        int lr_y = page->y + 4 + g_m.header_font_h + 4;
+        int sy = lr_y + 60 + 6;
+        int bw = (page->w - 16) / 4;
+        int fy = sy + 38;
+        gfx_rect_t r;
+
+        for (i = 0; i < 4; i++) {
+            r.x = (int16_t)(page->x + i * (bw + 4));
+            r.y = (int16_t)sy;
+            r.w = (int16_t)bw;
+            r.h = 34;
+            if (gfx_rect_contains(&r, x, y)) {
+                int slot = i;
+                char tmp_ref[CRISP_PAT_REF_MAX];
+                strncpy(tmp_ref, pat_target_ref(slot), sizeof(tmp_ref) - 1);
+                tmp_ref[sizeof(tmp_ref) - 1] = '\0';
+                settings_pat_picker_run(slot_titles[slot], tmp_ref, sizeof(tmp_ref),
+                                        on_theme_pat_picked, &slot);
+                reload_custom_pats();
+                reload_themes();
+                ui_win_invalidate(g_win, 0);
+                return 1;
+            }
+        }
+        r.x = (int16_t)(page->x + 56);
+        r.w = (int16_t)(page->w - 60);
+        r.h = 16;
+        r.y = (int16_t)fy;
+        if (gfx_rect_contains(&r, x, y)) {
+            if (settings_font_picker_run("Body Font", g_prefs.body_font,
+                                         sizeof(g_prefs.body_font), UI_FONT_BODY)) {
+                strcpy(g_prefs.theme_name, "Custom");
+                save_prefs();
+            }
+            ui_win_invalidate(g_win, 0);
+            return 1;
+        }
+        r.y = (int16_t)(fy + 19);
+        if (gfx_rect_contains(&r, x, y)) {
+            if (settings_font_picker_run("Header Font", g_prefs.header_font,
+                                         sizeof(g_prefs.header_font), UI_FONT_HEADER)) {
+                strcpy(g_prefs.theme_name, "Custom");
+                save_prefs();
+            }
+            ui_win_invalidate(g_win, 0);
+            return 1;
+        }
+        r.y = (int16_t)(fy + 38);
+        if (gfx_rect_contains(&r, x, y)) {
+            if (settings_font_picker_run("Title Font", g_prefs.chrome_font,
+                                         sizeof(g_prefs.chrome_font), UI_FONT_CHROME)) {
+                strcpy(g_prefs.theme_name, "Custom");
+                save_prefs();
+            }
+            ui_win_invalidate(g_win, 0);
+            return 1;
+        }
+        r.w = 96; r.h = 18;
+        r.x = (int16_t)(page->x + page->w - 4 - r.w);
+        r.y = (int16_t)(page->y + page->h - 22);
+        if (gfx_rect_contains(&r, x, y)) {
+            char dir[128];
+            char tname[CRISP_THEME_NAME_MAX];
+            memset(tname, 0, sizeof(tname));
+            if (strcmp(g_prefs.theme_name, "Custom") != 0)
+                strncpy(tname, g_prefs.theme_name, sizeof(tname) - 1);
+            if (crisp_theme_dir(dir, sizeof(dir)) == 0 &&
+                ui_save_file_in_dir("Save Theme", dir, ".thm",
+                                    tname, (int)sizeof(tname)) == 0) {
+                crisp_theme_t th;
+                crisp_theme_from_prefs(&g_prefs, &th);
+                strncpy(th.name, tname, sizeof(th.name) - 1);
+                if (crisp_theme_save(tname, &th) == 0) {
+                    strncpy(g_prefs.theme_name, tname, sizeof(g_prefs.theme_name) - 1);
+                    save_prefs();
+                    reload_themes();
+                }
+            }
             return 1;
         }
         return 0;
-    case PG_DOCK:
+    }
+    case PG_DOCK: {
+        int col2 = page->x + page->w / 2;
         y0 = 4 + g_m.header_font_h + 6;
         i = hit_radio_col(page, x, y, y0, 2, 16);
-        if (i == 0 && g_prefs.dock_icon != 32) {
-            g_prefs.dock_icon = 32;
-            save_prefs();
-            return 1;
-        }
-        if (i == 1 && g_prefs.dock_icon != 16) {
-            g_prefs.dock_icon = 16;
-            save_prefs();
-            return 1;
-        }
-        if (i >= 0)
-            return 0;
-        y0 += 16 + 22 + g_m.header_font_h + 6;
-        i = hit_radio_col(page, x, y, y0, 2, 16);
         if (i >= 0) {
-            if (g_prefs.dock_edit_side != i) {
-                g_prefs.dock_edit_side = i;
-                save_prefs();
-                return 1;
+            if (x < col2) {
+                int want = (i == 0) ? 32 : 16;
+                if (g_prefs.dock_icon != want) {
+                    g_prefs.dock_icon = want;
+                    save_prefs();
+                    return 1;
+                }
+            } else {
+                if (g_prefs.dock_edit_side != i) {
+                    g_prefs.dock_edit_side = i;
+                    save_prefs();
+                    return 1;
+                }
             }
             return 0;
         }
@@ -472,16 +696,29 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             save_prefs();
             return 1;
         }
+        y0 += 18;
         if (g_prefs.dock_autohide) {
-            y0 += 18;
             i = hit_radio_col(page, x, y, y0, 3, 16);
             if (i >= 0 && g_prefs.dock_autohide_delay != i) {
                 g_prefs.dock_autohide_delay = i;
                 save_prefs();
                 return 1;
             }
+            y0 += 3 * 16;
+        }
+        y0 += 6 + g_m.header_font_h + 6;
+        if (y >= page->y + y0 && y < page->y + y0 + 14 &&
+            x >= page->x && x < page->x + page->w) {
+            int want = (x >= col2) ? 1 : 0;
+            if (g_prefs.dock_apps_view != want) {
+                g_prefs.dock_apps_view = want;
+                save_prefs();
+                return 1;
+            }
+            return 0;
         }
         return 0;
+    }
     case PG_PANEL: {
         const crisp_panel_setting_t *cat = 0;
         int ncat = crisp_panel_settings_catalog(&cat);
@@ -607,6 +844,8 @@ int main(int argc, char **argv)
     ui_get_metrics(&g_m);
     ui_get_work_area(&wa);
     crisp_desk_prefs_load(&g_prefs);
+    reload_custom_pats();
+    reload_themes();
     g_npanel_pins = crisp_panel_pins_load(g_panel_pins, CRISP_PANEL_PIN_MAX);
     if (g_npanel_pins < 0)
         g_npanel_pins = 0;
@@ -667,6 +906,21 @@ int main(int argc, char **argv)
             g_capturing_key = 0;
             ui_win_invalidate(g_win, 0);
             continue;
+        }
+        if (g_sb.selected == PG_THEME) {
+            gfx_rect_t lr = { page.x, (int16_t)(page.y + 4 + g_m.header_font_h + 4),
+                              (int16_t)(page.w - 4), 60 };
+            if (ui_w_list_event(&lr, &g_theme_list, &ev)) {
+                if (g_theme_list.selected >= 0 && g_theme_list.selected < g_nthemes) {
+                    crisp_theme_t th;
+                    if (crisp_theme_load(g_themes[g_theme_list.selected], &th) == 0) {
+                        crisp_theme_to_prefs(&th, &g_prefs);
+                        save_prefs();
+                    }
+                }
+                ui_win_invalidate(g_win, 0);
+                continue;
+            }
         }
         if (g_sb.selected == PG_USER) {
             gfx_rect_t tf = { page.x, (int16_t)(page.y + 4 + g_m.header_font_h + 8),
