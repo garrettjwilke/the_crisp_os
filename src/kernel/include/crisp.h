@@ -163,11 +163,25 @@ void fb_bitblt_asm(const fb_bitblt_req_t *req);
 void fb_blit_glyph16_asm(uint8_t *dst, uint32_t stride, const uint16_t *rows,
                          uint32_t height, uint32_t width, uint32_t shift,
                          uint32_t invert);
-void fb_cursor_save_asm(uint8_t *save, const uint8_t *src, uint32_t stride);
-void fb_cursor_restore_asm(uint8_t *dst, const uint8_t *save, uint32_t stride);
-void fb_cursor_blit_asm(uint8_t *dst, uint32_t stride, uint32_t shift,
-                        const uint16_t *mask, const uint16_t *ink,
-                        const uint8_t *save);
+typedef struct {
+    uint8_t        *fb;
+    uint32_t        stride;
+    uint16_t        width;
+    uint16_t        height;
+    int16_t         x;
+    int16_t         y;
+    int16_t         old_x;
+    int16_t         old_y;
+    const uint16_t *mask;
+    const uint16_t *ink;
+    uint8_t        *save;
+} fb_cursor_op_t;
+
+void fb_cursor_save_asm(const fb_cursor_op_t *op);
+void fb_cursor_restore_asm(const fb_cursor_op_t *op);
+void fb_cursor_blit_asm(const fb_cursor_op_t *op);
+void fb_cursor_move_asm(fb_cursor_op_t *op);
+void fb_cursor_restamp_asm(const fb_cursor_op_t *op);
 
 /* Console (kernel/drivers/fb_console.c) */
 void fb_console_init(const fb_info_t *fb);

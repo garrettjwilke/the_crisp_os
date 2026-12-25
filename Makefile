@@ -70,6 +70,7 @@ KERNEL_ASM_SRCS := \
 	src/kernel/arch/m68k/crt0.S \
 	src/kernel/arch/m68k/vectors.S \
 	src/kernel/arch/m68k/asm_fb.S \
+	src/kernel/arch/m68k/asm_cursor.S \
 	src/kernel/lib/asm_string.S
 
 KERNEL_C_SRCS := \

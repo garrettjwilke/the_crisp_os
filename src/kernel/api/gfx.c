@@ -213,6 +213,19 @@ int gfx_back_restore_snapshot(void)
     return 0;
 }
 
+static void gfx_copy_present_rect(int x, int y, int w, int h)
+{
+    if (x == 0 && w == (int)g_fb.width) {
+        uint32_t off = (uint32_t)y * g_fb.stride;
+        uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
+        fb_scroll_asm(g_fb.base + off, g_back + off, longs);
+    } else {
+        fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
+                         (uint32_t)x, (uint32_t)y, (uint32_t)y,
+                         (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
+    }
+}
+
 /* Atomically copy a dirty rectangle from backbuffer to live framebuffer */
 void gfx_present_rect(int x, int y, int w, int h)
 {
@@ -225,21 +238,18 @@ void gfx_present_rect(int x, int y, int w, int h)
     if (w <= 0 || h <= 0)
         return;
 
-    /* Shield only if this copy overlaps the pointer. Always hiding made
-     * hover redraws flicker and left Snow presenting a blank cursor. */
+    /* A partial copy can overwrite only part of the pointer. Restore the
+     * clean under-save first, copy, then stamp. IRQ stays off so Snow
+     * cannot present the hidden frame. */
     {
-        int sh = cursor_shield_rect(x, y, w, h);
-        if (x == 0 && w == (int)g_fb.width) {
-            uint32_t off = (uint32_t)y * g_fb.stride;
-            uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
-            fb_scroll_asm(g_fb.base + off, g_back + off, longs);
-        } else {
-            fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
-                             (uint32_t)x, (uint32_t)y, (uint32_t)y,
-                             (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
-        }
-        cursor_unshield(sh);
-        cursor_repair();
+        uint16_t sr = irq_save();
+        int hit = cursor_present_overlaps(x, y, w, h);
+        if (hit)
+            cursor_present_hide();
+        gfx_copy_present_rect(x, y, w, h);
+        if (hit)
+            cursor_present_show();
+        irq_restore(sr);
     }
 }
 
@@ -310,39 +320,23 @@ void gfx_flush_present(void)
         return;
     }
 
-    /* Shield the union of this frame's copies once, then restamp. */
+    /* If any rect touches the pointer, restore the clean under-save first,
+     * copy, then stamp so leftover cursor bits cannot stick. */
     {
-        int ux0 = g_pq[0].x;
-        int uy0 = g_pq[0].y;
-        int ux1 = g_pq[0].x + g_pq[0].w;
-        int uy1 = g_pq[0].y + g_pq[0].h;
-        int sh;
-        for (i = 1; i < g_pq_n; i++) {
-            int x1 = g_pq[i].x + g_pq[i].w;
-            int y1 = g_pq[i].y + g_pq[i].h;
-            if (g_pq[i].x < ux0) ux0 = g_pq[i].x;
-            if (g_pq[i].y < uy0) uy0 = g_pq[i].y;
-            if (x1 > ux1) ux1 = x1;
-            if (y1 > uy1) uy1 = y1;
-        }
-        sh = cursor_shield_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+        uint16_t sr = irq_save();
+        int hit = 0;
         for (i = 0; i < g_pq_n; i++) {
-            int x = g_pq[i].x;
-            int y = g_pq[i].y;
-            int w = g_pq[i].w;
-            int h = g_pq[i].h;
-            if (x == 0 && w == (int)g_fb.width) {
-                uint32_t off = (uint32_t)y * g_fb.stride;
-                uint32_t longs = ((uint32_t)h * g_fb.stride) >> 2;
-                fb_scroll_asm(g_fb.base + off, g_back + off, longs);
-            } else {
-                fb_copy_rect_asm(g_fb.base, g_back, g_fb.stride,
-                                 (uint32_t)x, (uint32_t)y, (uint32_t)y,
-                                 (uint32_t)w, (uint32_t)h, (int32_t)g_fb.stride);
-            }
+            if (cursor_present_overlaps(g_pq[i].x, g_pq[i].y,
+                                        g_pq[i].w, g_pq[i].h))
+                hit = 1;
         }
-        cursor_unshield(sh);
-        cursor_repair();
+        if (hit)
+            cursor_present_hide();
+        for (i = 0; i < g_pq_n; i++)
+            gfx_copy_present_rect(g_pq[i].x, g_pq[i].y, g_pq[i].w, g_pq[i].h);
+        if (hit)
+            cursor_present_show();
+        irq_restore(sr);
     }
     g_pq_n = 0;
 }

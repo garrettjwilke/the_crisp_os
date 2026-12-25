@@ -265,6 +265,8 @@ int ui_w_split_event(const gfx_rect_t *r, ui_split_t *sp, const ui_event_t *ev)
         if (pos < minv) pos = minv;
         if (pos > maxv) pos = maxv;
         sp->pos = (int16_t)pos;
+        if (ev->type == UI_EV_MOUSE_MOVE)
+            ui_set_cursor((sp->flags & UI_W_VERTICAL) ? UI_CURSOR_RESIZE_V : UI_CURSOR_RESIZE_H);
         if (ev->type == UI_EV_MOUSE_UP) {
             sp->dragging = 0;
             ui_set_cursor(UI_CURSOR_ARROW);

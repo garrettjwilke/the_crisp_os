@@ -1,3 +1,6 @@
+bugs found in current implementation or new things we need:
+- [ ] some windows need the ability to not be able to be resized...
+
 # the crisp OS — Roadmap & TODO
 
 This document tracks the planned architecture and next steps for **the crisp OS**. Everything is written with intent from the ground up: keep **the crisp kernel** tiny, keep memory and CPU sharing rock-solid, keep the userland clean and POSIX-friendly, and make sure every graphical app shares a single, fast, resident API.

@@ -2131,6 +2131,7 @@ int main(int argc, char **argv)
             }
             if (ev.type == UI_EV_MOUSE_MOVE && g_rt_selecting) {
                 rt_hit_t hit;
+                ui_set_cursor(g_rt_doc.hover_link ? UI_CURSOR_HAND : UI_CURSOR_IBEAM);
                 if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0 &&
                     hit.char_index != g_rt_doc.sel_end) {
                     if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {

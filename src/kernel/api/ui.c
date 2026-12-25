@@ -4070,11 +4070,9 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
         ui_win_t *hw = win_get(win);
         int edges = hw ? hit_resize(hw, x, y) : 0;
         if (edges)
-            ui_set_cursor(resize_cursor_for_edges(edges));
-        else if (cursor_get_shape() == UI_CURSOR_RESIZE_D ||
-                 cursor_get_shape() == UI_CURSOR_RESIZE_H ||
-                 cursor_get_shape() == UI_CURSOR_RESIZE_V)
-            ui_set_cursor(UI_CURSOR_ARROW);
+            cursor_wm_default(resize_cursor_for_edges(edges), 1);
+        else
+            cursor_wm_default(UI_CURSOR_ARROW, 0);
     }
 
     if (moved) {
@@ -4456,6 +4454,7 @@ int ui_poll_event(ui_event_t *out)
 {
     if (!out)
         return -1;
+    cursor_commit();
     ui_gui_lock();
     if (g_frame_depth == 0 && !g_redraw_queued)
         ui_flush_frame();
@@ -4467,6 +4466,8 @@ int ui_poll_event(ui_event_t *out)
         kmemset(out, 0, sizeof(*out));
         return 0;
     }
+    if (out->type == UI_EV_MOUSE_MOVE)
+        cursor_move_delivered();
     return 1;
 }
 
@@ -4504,6 +4505,7 @@ int ui_wait_event(ui_event_t *out)
     for (;;) {
         /* Let a runnable shell/peer run even if this GUI task is busy. */
         proc_yield();
+        cursor_commit();
         ui_gui_lock();
         if (g_frame_depth == 0 && !g_redraw_queued)
             ui_flush_frame();
@@ -4512,6 +4514,8 @@ int ui_wait_event(ui_event_t *out)
             ui_flush_frame();
         ui_gui_unlock();
         if (ev_pop(out)) {
+            if (out->type == UI_EV_MOUSE_MOVE)
+                cursor_move_delivered();
             proc_yield();
             return 1;
         }
@@ -4521,6 +4525,8 @@ int ui_wait_event(ui_event_t *out)
         if (ev_pop(out)) {
             if (c)
                 c->waiting = 0;
+            if (out->type == UI_EV_MOUSE_MOVE)
+                cursor_move_delivered();
             proc_yield();
             return 1;
         }

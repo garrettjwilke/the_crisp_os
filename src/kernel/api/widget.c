@@ -286,7 +286,7 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
     if (!r || !tf || !tf->buf || tf->cap < 2 || !ev || (tf->flags & UI_W_DISABLED))
         return 0;
 
-    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(r, ev->x, ev->y) && !(ev->buttons & 1))
+    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(r, ev->x, ev->y))
         ui_set_cursor(UI_CURSOR_IBEAM);
 
     if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
@@ -1041,7 +1041,7 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
         return 1;
     }
 
-    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(&box, ev->x, ev->y) && !(ev->buttons & 1))
+    if (ev->type == UI_EV_MOUSE_MOVE && pt_in(&box, ev->x, ev->y))
         ui_set_cursor(UI_CURSOR_IBEAM);
 
     if (ev->type == UI_EV_MOUSE_DOWN && pt_in(&box, ev->x, ev->y)) {
