@@ -50,17 +50,51 @@ static const char *state_name(uint8_t st)
     return "?";
 }
 
-static void refresh(void)
+static int ci_strcmp(const char *a, const char *b)
 {
-    sys_meminfo_t mi;
-    struct statfs sfs;
-    uint32_t now = get_ticks();
-    uint32_t sum = 0;
-    int i;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb)
+            return (int)ca - (int)cb;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
 
-    g_nproc = crisp_proc_list(g_procs, 16);
-    if (g_nproc < 0)
-        g_nproc = 0;
+static int proc_cmp(const sys_procinfo_t *a, const sys_procinfo_t *b)
+{
+    int d = 0;
+    if (g_table.sort_col == 1) {
+        d = ci_strcmp(a->name, b->name);
+    } else if (g_table.sort_col == 2) {
+        d = (a->ticks < b->ticks) ? -1 : (a->ticks > b->ticks ? 1 : 0);
+    } else if (g_table.sort_col == 3) {
+        d = (a->ram < b->ram) ? -1 : (a->ram > b->ram ? 1 : 0);
+    } else {
+        d = (a->pid < b->pid) ? -1 : (a->pid > b->pid ? 1 : 0);
+    }
+    if (d == 0)
+        d = (a->pid < b->pid) ? -1 : (a->pid > b->pid ? 1 : 0);
+    return g_table.sort_desc ? -d : d;
+}
+
+static void rebuild_proc_cells(uint16_t keep_pid)
+{
+    int i, j;
+    int new_sel = g_table.selected;
+
+    for (i = 1; i < g_nproc; i++) {
+        sys_procinfo_t cur = g_procs[i];
+        j = i - 1;
+        while (j >= 0 && proc_cmp(&g_procs[j], &cur) > 0) {
+            g_procs[j + 1] = g_procs[j];
+            j--;
+        }
+        g_procs[j + 1] = cur;
+    }
+
     for (i = 0; i < g_nproc; i++) {
         snprintf(g_pid[i], sizeof(g_pid[i]), "%u", (unsigned)g_procs[i].pid);
         strncpy(g_name[i], g_procs[i].name, sizeof(g_name[i]) - 1);
@@ -71,13 +105,37 @@ static void refresh(void)
         g_cells[i * 4 + 1] = g_name[i];
         g_cells[i * 4 + 2] = g_ticks[i];
         g_cells[i * 4 + 3] = g_ram_s[i];
-        sum += g_procs[i].ticks;
+        if (keep_pid && g_procs[i].pid == keep_pid)
+            new_sel = i;
         (void)state_name(g_procs[i].state);
     }
     g_table.cells = g_cells;
     g_table.rows = (int16_t)g_nproc;
-    if (g_table.selected >= g_nproc)
-        g_table.selected = (int16_t)(g_nproc > 0 ? g_nproc - 1 : 0);
+    if (new_sel >= g_nproc)
+        new_sel = g_nproc > 0 ? g_nproc - 1 : 0;
+    if (new_sel < 0)
+        new_sel = 0;
+    g_table.selected = (int16_t)new_sel;
+}
+
+static void refresh(void)
+{
+    sys_meminfo_t mi;
+    struct statfs sfs;
+    uint32_t now = get_ticks();
+    uint32_t sum = 0;
+    uint16_t keep_pid = 0;
+    int i;
+
+    if (g_table.selected >= 0 && g_table.selected < g_nproc)
+        keep_pid = g_procs[g_table.selected].pid;
+
+    g_nproc = crisp_proc_list(g_procs, 16);
+    if (g_nproc < 0)
+        g_nproc = 0;
+    for (i = 0; i < g_nproc; i++)
+        sum += g_procs[i].ticks;
+    rebuild_proc_cells(keep_pid);
 
     if (g_last_ticks > 0 && now > g_last_ticks) {
         uint32_t dt = now - g_last_ticks;
@@ -140,10 +198,6 @@ static void draw(void)
     }
     do {
         layout(&c, &tabs, &page, &killb);
-        {
-            gfx_rect_t fill = c;
-            gfx_fill_rect(&fill, GFX_PAT_WHITE);
-        }
         ui_w_tabs_draw(&tabs, &g_tabs);
         if (g_tabs.selected == TAB_CPU) {
             gfx_draw_header(page.x, page.y, "CPU");
@@ -187,6 +241,10 @@ int main(int argc, char **argv)
     g_table.headers = g_headers;
     g_table.cols = 4;
     g_table.selected = 0;
+    g_table.flags = UI_W_SORTABLE;
+    g_table.sort_col = 0;
+    g_table.sort_desc = 0;
+    g_table.sort_desc_mask = (1U << 2) | (1U << 3); /* Ticks & RAM default descending */
     memset(&g_ram, 0, sizeof(g_ram));
     refresh();
 
@@ -232,8 +290,16 @@ int main(int argc, char **argv)
             continue;
         }
         if (g_tabs.selected == TAB_PROC) {
-            if (ui_w_table_event(&page, &g_table, &ev)) {
-                ui_win_invalidate(g_win, 0);
+            int tr = ui_w_table_event(&page, &g_table, &ev);
+            if (tr == UI_TABLE_EV_SORT) {
+                uint16_t keep = (g_table.selected >= 0 && g_table.selected < g_nproc)
+                                    ? g_procs[g_table.selected].pid : 0;
+                rebuild_proc_cells(keep);
+                ui_win_invalidate(g_win, &page);
+                continue;
+            }
+            if (tr) {
+                ui_win_invalidate(g_win, &page);
                 continue;
             }
             if (ui_w_button_event(&killb, &g_kill, &ev) == 2) {

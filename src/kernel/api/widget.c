@@ -1377,11 +1377,26 @@ static void table_geom(const gfx_rect_t *r, ui_table_t *tb,
     if (head_h_out) *head_h_out = hh;
 }
 
+static void table_draw_sort_arrow(int x, int y, int desc)
+{
+    /* Crisp 5x3 monochrome triangle indicator */
+    if (desc) {
+        gfx_hline(x, y, 5);
+        gfx_hline(x + 1, y + 1, 3);
+        gfx_hline(x + 2, y + 2, 1);
+    } else {
+        gfx_hline(x + 2, y, 1);
+        gfx_hline(x + 1, y + 1, 3);
+        gfx_hline(x, y + 2, 5);
+    }
+}
+
 void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
 {
     gfx_rect_t box, sb, inner;
     int rh, hh, i, c, y, cols, cw;
     int fh = body_font_h();
+    int sortable;
 
     if (!r || !tb || r->w < UI_SCROLLBAR_W + 16 || r->h < 24)
         return;
@@ -1390,14 +1405,37 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
     if (cols < 1) cols = 1;
     if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
     cw = (box.w - 4) / cols;
+    sortable = (tb->flags & UI_W_SORTABLE) != 0;
 
     gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
     if (hh) {
-        gfx_fill_rect(box.x + 1, box.y + 1, box.w - 2, hh, GFX_PAT_LTGRAY);
+        gfx_fill_rect(box.x + 1, box.y + 1, box.w - 2, hh - 1, GFX_PAT_WHITE);
         gfx_hline(box.x, box.y + hh, box.w);
         for (c = 0; c < cols; c++) {
-            if (tb->headers && tb->headers[c])
-                draw_body(box.x + 4 + c * cw, box.y + (hh - fh) / 2, tb->headers[c], -1, GFX_TEXT_BOLD);
+            int cx = box.x + 2 + c * cw;
+            int col_w = (c == cols - 1) ? (box.x + box.w - 1 - cx) : cw;
+            int is_sort = (sortable && tb->sort_col == (int8_t)c);
+            gfx_rect_t hclip;
+            if (c > 0)
+                gfx_vline(cx - 1, box.y + 2, hh - 3);
+            hclip.x = (int16_t)cx;
+            hclip.y = (int16_t)(box.y + 1);
+            hclip.w = (int16_t)(col_w - 2);
+            hclip.h = (int16_t)(hh - 1);
+            if (hclip.w > 0 && gfx_push_clip(&hclip) == 0) {
+                if (tb->headers && tb->headers[c]) {
+                    int tw = measure_body(tb->headers[c], -1, GFX_TEXT_BOLD);
+                    draw_body(cx + 2, box.y + (hh - fh) / 2, tb->headers[c], -1, GFX_TEXT_BOLD);
+                    if (is_sort) {
+                        int ax = cx + 2 + tw + 4;
+                        if (ax + 5 <= cx + col_w - 2)
+                            table_draw_sort_arrow(ax, box.y + (hh - 3) / 2, tb->sort_desc ? 1 : 0);
+                    }
+                }
+                gfx_pop_clip();
+            }
+            if (is_sort)
+                gfx_hline(cx - (c > 0 ? 0 : 1), box.y + hh - 1, col_w + (c > 0 ? 0 : 1));
         }
     }
 
@@ -1430,13 +1468,38 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
 int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
 {
     gfx_rect_t box, sb;
-    int rh, hh;
+    int rh, hh, cols, cw;
 
     if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
         return 0;
     table_geom(r, tb, &box, &sb, &rh, &hh);
     if (ui_scrollbar_event(&sb, &tb->sb, ev))
         return 1;
+    cols = tb->cols;
+    if (cols < 1) cols = 1;
+    if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
+    cw = (box.w - 4) / cols;
+
+    if (hh && (tb->flags & UI_W_SORTABLE) && pt_in(&box, ev->x, ev->y) &&
+        ev->y < box.y + hh) {
+        if (ev->type == UI_EV_MOUSE_MOVE) {
+            ui_set_cursor(UI_CURSOR_HAND);
+            return 0;
+        }
+        if (ev->type == UI_EV_MOUSE_DOWN && cw > 0) {
+            int col = ((int)ev->x - (box.x + 2)) / cw;
+            if (col < 0) col = 0;
+            if (col >= cols) col = cols - 1;
+            if (tb->sort_col == (int8_t)col) {
+                tb->sort_desc = tb->sort_desc ? 0 : 1;
+            } else {
+                tb->sort_col = (int8_t)col;
+                tb->sort_desc = (tb->sort_desc_mask & (uint8_t)(1U << col)) ? 1 : 0;
+            }
+            return UI_TABLE_EV_SORT;
+        }
+    }
+
     if ((ev->type == UI_EV_MOUSE_DOWN || ev->type == UI_EV_DOUBLE_CLICK) &&
         pt_in(&box, ev->x, ev->y) && ev->y >= box.y + hh) {
         int row = ((int)ev->y - (box.y + 2 + hh)) / rh;

@@ -353,6 +353,9 @@
 #define UI_W_CLOSABLE  (1U << 7)
 #define UI_W_RIGHT     (1U << 8)
 #define UI_W_COLLAPSED (1U << 9)
+#define UI_W_SORTABLE  (1U << 10)
+
+#define UI_TABLE_EV_SORT 3
 
 #define UI_CURSOR_ARROW     0
 #define UI_CURSOR_IBEAM     1
@@ -802,6 +805,10 @@ typedef struct {
     int16_t            row_h;
     uint16_t           flags;
     ui_scrollbar_t     sb;
+    int8_t             sort_col;       /* -1 = none, 0..cols-1 = active sort column */
+    uint8_t            sort_desc;      /* 0 = ascending, 1 = descending */
+    uint8_t            sort_desc_mask; /* bit c = 1: column c defaults to descending */
+    uint8_t            sort_pad;
 } ui_table_t;
 
 typedef struct {
