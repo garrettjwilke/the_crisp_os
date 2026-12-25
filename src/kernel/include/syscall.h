@@ -72,6 +72,8 @@
 #define SYS_MOUNTLIST   64
 #define SYS_FTRUNCATE   65
 #define SYS_SETTIME     66
+#define SYS_SPAWNFD     67
+#define SYS_PROCTAB     68
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16
@@ -83,10 +85,12 @@
 
 /* ioctl requests */
 #define TIOCGWINSZ       0x5413UL
+#define TIOCSWINSZ       0x5414UL
 #define TCGETS           0x5401UL
 #define TCSETS           0x5402UL
 #define CRISP_TTY_RAW    0x5480UL
 #define CRISP_TTY_COOKED 0x5481UL
+#define CRISP_PTY_INDEX  0x5482UL
 
 typedef struct {
     uint16_t ws_row;
@@ -115,6 +119,26 @@ typedef struct {
     uint32_t free_bytes;
     uint32_t alloc_count;
 } sys_meminfo_t;
+
+typedef struct {
+    uint16_t pid;
+    uint16_t ppid;
+    uint8_t  state;
+    uint8_t  pad;
+    uint32_t ticks;
+    uint32_t ram;
+    char     name[16];
+} sys_procinfo_t;
+
+typedef struct {
+    const char *path;
+    int         argc;
+    char      **argv;
+    int         wait;
+    int         in_fd;
+    int         out_fd;
+    int         err_fd;
+} sys_spawnfd_t;
 
 typedef struct {
     uint8_t  is_68020;

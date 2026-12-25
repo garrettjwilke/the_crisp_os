@@ -15,9 +15,18 @@
 #include "net.h"
 #include "netif.h"
 #include "gui.h"
+#include "pty.h"
 
 static proc_t           g_procs[PROC_MAX];
 static proc_t          *g_current;
+static volatile uint8_t g_cpu_halted;
+
+void cpu_halt(void)
+{
+    g_cpu_halted = 1;
+    __asm__ __volatile__("stop #0x2000" ::: "memory");
+    g_cpu_halted = 0;
+}
 static uint16_t         g_next_pid = 1;
 static volatile int     g_preempt_depth = 0;
 static volatile uint16_t g_fg_pid = 0;
@@ -43,6 +52,7 @@ void proc_init(void)
     fd_init_proc(&g_procs[0]);
     g_current = &g_procs[0];
     tty_init();
+    pty_init();
 }
 
 proc_t *proc_current(void) { return g_current; }
@@ -67,23 +77,38 @@ static proc_t *pick_next(void)
     }
     if (g_current->state == PROC_RUNNING || g_current->state == PROC_RUNNABLE)
         return g_current;
-    return &g_procs[0];
+    /* Nothing runnable. Do not wake PID 0 or any other sleeper. */
+    return NULL;
 }
 
 /* Called from vectors.S (TRAP #2) with full d0-d7/a0-a6 + CPU exception frame on cur_sp */
 uint32_t *proc_yield_sched(uint32_t *cur_sp)
 {
     proc_t *prev = g_current;
+    proc_t *next;
     prev->sp = cur_sp;
 
     if (prev->state == PROC_RUNNING)
         prev->state = PROC_RUNNABLE;
 
-    proc_t *next = pick_next();
+    next = pick_next();
+    if (!next) {
+        /* Resume the sleeper so it can halt with stop #0x2000. */
+        g_current = prev;
+        return prev->sp;
+    }
     next->state = PROC_RUNNING;
     next->quantum = PROC_QUANTUM;
     g_current = next;
     return next->sp;
+}
+
+static void proc_halt_while_sleeping(void)
+{
+    while (g_current && g_current->state == PROC_SLEEPING) {
+        net_timer();
+        cpu_halt();
+    }
 }
 
 /* Called from vectors.S on VIA IRQ — only ticks/preempts on 60 Hz VBL */
@@ -92,7 +117,9 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
     if (!g_current || !via_consume_vbl())
         return cur_sp;
 
-    g_current->ticks++;
+    /* Halted wait (stop #0x2000) is idle even if the process is still RUNNING. */
+    if (g_current->state == PROC_RUNNING && !g_cpu_halted)
+        g_current->ticks++;
 
     /* Wake any sleeping processes whose timer has expired (not waiting on a child) */
     uint32_t now = via_get_ticks();
@@ -118,12 +145,13 @@ uint32_t *proc_irq_tick_and_sched(uint32_t *cur_sp)
         return proc_yield_sched(cur_sp);
     }
 
-    if (g_current->quantum > 0)
+    if (g_current->state == PROC_RUNNING && g_current->quantum > 0)
         g_current->quantum--;
     if (g_preempt_depth > 0)
         return cur_sp;
-    /* A timer just expired, or this timeslice is over: let the peer run. */
-    if (woke || g_current->quantum == 0)
+    /* Sleepers must yield so a newly runnable peer can run. A timer expiry
+     * or end of timeslice does the same for a running process. */
+    if (g_current->state != PROC_RUNNING || woke || g_current->quantum == 0)
         return proc_yield_sched(cur_sp);
 
     return cur_sp;
@@ -285,6 +313,12 @@ static void proc_trampoline(void)
 
 int proc_spawn(const char *path, int argc, char **argv, bool wait)
 {
+    return proc_spawn_stdio(path, argc, argv, wait, -1, -1, -1);
+}
+
+int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
+                     int in_fd, int out_fd, int err_fd)
+{
     proc_reap_zombies();
     preempt_disable();
 
@@ -397,7 +431,14 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
     slot->pid        = pid;
     slot->ppid       = g_current ? g_current->pid : 0;
     slot->state      = PROC_RUNNABLE;
-    slot->priority   = wait ? PRIO_NORMAL : PRIO_LOW;
+    /* Foreground waits and children of GUI apps stay interactive.
+     * Console background jobs (`cmd &`) remain PRIO_LOW. */
+    if (wait)
+        slot->priority = PRIO_NORMAL;
+    else if (g_current && (g_current->flags & 1U))
+        slot->priority = PRIO_NORMAL;
+    else
+        slot->priority = PRIO_LOW;
     slot->quantum    = PROC_QUANTUM;
     slot->detached   = !wait;
     slot->image_base = base;
@@ -412,6 +453,12 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
         kstrcpy(slot->cwd, g_current->cwd[0] ? g_current->cwd : "/");
         env_copy(slot->env, g_current->env);
         fd_inherit(slot, g_current);
+        if (in_fd >= 0)
+            fd_dup2(slot, in_fd, 0);
+        if (out_fd >= 0)
+            fd_dup2(slot, out_fd, 1);
+        if (err_fd >= 0)
+            fd_dup2(slot, err_fd, 2);
         kmemcpy(slot->sig_handler, g_current->sig_handler, sizeof(slot->sig_handler));
     } else {
         kstrcpy(slot->cwd, "/");
@@ -459,6 +506,7 @@ int proc_spawn(const char *path, int argc, char **argv, bool wait)
         g_current->state = PROC_SLEEPING;
         preempt_enable();
         proc_yield();
+        proc_halt_while_sleeping();
         preempt_disable();
     }
     g_fg_pid = prev_fg;
@@ -504,7 +552,7 @@ int proc_deliver_signal(uint16_t pid, int sig)
     return -1;
 }
 
-int proc_waitpid(int pid, int *status)
+int proc_waitpid(int pid, int *status, int options)
 {
     proc_t *self = g_current;
     if (!self)
@@ -535,6 +583,8 @@ int proc_waitpid(int pid, int *status)
             proc_reap(found);
             return (int)cpid;
         }
+        if (options & 1) /* WNOHANG */
+            return 0;
         preempt_disable();
         if (found->state == PROC_ZOMBIE) {
             preempt_enable();
@@ -544,6 +594,7 @@ int proc_waitpid(int pid, int *status)
         self->state = PROC_SLEEPING;
         preempt_enable();
         proc_yield();
+        proc_halt_while_sleeping();
         self->wait_pid = 0;
         self->state = PROC_RUNNING;
     }

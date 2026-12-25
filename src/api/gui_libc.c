@@ -773,6 +773,59 @@ int ui_wait_event(ui_event_t *out)
     return (int)api_call1(API_UI_WAIT_EVENT, (uint32_t)(uintptr_t)out);
 }
 
+int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
+{
+    return (int)api_call2(API_UI_WAIT_EVENT_TO, (uint32_t)(uintptr_t)out, ms);
+}
+
+int ui_w_term_reset(ui_term_t *t, int cols, int rows)
+{
+    return (int)api_call3(API_UI_W_TERM_RESET, (uint32_t)(uintptr_t)t,
+                          (uint32_t)cols, (uint32_t)rows);
+}
+
+int ui_w_term_feed(ui_term_t *t, const char *buf, int len)
+{
+    ui_term_feed_t rq;
+    rq.term = t;
+    rq.buf = buf;
+    rq.len = (int16_t)len;
+    rq.pad = 0;
+    return (int)api_call1(API_UI_W_TERM_FEED, (uint32_t)(uintptr_t)&rq);
+}
+
+int ui_w_term_draw(const gfx_rect_t *r, ui_term_t *t)
+{
+    return (int)api_call2(API_UI_W_TERM_DRAW, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)t);
+}
+
+int ui_w_term_key(ui_term_t *t, uint16_t key, uint16_t mods, char *out, int cap)
+{
+    ui_term_key_t rq;
+    rq.term = t;
+    rq.key = key;
+    rq.mods = mods;
+    rq.out = out;
+    rq.cap = (int16_t)cap;
+    rq.pad = 0;
+    return (int)api_call1(API_UI_W_TERM_KEY, (uint32_t)(uintptr_t)&rq);
+}
+
+int ui_w_term_fit(const gfx_rect_t *r, int *cols, int *rows)
+{
+    ui_term_fit_t rq;
+    int16_t c = 0, rw = 0;
+    int rc;
+    rq.r = r;
+    rq.cols = &c;
+    rq.rows = &rw;
+    rc = (int)api_call1(API_UI_W_TERM_FIT, (uint32_t)(uintptr_t)&rq);
+    if (cols) *cols = c;
+    if (rows) *rows = rw;
+    return rc;
+}
+
 int ipc_send(uint16_t dest_pid, const ipc_msg_t *msg)
 {
     return (int)api_call2(API_IPC_SEND, (uint32_t)dest_pid, (uint32_t)(uintptr_t)msg);

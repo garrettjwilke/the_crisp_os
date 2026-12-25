@@ -102,10 +102,7 @@ static inline void irq_restore(uint16_t sr)
     __asm__ __volatile__("move.w %0,%%sr" :: "d"(sr) : "memory");
 }
 
-static inline void cpu_halt(void)
-{
-    __asm__ __volatile__("stop #0x2000" ::: "memory");
-}
+void cpu_halt(void);
 
 /* Framebuffer info (abstracted for built-in 512x342 and Radius FPD) */
 typedef struct {
@@ -240,5 +237,6 @@ int  kbd_getc_nonblock(void);
 char kbd_getc(void);
 uint16_t kbd_mods(void);
 int  kbd_gui_poll(uint16_t *key, uint16_t *mods, int *up);
+int  kbd_gui_pending(void);
 
 #endif /* THE_CRISP_H */

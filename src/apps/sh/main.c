@@ -1098,7 +1098,9 @@ int main(int argc, char **argv)
     if (argc >= 2)
         return run_script_file(argv[1]);
 
-    login_setup();
+    /* Nested GUI terminals inherit HOME but must not re-run login net-up. */
+    if (!getenv("CRISP_SUBSHELL"))
+        login_setup();
 
     crisp_set_tab_completer(tab_complete);
 

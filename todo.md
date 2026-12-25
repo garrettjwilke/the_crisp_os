@@ -273,14 +273,14 @@ Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and n
 - [x] **Sound driver**: Mac PWM audio (`/dev/dsp` + `the crisp API` sound calls).
 
 ### the crisp Desktop (First Client of `the crisp API`)
-- [ ] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.
+- [x] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.
 - [ ] **Core Desktop Apps** (all tiny CRX1 binaries calling `the crisp API`):
-  - **Terminal**: wraps `/bin/sh` with a pseudo-TTY (`/dev/ptmx`) inside a crisp window using Terminus.
-  - **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete.
-  - **Text Editor**: GUI editor using shared text view + Open/Save dialogs.
-  - **System Monitor**: live CPU, RAM (`kalloc`), processes (`ps`), and disk usage.
-  - **Settings**: tabbed control panel (Display, Mouse, Sound, Network, Date/Time, Dock/Wallpaper).
-  - **Network Apps**: lightweight IRC client, wiki/book reader, file transfer, and simple web/gopher client.
+  - [x] **Terminal**: wraps `/bin/sh` with a pseudo-TTY (`/dev/ptmx`) inside a crisp window using Terminus.
+  - [x] **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete.
+  - [x] **Text Editor**: GUI editor using shared text view + Open/Save dialogs.
+  - [x] **System Monitor**: live CPU, RAM (`kalloc`), processes (`ps`), and disk usage.
+  - [x] **Settings**: tabbed control panel (Display, Mouse, Sound, Network, Date/Time, Dock/Wallpaper).
+  - [ ] **Network Apps**: lightweight IRC client, wiki/book reader, file transfer, and simple web/gopher client.
 
 ### Graphical Multi-OS Bootloader (Built After Full Graphics API)
 - [ ] **Hotkey-triggered graphical boot picker**: hold a boot hotkey at startup to open a clean graphical bootloader UI built on **the crisp** Graphics API.

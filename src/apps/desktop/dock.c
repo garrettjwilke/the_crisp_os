@@ -35,6 +35,8 @@ static int g_font_h;
 static int g_last_cursor = -1;
 static uint8_t g_pin_avail[CRISP_DOCK_MAX];
 static int g_run_sig;
+static int g_dock_hidden;
+static int g_dock_hide_ticks;
 
 static int font_h(void)
 {
@@ -200,10 +202,11 @@ static void load_pins_once(void)
         return;
     g_npins = crisp_dock_load(g_pins, CRISP_DOCK_MAX);
     if (g_npins <= 0) {
-        strncpy(g_pins[0], "/bin/settings", CRISP_APP_PATH - 1);
+        strncpy(g_pins[0], "/bin/terminal", CRISP_APP_PATH - 1);
         strncpy(g_pins[1], "/bin/files", CRISP_APP_PATH - 1);
-        strncpy(g_pins[2], "/bin/crisp-gui-lab", CRISP_APP_PATH - 1);
-        g_npins = 3;
+        strncpy(g_pins[2], "/bin/editor", CRISP_APP_PATH - 1);
+        strncpy(g_pins[3], "/bin/settings", CRISP_APP_PATH - 1);
+        g_npins = 4;
         crisp_dock_save(g_pins, g_npins);
     }
     refresh_pin_avail();
@@ -343,9 +346,56 @@ void dock_place(void)
 void dock_create(void)
 {
     g_font_h = 0;
+    g_dock_hidden = 0;
+    g_dock_hide_ticks = 0;
     load_pins_once();
     dock_rebuild();
     dock_place();
+    dock_apply_prefs();
+}
+
+void dock_apply_prefs(void)
+{
+    if (g_dock <= 0)
+        return;
+    if (!g_prefs.dock_autohide || g_edit) {
+        if (g_dock_hidden) {
+            ui_win_minimize(g_dock, 0);
+            g_dock_hidden = 0;
+        }
+        g_dock_hide_ticks = 0;
+    }
+}
+
+void dock_poll_autohide(void)
+{
+    mouse_state_t ms;
+
+    if (g_dock <= 0 || !g_prefs.dock_autohide || g_edit)
+        return;
+    if (mouse_get(&ms) != 0)
+        return;
+    if (g_dock_hidden) {
+        if (ms.buttons == 0 && ms.y >= (int)g_fb.height - 3 &&
+            ms.x >= g_dock_x - 8 && ms.x < g_dock_x + g_dock_w + 8) {
+            ui_win_minimize(g_dock, 0);
+            g_dock_hidden = 0;
+            g_dock_hide_ticks = 0;
+            ui_win_invalidate(g_dock, 0);
+        }
+        return;
+    }
+    if (ms.x >= g_dock_x && ms.x < g_dock_x + g_dock_w &&
+        ms.y >= (int)g_fb.height - g_dock_h) {
+        g_dock_hide_ticks = 0;
+        return;
+    }
+    g_dock_hide_ticks++;
+    if (g_dock_hide_ticks >= 3) {
+        ui_win_minimize(g_dock, 1);
+        g_dock_hidden = 1;
+        g_dock_hide_ticks = 0;
+    }
 }
 
 static void content_size(int *cw, int *ch)

@@ -123,6 +123,11 @@ int      ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt);
 int      ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev);
 int      ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv);
 int      ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev);
+int      ui_w_term_reset(ui_term_t *t, int cols, int rows);
+int      ui_w_term_feed(ui_term_t *t, const char *buf, int len);
+int      ui_w_term_draw(const gfx_rect_t *r, ui_term_t *t);
+int      ui_w_term_key(ui_term_t *t, uint16_t key, uint16_t mods, char *out, int cap);
+int      ui_w_term_fit(const gfx_rect_t *r, int *cols, int *rows);
 int      ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb);
 int      ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev);
 int      ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb);
@@ -177,6 +182,7 @@ int      ui_alert(const char *title, const char *msg);
 int      ui_confirm(const char *title, const char *msg);
 int      ui_open_file(char *path, int cap);
 int      ui_save_file(char *path, int cap);
+int      ui_prompt(const char *title, const char *label, char *buf, int cap);
 int      ui_progress_dialog(const char *title);
 int      ui_progress_set(int win, int32_t value, int32_t max);
 void     ui_progress_close(int win);
@@ -197,6 +203,7 @@ static inline int ui_focus_handle_key(ui_focus_t *f, const ui_event_t *ev)
 }
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
+int      ui_wait_event_timeout(ui_event_t *out, uint32_t ms);
 int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags);
 int      ui_win_menu_show(int win, int visible);
 int      ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems);

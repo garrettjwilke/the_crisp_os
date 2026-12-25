@@ -172,6 +172,9 @@ static ui_button_t g_dlg_confirm = { "Confirm", 0, 0, 0 };
 static ui_button_t g_dlg_open = { "Open", 0, 0, 0 };
 static ui_button_t g_dlg_save = { "Save", 0, 0, 0 };
 static ui_button_t g_dlg_prog = { "Progress", 0, 0, 0 };
+static ui_button_t g_dlg_prompt = { "Prompt", 0, 0, 0 };
+static ui_term_t g_lab_term;
+static int g_lab_term_ready;
 static char g_clip_msg[64] = "Copy text, then paste";
 static char g_dnd_row[24] = "notes.txt";
 static int g_dnd_armed;
@@ -1282,7 +1285,19 @@ static void draw_dialogs_window(void)
         r.y = 52; ui_w_button_draw(&r, &g_dlg_open);
         r.y = 74; ui_w_button_draw(&r, &g_dlg_save);
         r.y = 96; ui_w_button_draw(&r, &g_dlg_prog);
+        r.y = 118; ui_w_button_draw(&r, &g_dlg_prompt);
         gfx_draw_text(110, 10, "Enter=OK Esc=Cancel");
+        {
+            gfx_rect_t tr;
+            if (!g_lab_term_ready) {
+                ui_w_term_reset(&g_lab_term, 16, 4);
+                ui_w_term_feed(&g_lab_term, "lab$ ls\nbin etc\n", 16);
+                g_lab_term_ready = 1;
+            }
+            tr.x = 108; tr.y = 28; tr.w = 136; tr.h = 60;
+            g_lab_term.full_dirty = 1;
+            ui_w_term_draw(&tr, &g_lab_term);
+        }
     } while (ui_win_more_draw(g_wins[WT_DIALOGS]));
     ui_win_end_draw();
 }
@@ -1615,7 +1630,7 @@ static void open_test_window(int wt)
         break;
     case WT_DIALOGS:
         d.type = UI_WIN_DOCUMENT;
-        d.x = 80; d.y = 40; d.w = 260; d.h = 140;
+        d.x = 80; d.y = 40; d.w = 260; d.h = 180;
         d.title = "Dialogs";
         break;
     case WT_CLIP:
@@ -1990,6 +2005,16 @@ int main(int argc, char **argv)
                     ui_progress_set(pw, v, 10);
                 ui_progress_close(pw);
                 set_status("Progress done");
+            }
+            r.y = 118;
+            if (ui_w_button_event(&r, &g_dlg_prompt, &ev) == 2) {
+                char name[24];
+                strncpy(name, "untitled", sizeof(name) - 1);
+                name[sizeof(name) - 1] = '\0';
+                if (ui_prompt("Prompt", "Name:", name, (int)sizeof(name)) == 0)
+                    set_status(name);
+                else
+                    set_status("Prompt cancelled");
             }
             ui_win_invalidate(g_wins[WT_DIALOGS], 0);
             continue;

@@ -7,8 +7,9 @@
 #include <stdint.h>
 
 #define DESK_TIMER_PREFS  1
-#define DESK_TIMER_CLOCK  2
 #define DESK_TIMER_CARET  3
+#define DESK_TIMER_CORNER 4
+#define DESK_TIMER_PANEL  5
 
 #define LAUNCH_ROWS 7
 #define LAUNCH_QMAX 40
@@ -27,6 +28,7 @@ typedef struct {
 extern int g_desk;
 extern int g_dock;
 extern int g_launch;
+extern int g_panel;
 extern int g_quit;
 extern crisp_desk_prefs_t g_prefs;
 extern ui_metrics_t g_m;
@@ -43,6 +45,8 @@ void dock_refresh_running(void);
 void dock_draw(void);
 void dock_event(const ui_event_t *ev);
 void dock_clear_hot(void);
+void dock_poll_autohide(void);
+void dock_apply_prefs(void);
 int  dock_height(void);
 int  dock_width(void);
 
@@ -51,6 +55,17 @@ void launch_close(void);
 void launch_draw(void);
 void launch_event(const ui_event_t *ev);
 int  launch_is_open(void);
+
+int  panel_is_open(void);
+void panel_open(void);
+void panel_close(void);
+void panel_toggle(void);
+void panel_draw(void);
+void panel_event(const ui_event_t *ev);
+void panel_poll_corner(void);
+void panel_refresh(void);
+void panel_draw_indicator(const gfx_rect_t *c);
+int  panel_hit_indicator(const gfx_rect_t *c, int x, int y);
 
 void desk_launch_path(const char *path, const char *name);
 

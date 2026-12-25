@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  12
+#define CRISP_API_VERSION  13
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -164,6 +164,12 @@
 #define API_UI_WIN_SET_GEOM   149
 #define API_UI_WIN_XOR_RECT   150
 #define API_UI_WIN_MENU_FLAGS 151
+#define API_UI_WAIT_EVENT_TO  152
+#define API_UI_W_TERM_RESET   153
+#define API_UI_W_TERM_FEED    154
+#define API_UI_W_TERM_DRAW    155
+#define API_UI_W_TERM_KEY     156
+#define API_UI_W_TERM_FIT     157
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -735,6 +741,53 @@ typedef struct {
     uint8_t        dragging;
     ui_scrollbar_t sb;
 } ui_textview_t;
+
+#define UI_TERM_MAX_COLS 80
+#define UI_TERM_MAX_ROWS 24
+
+typedef struct {
+    uint8_t  cells[UI_TERM_MAX_ROWS][UI_TERM_MAX_COLS];
+    uint8_t  rev[UI_TERM_MAX_ROWS][UI_TERM_MAX_COLS];
+    int16_t  cols;
+    int16_t  rows;
+    int16_t  cx;
+    int16_t  cy;
+    uint8_t  reverse;
+    uint8_t  cursor_on;
+    uint8_t  esc;
+    uint8_t  esc_n;
+    int16_t  esc_p[4];
+    uint16_t flags;
+    uint16_t pad;
+    uint8_t  drawn;
+    uint8_t  full_dirty;
+    uint8_t  dirty_r0;
+    uint8_t  dirty_r1;
+    int16_t  drawn_cx;
+    int16_t  drawn_cy;
+} ui_term_t;
+
+typedef struct {
+    ui_term_t  *term;
+    const char *buf;
+    int16_t     len;
+    int16_t     pad;
+} ui_term_feed_t;
+
+typedef struct {
+    ui_term_t *term;
+    uint16_t   key;
+    uint16_t   mods;
+    char      *out;
+    int16_t    cap;
+    int16_t    pad;
+} ui_term_key_t;
+
+typedef struct {
+    const gfx_rect_t *r;
+    int16_t          *cols;
+    int16_t          *rows;
+} ui_term_fit_t;
 
 typedef struct {
     const char *const *cells; /* row-major, rows * cols */

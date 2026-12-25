@@ -20,6 +20,8 @@
 #define FD_FILE  2
 #define FD_PIPE  3
 #define FD_SOCK  4
+#define FD_PTYM  5
+#define FD_PTYS  6
 
 #define SIGHUP    1
 #define SIGINT    2
@@ -94,7 +96,7 @@ int     proc_kill(uint16_t pid);
 void    proc_reap_zombies(void);
 bool    proc_has_foreground(void);
 void    proc_request_sigint(void);
-int     proc_waitpid(int pid, int *status);
+int     proc_waitpid(int pid, int *status, int options);
 int     proc_deliver_signal(uint16_t pid, int sig);
 
 /* Preemption lock (protects SCSI / VFS critical sections) */
@@ -107,6 +109,8 @@ uint32_t *proc_yield_sched(uint32_t *cur_sp);
 
 /* Load and run a CRX1 binary; wait==false spawns a background job */
 int     proc_spawn(const char *path, int argc, char **argv, bool wait);
+int     proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
+                         int in_fd, int out_fd, int err_fd);
 
 /* Per-process file descriptors */
 void      fd_init_proc(proc_t *p);

@@ -312,3 +312,85 @@ void ui_progress_close(int win)
     if (win > 0)
         ui_win_destroy(win);
 }
+
+int ui_prompt(const char *title, const char *label, char *buf, int cap)
+{
+    ui_win_desc_t d;
+    ui_event_t ev;
+    ui_textfield_t tf;
+    ui_button_t okb = { "OK", UI_W_DEFAULT, 0, 0 };
+    ui_button_t cab = { "Cancel", UI_W_CANCEL, 0, 0 };
+    gfx_rect_t c, ok, cancel, field, lab;
+    int win;
+    int result = -1;
+
+    if (!buf || cap < 2)
+        return -1;
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_MODAL;
+    d.title = title ? title : "Prompt";
+    dlg_center(&d, 260, 110);
+    win = ui_win_create(&d);
+    if (win < 0)
+        return -1;
+
+    memset(&tf, 0, sizeof(tf));
+    tf.buf = buf;
+    tf.cap = (uint16_t)cap;
+    tf.len = (uint16_t)strlen(buf);
+    tf.cursor = tf.len;
+    tf.sel = 0;
+    tf.flags = UI_W_FOCUSED;
+    tf.caret_on = 1;
+
+    for (;;) {
+        if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
+            break;
+        if (ui_win_content(win, &c) != 0)
+            continue;
+        dlg_btns(&c, &ok, &cancel, 1);
+        field = c;
+        dlg_inset(&field, 8);
+        lab = gfx_rect_split_top(&field, 14, 4);
+        field.h = 18;
+        if (ui_w_textfield_event(&field, &tf, &ev) == 2) {
+            result = 0;
+            break;
+        }
+        if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ESC)
+            break;
+        if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ENTER) {
+            result = 0;
+            break;
+        }
+        if ((ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_UP) &&
+            ev.win == (uint16_t)win) {
+            if (ui_w_button_event(&ok, &okb, &ev) == 2) {
+                result = 0;
+                break;
+            }
+            if (ui_w_button_event(&cancel, &cab, &ev) == 2)
+                break;
+        }
+        if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
+            do {
+                dlg_btns(&c, &ok, &cancel, 1);
+                field = c;
+                dlg_inset(&field, 8);
+                lab = gfx_rect_split_top(&field, 14, 4);
+                field.h = 18;
+                gfx_draw_text(lab.x, lab.y, label ? label : "");
+                ui_w_textfield_draw(&field, &tf);
+                ui_w_button_draw(&ok, &okb);
+                ui_w_button_draw(&cancel, &cab);
+            } while (ui_win_more_draw(win));
+            ui_win_end_draw();
+        } else if (ev.win == (uint16_t)win) {
+            ui_win_invalidate(win, 0);
+        }
+    }
+    ui_win_destroy(win);
+    return result;
+}

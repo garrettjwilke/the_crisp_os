@@ -273,6 +273,7 @@ static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
 static void win_view_screen(const ui_win_t *w, gfx_rect_t *out);
 static void expose_screen_rect(const gfx_rect_t *r);
 static void redraw_title_only(int win);
+static void win_paint_chrome_now(int win);
 static void damage_win(ui_win_t *w);
 static ui_win_menus_t *win_menus(const ui_win_t *w);
 static int  win_menu_h(const ui_win_t *w);
@@ -419,6 +420,35 @@ static void ui_wake_client(ui_client_t *c)
     if (c && c->waiting) {
         c->waiting = 0;
         proc_wake(c->pid);
+    }
+}
+
+void ui_wake_waiters(void)
+{
+    int i;
+    for (i = 0; i < PROC_MAX; i++) {
+        if (g_cli[i].attached && g_cli[i].waiting)
+            ui_wake_client(&g_cli[i]);
+    }
+}
+
+static int ui_client_has_work(ui_client_t *c)
+{
+    if (!c || !c->attached)
+        return 0;
+    return c->count > 0 || c->redraw_queued;
+}
+
+void ui_wake_ready_waiters(void)
+{
+    int i;
+    int keys = kbd_gui_pending();
+    for (i = 0; i < PROC_MAX; i++) {
+        ui_client_t *c = &g_cli[i];
+        if (!c->attached || !c->waiting)
+            continue;
+        if (keys || ui_client_has_work(c))
+            ui_wake_client(c);
     }
 }
 
@@ -1460,6 +1490,31 @@ static void redraw_title_only(int win)
     gfx_reset_clip();
 }
 
+/* Paint a window's full chrome immediately so first show never waits on the app. */
+static void win_paint_chrome_now(int win)
+{
+    ui_win_t *w = win_get(win);
+    gfx_rect_t wr;
+    int n, p;
+
+    if (!w || w->minimized)
+        return;
+    win_damage_rect(w, &wr);
+    n = build_visible_pieces(win, &wr);
+    gfx_set_origin(0, 0);
+    for (p = 0; p < n; p++) {
+        gfx_set_clip(&g_pieces[p]);
+        draw_window(w, win, 1);
+        if (win_is_dimmed(win))
+            gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
+                         g_pieces[p].w, g_pieces[p].h);
+        gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                          g_pieces[p].w, g_pieces[p].h);
+    }
+    gfx_reset_clip();
+    gfx_flush_present();
+}
+
 /* Expose a screen rect after a window moves, resizes, closes, or minimizes */
 static void expose_screen_rect(const gfx_rect_t *r)
 {
@@ -2233,6 +2288,7 @@ int ui_win_create(const ui_win_desc_t *desc)
             damage_win(w);
             if (!(w->flags & UI_WF_NO_ACTIVATE))
                 set_active_win(i + 1);
+            win_paint_chrome_now(i + 1);
             post_redraw();
             ui_gui_unlock();
             return i + 1;
@@ -2841,6 +2897,14 @@ int ui_win_begin_draw(int win)
     gfx_extent_begin();
     g_draw_preserve = 0;
     if (ui_client_cur() && ui_client_cur()->redraw_live) {
+        /* Chrome damage always expands to the full window so borders,
+         * menus, and the grow box are painted on the first show. */
+        if (w->chrome_dirty) {
+            gfx_rect_t wr;
+            win_damage_rect(w, &wr);
+            w->dirty = wr;
+            w->dirty_on = 1;
+        }
         /* Automatically skip windows that have no dirty region! */
         if (!w->dirty_on) {
             gfx_extent_end(0);
@@ -2851,8 +2915,8 @@ int ui_win_begin_draw(int win)
         g_piece_i = 0;
         g_draw_win = win;
         if (g_piece_n <= 0 || !apply_draw_piece(win)) {
+            /* Keep chrome_dirty so a later draw can still finish the frame. */
             w->dirty_on = 0;
-            w->chrome_dirty = 0;
             gfx_extent_end(0);
             ui_gui_unlock();
             return -1;
@@ -2861,6 +2925,12 @@ int ui_win_begin_draw(int win)
     }
 
     /* Direct partial draw outside UI_EV_REDRAW: clip to visible content */
+    if (w->chrome_dirty) {
+        gfx_rect_t wr;
+        win_damage_rect(w, &wr);
+        w->dirty = wr;
+        w->dirty_on = 1;
+    }
     g_piece_n = build_visible_pieces(win, w->dirty_on ? &w->dirty : &sr);
     g_piece_i = 0;
     g_draw_win = win;
@@ -3079,6 +3149,25 @@ void ui_win_end_draw(void)
         }
     } else {
         for (p = 0; p < g_piece_n; p++) {
+            gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                              g_pieces[p].w, g_pieces[p].h);
+        }
+    }
+    /* Always restore chrome after content so borders, menus, and the grow
+     * box stay on screen even when the app only damaged the client area. */
+    if (w) {
+        gfx_rect_t wr;
+        int n;
+        win_damage_rect(w, &wr);
+        n = build_visible_pieces(g_draw_win, &wr);
+        gfx_set_origin(0, 0);
+        gfx_extent_enable(0);
+        for (p = 0; p < n; p++) {
+            gfx_set_clip(&g_pieces[p]);
+            draw_window(w, g_draw_win, 0);
+            if (dimmed)
+                gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
+                             g_pieces[p].w, g_pieces[p].h);
             gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
                               g_pieces[p].w, g_pieces[p].h);
         }
@@ -3682,6 +3771,7 @@ void ui_post_key(uint16_t key)
     ev.type = UI_EV_KEY;
     ev.win = (uint16_t)g_active_win;
     ev.key = key;
+    ev.mods = kbd_mods();
     ev.x = mouse_x();
     ev.y = mouse_y();
     ev.buttons = mouse_buttons();
@@ -3697,6 +3787,7 @@ static void ui_post_key_up(uint16_t key)
     ev.type = UI_EV_KEY_UP;
     ev.win = (uint16_t)g_active_win;
     ev.key = key;
+    ev.mods = kbd_mods();
     ev.x = mouse_x();
     ev.y = mouse_y();
     ev.buttons = mouse_buttons();
@@ -5041,12 +5132,18 @@ static uint32_t ui_wait_ticks(void)
     return best;
 }
 
-int ui_wait_event(ui_event_t *out)
+int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
 {
     ui_client_t *c;
+    uint32_t start;
+    uint32_t limit;
     if (!out)
         return -1;
     c = ui_client_cur();
+    start = via_get_ticks();
+    limit = (ms * 60U + 999U) / 1000U;
+    if (ms > 0 && limit == 0)
+        limit = 1;
     for (;;) {
         cursor_commit();
         ui_gui_lock();
@@ -5070,11 +5167,48 @@ int ui_wait_event(ui_event_t *out)
                 cursor_move_delivered();
             return 1;
         }
+        if (ms > 0 && (via_get_ticks() - start) >= limit) {
+            if (c)
+                c->waiting = 0;
+            kmemset(out, 0, sizeof(*out));
+            return 0;
+        }
+        /* A key can land in the GUI ring while this client is asleep.
+         * Do not sit out the idle timeout if input is already waiting. */
+        if (kbd_gui_pending() || (c && c->count > 0)) {
+            ui_gui_lock();
+            ui_pump_input();
+            ui_gui_unlock();
+            continue;
+        }
         /* Block until input/redraw/timer wake instead of polling every VBL. */
-        proc_sleep_ticks(ui_wait_ticks());
+        {
+            uint32_t sl = ui_wait_ticks();
+            uint16_t sr;
+            if (ms > 0) {
+                uint32_t left = limit - (via_get_ticks() - start);
+                if (left < 1)
+                    left = 1;
+                if (left < sl)
+                    sl = left;
+            }
+            /* Close the lost-wakeup window between the pending check and sleep. */
+            sr = irq_save();
+            if (kbd_gui_pending() || (c && (c->count > 0 || c->redraw_queued))) {
+                irq_restore(sr);
+                continue;
+            }
+            irq_restore(sr);
+            proc_sleep_ticks(sl);
+        }
         if (c)
             c->waiting = 0;
     }
+}
+
+int ui_wait_event(ui_event_t *out)
+{
+    return ui_wait_event_timeout(out, 0);
 }
 
 static void ui_drop_pid_windows(uint16_t pid)
@@ -5209,7 +5343,7 @@ static int menu_show_internal(int win, int visible)
     damage_win(w);
     post_content_resize(win);
     post_redraw();
-    redraw_title_only(win);
+    win_paint_chrome_now(win);
     return 0;
 }
 
@@ -5251,7 +5385,7 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         if (had_strip)
             post_content_resize(win);
         post_redraw();
-        redraw_title_only(win);
+        win_paint_chrome_now(win);
         return 0;
     }
 
@@ -5301,7 +5435,7 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
         damage_win(w);
         post_content_resize(win);
         post_redraw();
-        redraw_title_only(win);
+        win_paint_chrome_now(win);
     } else if (win_menu_visible(w)) {
         /* Strip height unchanged: only repaint the title+menu strip chrome */
         int bw = win_border_w(w);

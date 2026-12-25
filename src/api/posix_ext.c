@@ -96,8 +96,8 @@ int ftruncate(int fd, off_t length)
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    (void)options;
-    return (pid_t)sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status);
+    return (pid_t)sys_call3(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status,
+                            (uint32_t)options);
 }
 
 pid_t wait(int *status)

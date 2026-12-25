@@ -41,5 +41,7 @@ int      ftruncate(int fd, off_t length);
 /* the crisp spawn helpers (no-MMU POSIX replacement for fork+exec) */
 int      crisp_spawn(const char *path, int argc, char **argv, int wait);
 int      crisp_spawnp(const char *file, int argc, char **argv, int wait);
+int      crisp_spawn_stdio(const char *path, int argc, char **argv, int wait,
+                           int in_fd, int out_fd, int err_fd);
 
 #endif
