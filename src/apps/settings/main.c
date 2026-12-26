@@ -2,7 +2,6 @@
  * /bin/settings — sidebar System Settings for the crisp desktop
  */
 #include "pat_editor.h"
-#include "font_picker.h"
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
@@ -151,6 +150,17 @@ static const char *font_display_name(const char *stored, int fallback_id, char *
         return tmp;
     }
     return "Default";
+}
+
+static void fp_redraw_cb(void *ctx)
+{
+    (void)ctx;
+    settings_redraw_parent();
+}
+
+static int font_pick_target(const char *title, char *buf, int cap, int fallback)
+{
+    return ui_font_picker(title, buf, cap, fallback, fp_redraw_cb, 0);
 }
 
 static int panel_pin_has(const char *id)
@@ -365,6 +375,8 @@ static void draw_page(const gfx_rect_t *page)
         gfx_draw_header(page->x, page->y + y1, "Auto-hide");
         y1 += g_m.header_font_h + 6;
         draw_check(page->x, page->y + y1, "Smart auto-hide", g_prefs.dock_autohide);
+        y1 += 18;
+        draw_check(page->x, page->y + y1, "Hide dock when maximized", g_prefs.dock_hide_on_max);
         y1 += 18;
         if (g_prefs.dock_autohide) {
             static const char *delays[] = { "Fast (1s)", "Normal (2s)", "Slow (3s)" };
@@ -615,8 +627,8 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         r.h = 16;
         r.y = (int16_t)fy;
         if (gfx_rect_contains(&r, x, y)) {
-            if (settings_font_picker_run("Body Font", g_prefs.body_font,
-                                         sizeof(g_prefs.body_font), UI_FONT_BODY)) {
+            if (font_pick_target("Body Font", g_prefs.body_font,
+                                 (int)sizeof(g_prefs.body_font), UI_FONT_BODY)) {
                 strcpy(g_prefs.theme_name, "Custom");
                 save_prefs();
             }
@@ -625,8 +637,8 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         }
         r.y = (int16_t)(fy + 19);
         if (gfx_rect_contains(&r, x, y)) {
-            if (settings_font_picker_run("Header Font", g_prefs.header_font,
-                                         sizeof(g_prefs.header_font), UI_FONT_HEADER)) {
+            if (font_pick_target("Header Font", g_prefs.header_font,
+                                 (int)sizeof(g_prefs.header_font), UI_FONT_HEADER)) {
                 strcpy(g_prefs.theme_name, "Custom");
                 save_prefs();
             }
@@ -635,8 +647,8 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         }
         r.y = (int16_t)(fy + 38);
         if (gfx_rect_contains(&r, x, y)) {
-            if (settings_font_picker_run("Title Font", g_prefs.chrome_font,
-                                         sizeof(g_prefs.chrome_font), UI_FONT_CHROME)) {
+            if (font_pick_target("Title Font", g_prefs.chrome_font,
+                                 (int)sizeof(g_prefs.chrome_font), UI_FONT_CHROME)) {
                 strcpy(g_prefs.theme_name, "Custom");
                 save_prefs();
             }
@@ -707,6 +719,13 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         if (y >= page->y + y0 && y < page->y + y0 + 14 &&
             x >= page->x && x < page->x + page->w) {
             g_prefs.dock_autohide = !g_prefs.dock_autohide;
+            save_prefs();
+            return 1;
+        }
+        y0 += 18;
+        if (y >= page->y + y0 && y < page->y + y0 + 14 &&
+            x >= page->x && x < page->x + page->w) {
+            g_prefs.dock_hide_on_max = !g_prefs.dock_hide_on_max;
             save_prefs();
             return 1;
         }

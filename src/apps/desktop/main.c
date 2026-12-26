@@ -250,8 +250,10 @@ void desk_prefs_reload(int apply_theme)
         ui_win_destroy(g_dock);
         g_dock = 0;
         dock_create();
-    } else if (g_dock > 0 && old.dock_autohide != g_prefs.dock_autohide) {
+    } else if (g_dock > 0 && (old.dock_autohide != g_prefs.dock_autohide ||
+                              old.dock_hide_on_max != g_prefs.dock_hide_on_max)) {
         dock_autohide_apply();
+        dock_rebuild();
     }
     if (g_desk > 0 &&
         (old.wallpaper != g_prefs.wallpaper ||
@@ -470,7 +472,7 @@ int main(int argc, char **argv)
     ui_hotkey_register(' ', UI_MOD_CMD | UI_MOD_CTRL);
     ui_hotkey_register('q', UI_MOD_CMD);
     sync_panel_hotkey();
-    ui_timer_set(g_desk, DESK_TIMER_PREFS, 250);
+    ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
     ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
 
     while (!g_quit) {
@@ -489,15 +491,11 @@ int main(int argc, char **argv)
         }
         if (ev.type == UI_EV_TIMER && ev.win == (uint16_t)g_desk) {
             if (ev.key == DESK_TIMER_PREFS) {
-                static uint8_t refresh_div;
                 uint32_t mt = prefs_mtime();
                 if (mt != g_prefs_mtime)
                     desk_prefs_reload(1);
-                if (++refresh_div >= 4) {
-                    refresh_div = 0;
-                    dock_refresh_running();
-                }
-                ui_timer_set(g_desk, DESK_TIMER_PREFS, 250);
+                dock_refresh_running();
+                ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
             } else if (ev.key == DESK_TIMER_AUTOHIDE) {
                 dock_autohide_tick();
             } else if (ev.key == DESK_TIMER_CORNER) {

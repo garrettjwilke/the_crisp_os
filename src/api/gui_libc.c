@@ -270,6 +270,16 @@ int ui_win_maximize(int win, int maximized)
     return (int)api_call2(API_UI_WIN_MAXIMIZE, (uint32_t)win, (uint32_t)maximized);
 }
 
+int ui_win_fullscreen(int win, int fullscreen)
+{
+    return (int)api_call2(API_UI_WIN_FULLSCREEN, (uint32_t)win, (uint32_t)fullscreen);
+}
+
+int ui_set_dock_hide_on_max(int enabled)
+{
+    return (int)api_call1(API_UI_SET_DOCK_HIDE_MAX, (uint32_t)enabled);
+}
+
 int ui_win_shade(int win, int shaded)
 {
     return (int)api_call2(API_UI_WIN_SHADE, (uint32_t)win, (uint32_t)shaded);

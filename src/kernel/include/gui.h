@@ -80,6 +80,8 @@ int      ui_win_set_flags(int win, uint32_t flags);
 int      ui_win_set_title(int win, const char *title);
 int      ui_win_minimize(int win, int minimized);
 int      ui_win_maximize(int win, int maximized);
+int      ui_win_fullscreen(int win, int fullscreen);
+int      ui_set_dock_hide_on_max(int enabled);
 int      ui_win_shade(int win, int shaded);
 int      ui_win_get(int win, ui_win_desc_t *out);
 int      ui_win_content(int win, gfx_rect_t *out);

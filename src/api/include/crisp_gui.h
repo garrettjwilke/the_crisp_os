@@ -73,6 +73,8 @@ int      ui_win_set_flags(int win, uint32_t flags);
 int      ui_win_set_title(int win, const char *title);
 int      ui_win_minimize(int win, int minimized);
 int      ui_win_maximize(int win, int maximized);
+int      ui_win_fullscreen(int win, int fullscreen);
+int      ui_set_dock_hide_on_max(int enabled);
 int      ui_win_shade(int win, int shaded);
 int      ui_win_set_geom(int win, const gfx_rect_t *r);
 int      ui_win_get(int win, ui_win_desc_t *out);
@@ -133,6 +135,14 @@ int      ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb);
 int      ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev);
 int      ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb);
 int      ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev);
+static inline int ui_w_sidebar_width(const ui_sidebar_t *sb, int expanded_w)
+{
+    if (!sb)
+        return 0;
+    if (sb->flags & UI_W_COLLAPSED)
+        return (sb->flags & UI_W_COLLAPSIBLE) ? UI_SIDEBAR_COLLAPSED_W : 0;
+    return sb->width > 0 ? sb->width : expanded_w;
+}
 int      ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb);
 int      ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev);
 int      ui_w_split_draw(const gfx_rect_t *r, const ui_split_t *sp);
@@ -223,6 +233,49 @@ int  ui_sys_progress_begin(ui_sys_progress_t *p, const char *title, const char *
 int  ui_sys_progress_set(ui_sys_progress_t *p, const char *stage, int32_t value, int32_t max);
 int  ui_sys_progress_poll(ui_sys_progress_t *p);
 void ui_sys_progress_end(ui_sys_progress_t *p);
+
+/* Shared visual font picker modal (with live rendered preview) */
+int  ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
+                    void (*redraw_parent)(void *ctx), void *ctx);
+
+/* Reusable declarative multi-page Settings window (matches System Settings) */
+#define UI_SET_HEADER  0
+#define UI_SET_CHECK   1
+#define UI_SET_RADIO   2
+#define UI_SET_FONT    3
+#define UI_SET_ACTION  4
+#define UI_SET_INFO    5
+
+typedef struct {
+    uint8_t     kind;        /* UI_SET_* */
+    uint8_t     nopts;       /* UI_SET_RADIO: 2..4 options */
+    uint16_t    id;          /* UI_SET_ACTION: action id */
+    const char *label;       /* label or section header */
+    int        *int_val;     /* UI_SET_CHECK / UI_SET_RADIO */
+    const char *const *opts; /* UI_SET_RADIO option labels */
+    char       *str_val;     /* UI_SET_FONT / UI_SET_INFO */
+    int         str_cap;     /* UI_SET_FONT buffer cap */
+    int         fallback;    /* UI_SET_FONT fallback font ID */
+} ui_setting_item_t;
+
+typedef struct {
+    const char              *title;
+    const ui_setting_item_t *items;
+    int                      nitems;
+} ui_setting_page_t;
+
+typedef struct {
+    const char              *title;
+    int                      parent_win;
+    const ui_setting_page_t *pages;
+    int                      npages;
+    void                   (*on_change)(void *ctx);
+    void                   (*on_action)(uint16_t id, void *ctx);
+    void                   (*redraw_parent)(void *ctx);
+    void                    *ctx;
+} ui_settings_desc_t;
+
+int  ui_settings_run(const ui_settings_desc_t *desc);
 
 /* Inline Tab / Shift-Tab focus traversal helper */
 static inline int ui_focus_handle_key(ui_focus_t *f, const ui_event_t *ev)

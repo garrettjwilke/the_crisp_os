@@ -48,29 +48,71 @@ static int measure_body(const char *s)
 
 /* ---- Sidebar ---- */
 
+#define SB_HDR_H 16
+
+static void sb_toggle_rect(const gfx_rect_t *r, const ui_sidebar_t *sb, gfx_rect_t *out)
+{
+    if (sb->flags & UI_W_COLLAPSED) {
+        out->x = (int16_t)(r->x + 1);
+        out->y = (int16_t)(r->y + 1);
+        out->w = (int16_t)(r->w - 2);
+        out->h = SB_HDR_H - 2;
+    } else {
+        out->x = (int16_t)(r->x + r->w - 16);
+        out->y = (int16_t)(r->y + 1);
+        out->w = 15;
+        out->h = SB_HDR_H - 2;
+    }
+}
+
 void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
 {
-    gfx_rect_t inner, sbr;
+    gfx_rect_t inner, sbr, tbtn;
     int rh = 16;
     int fh = body_font_h();
+    int collapsible;
+    int top_y;
     int i, y;
 
-    if (!r || !sb || r->w < 24 || r->h < 18)
+    if (!r || !sb || r->h < 18)
         return;
-    if (sb->flags & UI_W_COLLAPSED)
+    collapsible = (sb->flags & UI_W_COLLAPSIBLE) != 0;
+
+    if (sb->flags & UI_W_COLLAPSED) {
+        if (!collapsible || r->w < 10)
+            return;
+        gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
+        gfx_frame_rect(r->x, r->y, r->w, r->h);
+        sb_toggle_rect(r, sb, &tbtn);
+        draw_body(tbtn.x + (tbtn.w - measure_body(">")) / 2,
+                  tbtn.y + (tbtn.h - fh) / 2, ">", -1, GFX_TEXT_BOLD);
+        gfx_hline(r->x, r->y + SB_HDR_H, r->w);
+        return;
+    }
+
+    if (r->w < 24)
         return;
 
     gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
     gfx_frame_rect(r->x, r->y, r->w, r->h);
 
+    top_y = r->y;
+    if (collapsible) {
+        sb_toggle_rect(r, sb, &tbtn);
+        draw_body(tbtn.x + (tbtn.w - measure_body("<")) / 2,
+                  tbtn.y + (tbtn.h - fh) / 2, "<", -1, GFX_TEXT_BOLD);
+        gfx_hline(r->x, r->y + SB_HDR_H, r->w);
+        top_y = r->y + SB_HDR_H + 1;
+    }
+
     sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
-    sbr.y = r->y;
+    sbr.y = (int16_t)top_y;
     sbr.w = UI_SCROLLBAR_W;
-    sbr.h = r->h;
+    sbr.h = (int16_t)(r->y + r->h - top_y);
     inner.x = (int16_t)(r->x + 2);
-    inner.y = (int16_t)(r->y + 2);
+    inner.y = (int16_t)(top_y + 2);
     inner.w = (int16_t)(r->w - UI_SCROLLBAR_W - 2);
-    inner.h = (int16_t)(r->h - 4);
+    inner.h = (int16_t)(r->y + r->h - top_y - 4);
 
     sb->sb.content = sb->count;
     sb->sb.viewport = inner.h / rh;
@@ -92,26 +134,52 @@ void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
         }
         gfx_pop_clip();
     }
-    ui_draw_scrollbar(&sbr, &sb->sb);
+    if (sbr.h > 16)
+        ui_draw_scrollbar(&sbr, &sb->sb);
     if ((sb->flags & UI_W_FOCUSED) && !(sb->flags & UI_W_DISABLED))
         ui_w_focus_ring(r);
 }
 
 int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
 {
-    gfx_rect_t sbr;
+    gfx_rect_t sbr, tbtn;
     int rh = 16;
+    int collapsible;
+    int top_y;
 
-    if (!r || !sb || !ev || (sb->flags & UI_W_DISABLED) || (sb->flags & UI_W_COLLAPSED))
+    if (!r || !sb || !ev || (sb->flags & UI_W_DISABLED))
         return 0;
+    collapsible = (sb->flags & UI_W_COLLAPSIBLE) != 0;
+
+    if (sb->flags & UI_W_COLLAPSED) {
+        if (!collapsible)
+            return 0;
+        if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
+            sb->flags &= (uint16_t)~UI_W_COLLAPSED;
+            return UI_SIDEBAR_EV_TOGGLE;
+        }
+        return 0;
+    }
+
+    top_y = r->y;
+    if (collapsible) {
+        sb_toggle_rect(r, sb, &tbtn);
+        if (ev->type == UI_EV_MOUSE_DOWN && pt_in(&tbtn, ev->x, ev->y)) {
+            sb->flags |= UI_W_COLLAPSED;
+            return UI_SIDEBAR_EV_TOGGLE;
+        }
+        top_y = r->y + SB_HDR_H + 1;
+    }
+
     sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
-    sbr.y = r->y;
+    sbr.y = (int16_t)top_y;
     sbr.w = UI_SCROLLBAR_W;
-    sbr.h = r->h;
+    sbr.h = (int16_t)(r->y + r->h - top_y);
     if (ui_scrollbar_event(&sbr, &sb->sb, ev))
         return 1;
-    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y) && ev->x < sbr.x) {
-        int idx = (int)sb->sb.pos + ((int)ev->y - (r->y + 2)) / rh;
+    if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y) &&
+        ev->x < sbr.x && ev->y >= top_y + 2) {
+        int idx = (int)sb->sb.pos + ((int)ev->y - (top_y + 2)) / rh;
         if (idx >= 0 && idx < (int)sb->count && sb->items && !sb->items[idx].header) {
             sb->selected = (int16_t)idx;
             return 1;

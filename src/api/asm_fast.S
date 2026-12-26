@@ -2,57 +2,106 @@
 |
 | uint32_t crisp_crc32_ieee(const uint32_t *tab, const unsigned char *data, size_t len)
 | size_t   crisp_scan_until(const unsigned char *p, size_t n, unsigned char c)
+| size_t   crisp_scan_text_run(const unsigned char *p, size_t n)
 | int      crisp_inflate_codes(struct crisp_inf_fast *s)
 
 	.text
 	.globl	crisp_crc32_ieee
 crisp_crc32_ieee:
-	movem.l	%d2-%d3,-(%sp)
-	movea.l	12(%sp),%a0		| tab
-	movea.l	16(%sp),%a1		| data
-	move.l	20(%sp),%d1		| len
+	movem.l	%d2-%d4,-(%sp)
+	movea.l	16(%sp),%a0		| tab
+	movea.l	20(%sp),%a1		| data
+	move.l	24(%sp),%d1		| len
 	move.l	#0xFFFFFFFF,%d0		| crc
 	tst.l	%d1
 	beq.s	crc_done
+	moveq	#0,%d3
+	move.l	%d1,%d4
+	swap	%d4			| high 16 bits of count
+	subq.w	#1,%d1
+	bcs.s	crc_hi_dec
 crc_loop:
-	moveq	#0,%d2
-	move.b	(%a1)+,%d2
-	move.l	%d0,%d3
-	eor.l	%d2,%d3
-	andi.l	#0xFF,%d3
-	lsl.l	#2,%d3
-	move.l	%d0,%d2
-	lsr.l	#8,%d2
-	move.l	(%a0,%d3.l),%d0
+	move.b	(%a1)+,%d3
+	eor.b	%d0,%d3
+	add.w	%d3,%d3
+	add.w	%d3,%d3
+	lsr.l	#8,%d0
+	move.l	(%a0,%d3.w),%d2
 	eor.l	%d2,%d0
-	subq.l	#1,%d1
-	bne.s	crc_loop
+	moveq	#0,%d3
+	dbra	%d1,crc_loop
+crc_hi_dec:
+	subq.w	#1,%d4
+	bcc.s	crc_loop
 crc_done:
 	eor.l	#0xFFFFFFFF,%d0
-	movem.l	(%sp)+,%d2-%d3
+	movem.l	(%sp)+,%d2-%d4
 	rts
 
 	.globl	crisp_scan_until
 crisp_scan_until:
-	movea.l	4(%sp),%a0		| p
-	move.l	8(%sp),%d1		| n
-	move.l	12(%sp),%d0		| c
+	move.l	%d2,-(%sp)
+	movea.l	8(%sp),%a0		| p
+	move.l	12(%sp),%d1		| n
+	move.l	16(%sp),%d0		| c
 	movea.l	%a0,%a1
 	tst.l	%d1
 	beq.s	scan_done
+	move.l	%d1,%d2
+	swap	%d2
+	subq.w	#1,%d1
+	bcs.s	scan_hi_dec
 scan_loop:
 	cmp.b	(%a0)+,%d0
+	dbeq	%d1,scan_loop
 	beq.s	scan_hit
-	subq.l	#1,%d1
-	bne.s	scan_loop
+scan_hi_dec:
+	subq.w	#1,%d2
+	bcc.s	scan_loop
 scan_done:
 	move.l	%a0,%d0
 	sub.l	%a1,%d0
+	move.l	(%sp)+,%d2
 	rts
 scan_hit:
 	subq.l	#1,%a0
 	move.l	%a0,%d0
 	sub.l	%a1,%d0
+	move.l	(%sp)+,%d2
+	rts
+
+| Scan forward while *p > 32 (non-whitespace/non-control text run).
+| size_t crisp_scan_text_run(const unsigned char *p, size_t n)
+	.globl	crisp_scan_text_run
+crisp_scan_text_run:
+	move.l	%d2,-(%sp)
+	movea.l	8(%sp),%a0		| p
+	move.l	12(%sp),%d1		| n
+	movea.l	%a0,%a1
+	tst.l	%d1
+	beq.s	trun_done
+	moveq	#32,%d0
+	move.l	%d1,%d2
+	swap	%d2
+	subq.w	#1,%d1
+	bcs.s	trun_hi_dec
+trun_loop:
+	cmp.b	(%a0)+,%d0
+	dbcc	%d1,trun_loop		| stop when 32 >= byte (i.e. byte <= 32)
+	bcc.s	trun_hit
+trun_hi_dec:
+	subq.w	#1,%d2
+	bcc.s	trun_loop
+trun_done:
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	move.l	(%sp)+,%d2
+	rts
+trun_hit:
+	subq.l	#1,%a0
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	move.l	(%sp)+,%d2
 	rts
 
 | In-memory DEFLATE codes() loop.
@@ -142,10 +191,14 @@ inf_loop:
 	bhi	inf_fail8
 	movea.l	%a4,%a0
 	suba.l	%d1,%a0			| src
+	| DEFLATE match length d3 is always 3..258; inline dbra avoids
+	| expensive stack/jsr memcpy overhead on short matches!
+	cmpi.l	#32,%d3
+	bls.s	inf_copy_inline
 	cmp.l	%d3,%d1
-	bcc	inf_copy_fwd
+	bcc.s	inf_copy_fwd
 	cmpi.l	#1,%d1
-	bne	inf_copy_overlap
+	bne.s	inf_copy_inline
 	moveq	#0,%d0
 	move.b	-1(%a4),%d0
 	move.l	%d3,-(%sp)
@@ -155,14 +208,13 @@ inf_loop:
 	lea	12(%sp),%sp
 	adda.l	%d3,%a4
 	bra	inf_loop
-inf_copy_overlap:
+inf_copy_inline:
+	subq.w	#1,%d3
+inf_copy_il_loop:
 	move.b	(%a0)+,(%a4)+
-	subq.l	#1,%d3
-	bne.s	inf_copy_overlap
+	dbra	%d3,inf_copy_il_loop
 	bra	inf_loop
 inf_copy_fwd:
-	tst.l	%d3
-	beq	inf_loop
 	move.l	%d3,-(%sp)
 	move.l	%a0,-(%sp)
 	move.l	%a4,-(%sp)

@@ -144,6 +144,7 @@ static void emit_gui_key(uint8_t keycode, int up)
     case 0x75: gui_push(UI_KEY_DEL,  up); return;
     case 0x74: gui_push(UI_KEY_PGUP, up); return;
     case 0x79: gui_push(UI_KEY_PGDN, up); return;
+    case 0x67: gui_push(UI_KEY_F11,  up); return;
     case 0x41: c = '.';  break;
     case 0x43: c = '*';  break;
     case 0x45: c = '+';  break;

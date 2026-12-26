@@ -74,6 +74,11 @@ typedef struct {
     int16_t    title_inactive_pat;
     uint8_t    drop_enabled;
     uint8_t    drop_mime_count;
+    uint8_t    fullscreen;
+    uint8_t    fs_menu_hover;
+    uint8_t    fs_saved_menu_vis;
+    uint8_t    fs_saved_layer;
+    uint32_t   fs_saved_flags;
     const gfx_pattern_t *bg_pat_custom;
     const gfx_pattern_t *title_active_custom;
     const gfx_pattern_t *title_inactive_custom;
@@ -286,6 +291,7 @@ static volatile uint8_t g_launch_timed_out;
 static uint32_t   g_launch_deadline;
 static uint16_t   g_auto_busy_ticks;
 static uint8_t    g_auto_busy;
+static int        g_dock_hide_on_max = 1;
 static gfx_rect_t g_pieces[UI_PIECES_MAX];
 static int        g_piece_n;
 static int        g_piece_i;
@@ -758,8 +764,17 @@ static int win_menu_visible(const ui_win_t *w)
     return m && m->nmenus > 0 && m->visible && !w->shaded && !w->minimized;
 }
 
+static int win_menu_y(const ui_win_t *w)
+{
+    int bw = win_border_w(w);
+    int th = win_title_h(w);
+    return (th > 0) ? (w->y + bw + th + 1) : (w->y + bw);
+}
+
 static int win_menu_h(const ui_win_t *w)
 {
+    if (w && w->fullscreen)
+        return 0;
     return win_menu_visible(w) ? UI_MENU_H : 0;
 }
 
@@ -1100,7 +1115,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
 
         if (!w->shaded && win_menu_visible(w)) {
             ui_win_menus_t *menus = win_menus(w);
-            int my = title_y + th + 1;
+            int my = win_menu_y(w);
             int mx = w->x + bw + UI_TITLE_PAD_X;
             int i;
             int font_h = gfx_font_height();
@@ -1120,6 +1135,34 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
                     }
                     mx += tw + 12;
                 }
+            }
+        }
+        gfx_set_font(saved_font);
+    } else if (w->fullscreen && win_menu_visible(w)) {
+        ui_win_menus_t *menus = win_menus(w);
+        int saved_font = gfx_get_font();
+        int my = win_menu_y(w);
+        int mx = w->x + bw + UI_TITLE_PAD_X;
+        int i;
+        int font_h;
+        int text_y;
+
+        gfx_set_font(UI_FONT_CHROME);
+        font_h = gfx_font_height();
+        text_y = my + (UI_MENU_H - 1 - font_h) / 2;
+        gfx_fill_rect(w->x + bw, my, w->w - 2 * bw, UI_MENU_H, GFX_PAT_WHITE);
+        gfx_hline(w->x + bw, my + UI_MENU_H, w->w - 2 * bw);
+        if (menus) {
+            for (i = 0; i < (int)menus->nmenus; i++) {
+                int tw = gfx_measure_text(menus->menus[i].title);
+                int hot = (g_menu_open == 1 && g_menu_win == win_id && g_menu_idx == i);
+                if (hot) {
+                    gfx_fill_rect(mx - 3, my + 1, tw + 6, UI_MENU_H - 2, GFX_PAT_BLACK);
+                    gfx_draw_text(mx, text_y, menus->menus[i].title, 1);
+                } else {
+                    gfx_draw_text(mx, text_y, menus->menus[i].title, 0);
+                }
+                mx += tw + 12;
             }
         }
         gfx_set_font(saved_font);
@@ -2767,7 +2810,15 @@ static int win_maximize_internal(int win, int maximized)
         w->saved_y = w->y;
         w->saved_w = w->w;
         w->saved_h = w->h;
-        ui_get_work_area(&wa);
+        if (g_dock_hide_on_max) {
+            fb_info_t *fb = gfx_fb();
+            wa.x = 0;
+            wa.y = 0;
+            wa.w = (int16_t)fb->width;
+            wa.h = (int16_t)fb->height;
+        } else {
+            ui_get_work_area(&wa);
+        }
         w->x = wa.x;
         w->y = wa.y;
         w->w = wa.w;
@@ -2800,6 +2851,93 @@ int ui_win_maximize(int win, int maximized)
     if (!w || !cur || w->pid != cur->pid)
         return -1;
     return win_maximize_internal(win, maximized);
+}
+
+int ui_set_dock_hide_on_max(int enabled)
+{
+    g_dock_hide_on_max = enabled ? 1 : 0;
+    return 0;
+}
+
+int ui_win_fullscreen(int win, int fullscreen)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    fb_info_t *fb = gfx_fb();
+    ui_win_menus_t *m;
+    gfx_rect_t old_r, c;
+    ui_event_t ev;
+
+    if (!w || !cur || w->pid != cur->pid || (w->flags & UI_WF_MODAL))
+        return -1;
+    fullscreen = fullscreen ? 1 : 0;
+    if (w->fullscreen == (uint8_t)fullscreen)
+        return 0;
+
+    ui_gui_lock();
+    if (g_menu_open && g_menu_win == win)
+        menu_close();
+    win_damage_rect(w, &old_r);
+    m = win_menus(w);
+
+    if (fullscreen) {
+        if (w->shaded) {
+            w->h = w->unshaded_h;
+            w->shaded = 0;
+        }
+        if (!w->maximized) {
+            w->saved_x = w->x;
+            w->saved_y = w->y;
+            w->saved_w = w->w;
+            w->saved_h = w->h;
+        }
+        w->fs_saved_flags = w->flags;
+        w->fs_saved_layer = w->layer;
+        w->fs_saved_menu_vis = m ? m->visible : 0;
+        w->fs_menu_hover = 0;
+        w->fullscreen = 1;
+        w->maximized = 0;
+        w->flags = (w->flags & ~(UI_WF_TITLEBAR | UI_WF_SLIM_TITLE |
+                                 UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
+                                 UI_WF_MAX_BTN | UI_WF_SHADE_BTN |
+                                 UI_WF_RESIZABLE | UI_WF_MOVABLE |
+                                 UI_WF_BORDER | UI_WF_DOUBLE_BORDER |
+                                 UI_WF_SHADOW)) | UI_WF_CUSTOM;
+        w->layer = UI_LAYER_OVERLAY;
+        w->x = 0;
+        w->y = 0;
+        w->w = (int16_t)fb->width;
+        w->h = (int16_t)fb->height;
+        if (m)
+            m->visible = 0;
+        order_insert_layer(win - 1);
+        set_active_win(win);
+    } else {
+        w->fullscreen = 0;
+        w->fs_menu_hover = 0;
+        w->flags = w->fs_saved_flags;
+        w->layer = w->fs_saved_layer;
+        w->x = w->saved_x;
+        w->y = w->saved_y;
+        w->w = w->saved_w;
+        w->h = w->saved_h;
+        if (m)
+            m->visible = w->fs_saved_menu_vis;
+        order_insert_layer(win - 1);
+    }
+
+    expose_screen_rect(&old_r);
+    damage_win(w);
+    win_content_screen(w, &c);
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_RESIZE;
+    ev.win = (uint16_t)win;
+    ev.x = c.w;
+    ev.y = c.h;
+    ev_push(&ev);
+    post_redraw();
+    ui_gui_unlock();
+    return 0;
 }
 
 static int win_shade_internal(int win, int shaded)
@@ -3386,6 +3524,8 @@ static void fill_win_info(int win, ui_win_t *w, ui_win_info_t *out)
     out->minimized = w->minimized;
     out->shaded = w->shaded;
     out->focused = (g_active_win == win) ? 1 : 0;
+    out->state_flags = (uint8_t)((w->maximized ? UI_WINFO_MAXIMIZED : 0U) |
+                                 (w->fullscreen ? UI_WINFO_FULLSCREEN : 0U));
     kstrncpy(out->title, w->title, UI_WIN_INFO_TITLE - 1);
     out->title[UI_WIN_INFO_TITLE - 1] = '\0';
     for (i = 0; i < PROC_MAX; i++) {
@@ -3685,7 +3825,8 @@ void ui_vbl_busy_tick(void)
         int active_busy = 0;
         if (proc_is_cpu_busy()) {
             proc_t *cur = proc_current();
-            if (cur) {
+            ui_win_t *aw = g_active_win ? win_get(g_active_win) : NULL;
+            if (cur && aw && cur->pid == aw->pid) {
                 ui_client_t *cli = ui_client_pid(cur->pid);
                 if (cli && cli->attached && !cli->waiting)
                     active_busy = 1;
@@ -3694,7 +3835,7 @@ void ui_vbl_busy_tick(void)
         if (active_busy) {
             if (g_auto_busy_ticks < 600)
                 g_auto_busy_ticks++;
-            if (g_auto_busy_ticks >= 15 && !g_auto_busy) {
+            if (g_auto_busy_ticks >= 30 && !g_auto_busy) {
                 g_auto_busy = 1;
                 cursor_set_auto_busy(1);
             }
@@ -4655,11 +4796,11 @@ static void menu_xor_strip_title(int win, int idx)
         return;
     bw = win_border_w(w);
     th = win_title_h(w);
-    if (th <= 0)
+    if (th <= 0 && !w->fullscreen)
         return;
     saved_font = gfx_get_font();
     gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
-    my = w->y + bw + th + 1;
+    my = win_menu_y(w);
     mx = w->x + bw + UI_TITLE_PAD_X;
     for (i = 0; i < idx; i++)
         mx += gfx_measure_text(m->menus[i].title) + 12;
@@ -4750,9 +4891,9 @@ static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
     int saved_font;
 
     (void)win;
-    if (!m || !win_menu_visible(w) || th <= 0)
+    if (!m || !win_menu_visible(w) || (th <= 0 && !w->fullscreen))
         return -1;
-    my = w->y + bw + th + 1;
+    my = win_menu_y(w);
     if (y < my || y >= my + UI_MENU_H)
         return -1;
     if (x < w->x || x >= w->x + w->w)
@@ -4876,14 +5017,13 @@ static void menu_open_dropdown(int win, int idx)
 {
     ui_win_t *w = win_get(win);
     ui_win_menus_t *m = win_menus(w);
-    int bw, th, mx, i, x, y, saved_font;
+    int bw, mx, i, x, y, saved_font;
 
     if (!w || !m || idx < 0 || idx >= (int)m->nmenus)
         return;
     if (g_menu_open)
         menu_close();
     bw = win_border_w(w);
-    th = win_title_h(w);
     saved_font = gfx_get_font();
     gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
     mx = w->x + bw + UI_TITLE_PAD_X;
@@ -4891,7 +5031,7 @@ static void menu_open_dropdown(int win, int idx)
         mx += gfx_measure_text(m->menus[i].title) + 12;
     gfx_set_font(saved_font);
     x = mx - 3;
-    y = w->y + bw + th + 1 + UI_MENU_H + 1;
+    y = win_menu_y(w) + UI_MENU_H + 1;
     g_menu_open = 1;
     g_menu_win = win;
     g_menu_idx = idx;
@@ -5103,6 +5243,30 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
     }
 
     win = hit_win(x, y);
+
+    /* True fullscreen top-edge hover menu reveal/hide */
+    if (moved && !g_menu_open && g_active_win) {
+        ui_win_t *aw = win_get(g_active_win);
+        ui_win_menus_t *am = aw ? win_menus(aw) : NULL;
+        if (aw && aw->fullscreen && am && am->nmenus > 0) {
+            if (y <= 2 && !aw->fs_menu_hover) {
+                gfx_rect_t mr = { 0, 0, aw->w, (int16_t)(UI_MENU_H + 1) };
+                aw->fs_menu_hover = 1;
+                am->visible = 1;
+                gfx_set_origin(0, 0);
+                gfx_set_clip(&mr);
+                draw_window(aw, g_active_win, 0);
+                gfx_reset_clip();
+                gfx_present_rect(0, 0, aw->w, UI_MENU_H + 1);
+            } else if (aw->fs_menu_hover && y > UI_MENU_H + 6) {
+                gfx_rect_t mr = { 0, 0, aw->w, (int16_t)(UI_MENU_H + 1) };
+                aw->fs_menu_hover = 0;
+                am->visible = 0;
+                expose_screen_rect(&mr);
+                post_redraw();
+            }
+        }
+    }
 
     if (ui_dnd_active()) {
         int16_t dlx, dly;
@@ -5631,8 +5795,14 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
                 cursor_move_delivered();
             return 1;
         }
-        if (c)
+        if (c) {
             c->waiting = 1;
+            g_auto_busy_ticks = 0;
+            if (g_auto_busy) {
+                g_auto_busy = 0;
+                cursor_set_auto_busy(0);
+            }
+        }
         if (ev_pop(out)) {
             if (c)
                 c->waiting = 0;

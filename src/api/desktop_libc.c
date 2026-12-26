@@ -188,6 +188,7 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->dock_apps_view = 1;
     p->dock_autohide = 0;
     p->dock_autohide_delay = 1;
+    p->dock_hide_on_max = 1;
     p->title_side = 0;
     p->title_dbl = UI_DBLCLICK_SHADE;
     p->mouse_speed = 1;
@@ -714,6 +715,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
         p->dock_autohide_delay = 0;
     if (p->dock_autohide_delay > 2)
         p->dock_autohide_delay = 2;
+    p->dock_hide_on_max = parse_int_key(path, "dock_hide_on_max", p->dock_hide_on_max) ? 1 : 0;
     p->title_side = parse_int_key(path, "title_side", p->title_side) ? 1 : 0;
     p->title_dbl = parse_int_key(path, "title_dbl", p->title_dbl);
     p->mouse_speed = parse_int_key(path, "mouse_speed", p->mouse_speed);
@@ -758,6 +760,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "dock_apps_view=%d\n"
              "dock_autohide=%d\n"
              "dock_autohide_delay=%d\n"
+             "dock_hide_on_max=%d\n"
              "title_side=%d\n"
              "title_dbl=%d\n"
              "mouse_speed=%d\n"
@@ -773,7 +776,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "header_font=%s\n"
              "chrome_font=%s\n",
              p->wallpaper, p->dock_icon, p->dock_edit_side, p->dock_apps_view,
-             p->dock_autohide, p->dock_autohide_delay,
+             p->dock_autohide, p->dock_autohide_delay, p->dock_hide_on_max,
              p->title_side, p->title_dbl, p->mouse_speed,
              p->panel_corner, p->panel_indicator, p->panel_hotkey,
              p->theme_name, p->desktop_pat, p->active_title_pat,
@@ -818,6 +821,7 @@ int crisp_desk_prefs_apply(const crisp_desk_prefs_t *p)
 
     ui_set_title_btn_side(p->title_side);
     ui_set_title_dblclick(p->title_dbl);
+    ui_set_dock_hide_on_max(p->dock_hide_on_max);
     ui_mouse_set_speed(p->mouse_speed);
     return 0;
 }

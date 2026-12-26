@@ -48,6 +48,14 @@ static int g_run_sig;
 static int g_dock_hidden;
 static int g_away_ms;
 static int g_watch_on;
+static int g_any_max;
+static int g_any_fs;
+
+static int dock_should_autohide(void)
+{
+    return g_prefs.dock_autohide || g_any_fs ||
+           (g_prefs.dock_hide_on_max && g_any_max);
+}
 
 static int font_h(void)
 {
@@ -170,7 +178,7 @@ void dock_geom(int *x, int *y, int *w, int *h)
 
 static void sync_watch_timer(void)
 {
-    int want = (g_prefs.dock_autohide || g_hot != HOT_NONE) && g_desk > 0;
+    int want = (dock_should_autohide() || g_hot != HOT_NONE) && g_desk > 0;
     if (want && !g_watch_on) {
         g_watch_on = 1;
         ui_timer_set(g_desk, DESK_TIMER_AUTOHIDE, DOCK_POLL_MS);
@@ -287,7 +295,8 @@ static int session_sig(const ui_win_info_t *wins, int n)
 {
     int i, s = n;
     for (i = 0; i < n; i++)
-        s = s * 33 + wins[i].pid + wins[i].minimized * 3 + wins[i].focused * 5;
+        s = s * 33 + wins[i].pid + wins[i].minimized * 3 +
+            wins[i].focused * 5 + wins[i].state_flags * 7;
     return s;
 }
 
@@ -308,9 +317,17 @@ static void dock_sync(void)
     if (n < 0)
         n = 0;
     g_run_sig = session_sig(wins, n);
+    g_any_max = 0;
+    g_any_fs = 0;
     for (i = 0; i < n; i++) {
         int slot;
         char path[CRISP_APP_PATH];
+        if (!wins[i].minimized) {
+            if (wins[i].state_flags & UI_WINFO_MAXIMIZED)
+                g_any_max = 1;
+            if (wins[i].state_flags & UI_WINFO_FULLSCREEN)
+                g_any_fs = 1;
+        }
         if (!wins[i].app[0])
             continue;
         slot = find_ent_name(wins[i].app);
@@ -348,6 +365,20 @@ static void dock_sync(void)
     }
     if (g_held >= g_nents)
         g_held = HOT_NONE;
+    if (g_dock > 0 && !g_edit) {
+        int force_hide = g_any_fs || (g_prefs.dock_hide_on_max && g_any_max);
+        if (force_hide && !g_dock_hidden) {
+            g_dock_hidden = 1;
+            g_away_ms = 0;
+            ui_float_label_hide();
+            ui_win_minimize(g_dock, 1);
+        } else if (!dock_should_autohide() && g_dock_hidden) {
+            g_dock_hidden = 0;
+            g_away_ms = 0;
+            ui_win_minimize(g_dock, 0);
+        }
+        sync_watch_timer();
+    }
 }
 
 void dock_rebuild(void)
@@ -760,7 +791,7 @@ void dock_clear_hot(void)
 void dock_autohide_apply(void)
 {
     g_away_ms = 0;
-    if (!g_prefs.dock_autohide && g_dock_hidden && g_dock > 0) {
+    if (!dock_should_autohide() && g_dock_hidden && g_dock > 0) {
         g_dock_hidden = 0;
         ui_win_minimize(g_dock, 0);
     }
@@ -771,10 +802,11 @@ void dock_autohide_tick(void)
 {
     mouse_state_t ms;
     int in_dock;
+    int ah = dock_should_autohide();
 
     if (g_dock <= 0)
         return;
-    if (!g_prefs.dock_autohide && g_hot == HOT_NONE) {
+    if (!ah && g_hot == HOT_NONE) {
         sync_watch_timer();
         return;
     }
@@ -782,7 +814,7 @@ void dock_autohide_tick(void)
     mouse_get(&ms);
 
     if (g_dock_hidden) {
-        if (g_prefs.dock_autohide && ms.y >= (int)g_fb.height - 3) {
+        if (ah && !g_any_fs && ms.y >= (int)g_fb.height - 3) {
             g_dock_hidden = 0;
             g_away_ms = 0;
             ui_win_minimize(g_dock, 0);
@@ -804,7 +836,7 @@ void dock_autohide_tick(void)
         }
     }
 
-    if (g_prefs.dock_autohide) {
+    if (ah) {
         if (g_edit || apps_popup_is_open() || g_held != HOT_NONE || in_dock) {
             g_away_ms = 0;
         } else {

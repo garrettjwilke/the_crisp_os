@@ -180,6 +180,8 @@
 #define API_UI_BUSY_UPDATE      165
 #define API_UI_WIN_GET_SCROLL   166
 #define API_UI_WIN_SET_SCROLL   167
+#define API_UI_WIN_FULLSCREEN   168
+#define API_UI_SET_DOCK_HIDE_MAX 169
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -349,6 +351,7 @@
 #define UI_KEY_DEL     0x107
 #define UI_KEY_PGUP    0x108
 #define UI_KEY_PGDN    0x109
+#define UI_KEY_F11     0x11B
 
 /* Shared widget state flags */
 #define UI_W_FOCUSED   (1U << 0)
@@ -360,10 +363,13 @@
 #define UI_W_VERTICAL  (1U << 6)
 #define UI_W_CLOSABLE  (1U << 7)
 #define UI_W_RIGHT     (1U << 8)
-#define UI_W_COLLAPSED (1U << 9)
-#define UI_W_SORTABLE  (1U << 10)
+#define UI_W_COLLAPSED   (1U << 9)
+#define UI_W_SORTABLE    (1U << 10)
+#define UI_W_COLLAPSIBLE (1U << 11)
 
-#define UI_TABLE_EV_SORT 3
+#define UI_TABLE_EV_SORT     3
+#define UI_SIDEBAR_EV_TOGGLE 2
+#define UI_SIDEBAR_COLLAPSED_W 14
 
 #define UI_CURSOR_ARROW     0
 #define UI_CURSOR_IBEAM     1
@@ -502,6 +508,9 @@ typedef struct {
 #define UI_WIN_INFO_TITLE 32
 #define UI_WIN_INFO_APP   16
 
+#define UI_WINFO_MAXIMIZED  (1U << 0)
+#define UI_WINFO_FULLSCREEN (1U << 1)
+
 /* Owner-only snapshot of one session window, including minimized windows. */
 typedef struct {
     uint16_t id;
@@ -511,7 +520,7 @@ typedef struct {
     uint8_t  minimized;
     uint8_t  focused;
     uint8_t  shaded;
-    uint8_t  pad;
+    uint8_t  state_flags; /* UI_WINFO_* */
     char     title[UI_WIN_INFO_TITLE];
     char     app[UI_WIN_INFO_APP];
 } ui_win_info_t;

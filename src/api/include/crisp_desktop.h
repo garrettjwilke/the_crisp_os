@@ -55,6 +55,7 @@ typedef struct {
     int  dock_apps_view;      /* 0 = icons, 1 = list */
     int  dock_autohide;       /* 0 = always visible, 1 = auto-hide */
     int  dock_autohide_delay; /* 0 = 1s, 1 = 2s, 2 = 3s */
+    int  dock_hide_on_max;    /* 1 = auto-hide dock when a window is maximized */
     int  title_side;          /* 0 = left, 1 = right */
     int  title_dbl;           /* UI_DBLCLICK_* */
     int  mouse_speed;         /* 0..3 */
