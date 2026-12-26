@@ -38,7 +38,7 @@ class CrispFSBuilder:
         root_ino = self._alloc_inode()
         assert root_ino == 1
         self.inodes = {}
-        self.inodes[1] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[1] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0}
         self._dir_add(1, '.', 1, 2)
         self._dir_add(1, '..', 1, 2)
 
@@ -71,15 +71,32 @@ class CrispFSBuilder:
                 in_d['direct'][lblk] = self._alloc_block()
             return in_d['direct'][lblk]
         lblk -= 10
-        assert lblk < 128
-        if in_d['indirect'] == 0:
-            in_d['indirect'] = self._alloc_block()
-        iblk = in_d['indirect']
-        off = iblk * BLOCK_SIZE + lblk * 4
-        ptr = struct.unpack_from('>I', self.img, off)[0]
+        if lblk < 128:
+            if in_d['indirect'] == 0:
+                in_d['indirect'] = self._alloc_block()
+            iblk = in_d['indirect']
+            off = iblk * BLOCK_SIZE + lblk * 4
+            ptr = struct.unpack_from('>I', self.img, off)[0]
+            if ptr == 0:
+                ptr = self._alloc_block()
+                struct.pack_into('>I', self.img, off, ptr)
+            return ptr
+        lblk -= 128
+        assert lblk < 128 * 128
+        if in_d['dindirect'] == 0:
+            in_d['dindirect'] = self._alloc_block()
+        i1 = lblk // 128
+        i2 = lblk % 128
+        off1 = in_d['dindirect'] * BLOCK_SIZE + i1 * 4
+        child = struct.unpack_from('>I', self.img, off1)[0]
+        if child == 0:
+            child = self._alloc_block()
+            struct.pack_into('>I', self.img, off1, child)
+        off2 = child * BLOCK_SIZE + i2 * 4
+        ptr = struct.unpack_from('>I', self.img, off2)[0]
         if ptr == 0:
             ptr = self._alloc_block()
-            struct.pack_into('>I', self.img, off, ptr)
+            struct.pack_into('>I', self.img, off2, ptr)
         return ptr
 
     def _dir_add(self, dir_ino, name, child_ino, ftype):
@@ -101,7 +118,7 @@ class CrispFSBuilder:
 
     def mkdir(self, parent_ino, name):
         ino = self._alloc_inode()
-        self.inodes[ino] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[ino] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0}
         self._dir_add(ino, '.', ino, 2)
         self._dir_add(ino, '..', parent_ino, 2)
         self._dir_add(parent_ino, name, ino, 2)
@@ -111,7 +128,7 @@ class CrispFSBuilder:
         if isinstance(data, str):
             data = data.encode('ascii')
         ino = self._alloc_inode()
-        self.inodes[ino] = {'mode': S_IFREG | 0o644, 'links': 1, 'size': len(data), 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[ino] = {'mode': S_IFREG | 0o644, 'links': 1, 'size': len(data), 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0}
         for lblk in range((len(data) + 511) // 512):
             pblk = self._inode_get_block(ino, lblk)
             chunk = data[lblk * 512:(lblk + 1) * 512]
@@ -142,7 +159,7 @@ class CrispFSBuilder:
             struct.pack_into('>HHHHII10III', self.img, off,
                              d['mode'], d['links'], 0, 0,
                              d['size'], 0,
-                             *d['direct'], d['indirect'], 0)
+                             *d['direct'], d['indirect'], d['dindirect'])
         return bytes(self.img)
 
 
@@ -235,6 +252,7 @@ def main():
     fs.add_file(etc, 'mime.conf',
                 '# /etc/mime.conf - system MIME associations\n'
                 'text/plain=/bin/editor\n'
+                'text/html=/bin/crisp-browser\n'
                 'text/x-shellscript=/bin/sh\n'
                 'application/x-crisp-exec=/bin/sh\n')
     fs.add_file(etc, 'motd',

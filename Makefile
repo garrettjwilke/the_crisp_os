@@ -151,6 +151,9 @@ LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
 # Auto-discover every app folder in src/apps/<name>/ containing main.c
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
+ifeq ($(wildcard ports/nugsurf/src/html.c),)
+APP_NAMES   := $(filter-out crisp-browser,$(APP_NAMES))
+endif
 GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
 PORT_MKS    := $(wildcard ports/*/port.mk)
 PORT_CANDIDATES := $(patsubst ports/%/port.mk,%,$(PORT_MKS))
@@ -323,7 +326,42 @@ $(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OB
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
+CRISP_BROWSER_C_CORE := \
+	ports/nugsurf/src/html.c \
+	ports/nugsurf/src/http.c \
+	ports/nugsurf/src/img.c \
+	ports/nugsurf/src/picojpeg.c
+CRISP_BROWSER_ASM_CORE := \
+	ports/nugsurf/src/surf_asm.S
+
 .SECONDEXPANSION:
+$(OBJROOT)/bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wildcard src/apps/crisp-browser/*.h) $(wildcard src/apps/crisp-browser/compat/*.h) $(wildcard src/apps/crisp-browser/compat/sys/*.h) $(CRISP_BROWSER_C_CORE) $(CRISP_BROWSER_ASM_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/crisp-browser $(OBJROOT)/ports/nugsurf
+	@set -e; \
+	objs=""; \
+	for s in src/apps/crisp-browser/*.c; do \
+		o=$(OBJROOT)/src/apps/crisp-browser/$$(basename $$s .c).o; \
+		$(CC) -Isrc/apps/crisp-browser/compat $(APP_CFLAGS) -Iports/nugsurf/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	for s in $(CRISP_BROWSER_C_CORE); do \
+		o=$(OBJROOT)/ports/nugsurf/$$(basename $$s .c).o; \
+		$(CC) -Isrc/apps/crisp-browser/compat $(APP_CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Iports/nugsurf/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	for s in $(CRISP_BROWSER_ASM_CORE); do \
+		o=$(OBJROOT)/ports/nugsurf/$$(basename $$s .S).o; \
+		$(CC) $(ASFLAGS) -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
+
 $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
 	@set -e; \
