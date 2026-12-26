@@ -82,6 +82,9 @@ int main(int argc, char **argv)
     snprintf(p, sizeof(p), "%s/Documents", home_dir);
     mkdir(p, 0755);
 
+    snprintf(p, sizeof(p), "%s/Downloads", home_dir);
+    mkdir(p, 0755);
+
     /* Save username exclusively on the home disk */
     char uline[32];
     snprintf(uline, sizeof(uline), "%s\n", user);

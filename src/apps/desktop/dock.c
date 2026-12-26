@@ -1,5 +1,6 @@
 /* desktop dock: compact strip, floating labels, tiny edit button, smart autohide */
 #include "desktop.h"
+#include <crisp_xdg.h>
 #include <gen_icons.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,6 +43,7 @@ static int g_ch;
 static int g_font_h;
 static int g_last_cursor = -1;
 static uint8_t g_pin_avail[CRISP_DOCK_MAX];
+static uint8_t g_pin_is_dir[CRISP_DOCK_MAX];
 static int g_run_sig;
 static int g_dock_hidden;
 static int g_away_ms;
@@ -73,10 +75,15 @@ static int cell_span(void)
     return g_prefs.dock_icon + 4;
 }
 
+static int dock_max_pins(void)
+{
+    return crisp_dock_max_slots(g_prefs.dock_icon);
+}
+
 static int slot_count(void)
 {
     if (g_edit)
-        return CRISP_DOCK_MAX;
+        return dock_max_pins();
     return g_nents > 0 ? g_nents : 1;
 }
 
@@ -208,7 +215,7 @@ static int pin_has_name(char pins[][CRISP_APP_PATH], int n, const char *name)
     return 0;
 }
 
-static void add_ent(const char *path, int pinned, int avail_cached)
+static void add_ent(const char *path, int pinned, int avail_cached, int dir_cached)
 {
     dock_ent_t *e;
     const char *nm;
@@ -223,11 +230,18 @@ static void add_ent(const char *path, int pinned, int avail_cached)
     strncpy(e->path, path, sizeof(e->path) - 1);
     strncpy(e->name, nm, sizeof(e->name) - 1);
     e->pinned = pinned ? 1 : 0;
-    if (avail_cached >= 0) {
+    if (avail_cached >= 0 && dir_cached >= 0) {
         e->avail = (uint8_t)avail_cached;
+        e->is_dir = (uint8_t)dir_cached;
     } else {
         struct stat st;
-        e->avail = (stat(path, &st) == 0) ? 1 : 0;
+        if (stat(path, &st) == 0) {
+            e->avail = 1;
+            e->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+        } else {
+            e->avail = 0;
+            e->is_dir = 0;
+        }
     }
 }
 
@@ -235,21 +249,34 @@ static void refresh_pin_avail(void)
 {
     int i;
     struct stat st;
-    for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++)
-        g_pin_avail[i] = (stat(g_pins[i], &st) == 0) ? 1 : 0;
+    for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++) {
+        if (stat(g_pins[i], &st) == 0) {
+            g_pin_avail[i] = 1;
+            g_pin_is_dir[i] = S_ISDIR(st.st_mode) ? 1 : 0;
+        } else {
+            g_pin_avail[i] = 0;
+            g_pin_is_dir[i] = 0;
+        }
+    }
 }
 
 static void load_pins_once(void)
 {
+    char home[96], dl[CRISP_APP_PATH];
     if (g_pins_loaded)
         return;
+    crisp_xdg_home(home, sizeof(home));
+    snprintf(dl, sizeof(dl), "%s/Downloads", home);
+    mkdir(dl, 0755);
+
     g_npins = crisp_dock_load(g_pins, CRISP_DOCK_MAX);
     if (g_npins <= 0) {
         strncpy(g_pins[0], "/bin/terminal", CRISP_APP_PATH - 1);
         strncpy(g_pins[1], "/bin/files", CRISP_APP_PATH - 1);
         strncpy(g_pins[2], "/bin/editor", CRISP_APP_PATH - 1);
         strncpy(g_pins[3], "/bin/settings", CRISP_APP_PATH - 1);
-        g_npins = 4;
+        strncpy(g_pins[4], dl, CRISP_APP_PATH - 1);
+        g_npins = 5;
         crisp_dock_save(g_pins, g_npins);
     }
     refresh_pin_avail();
@@ -274,7 +301,8 @@ static void dock_sync(void)
     load_pins_once();
     g_nents = 0;
     for (i = 0; i < np; i++)
-        add_ent(pins[i], 1, g_edit ? -1 : (int)g_pin_avail[i]);
+        add_ent(pins[i], 1, g_edit ? -1 : (int)g_pin_avail[i],
+                g_edit ? -1 : (int)g_pin_is_dir[i]);
 
     n = ui_session_list(wins, 16);
     if (n < 0)
@@ -290,7 +318,7 @@ static void dock_sync(void)
             if (g_edit)
                 continue;
             snprintf(path, sizeof(path), "/bin/%s", wins[i].app);
-            add_ent(path, 0, 1);
+            add_ent(path, 0, 1, 0);
             slot = find_ent_name(wins[i].app);
         }
         if (slot < 0)
@@ -384,6 +412,10 @@ void dock_place(void)
             ui_win_set_geom(g_dock, &geom);
     } else {
         g_dock = ui_win_create(&d);
+        if (g_dock > 0) {
+            ui_win_set_drop_enabled(g_dock, 1);
+            ui_win_accept_drop_mime(g_dock, "text/uri-list");
+        }
     }
     g_cw = w - 2;
     g_ch = h - 2;
@@ -889,7 +921,7 @@ void dock_draw(void)
             all_apps_cell_rect(&ac);
             all_apps_slot_rect(&as);
             gfx_draw_icon_size(ac.x, ac.y, &g_icon_apps, icon);
-            if (g_hot == HOT_APPS || g_held == HOT_APPS || apps_popup_is_open())
+            if (g_hot == HOT_APPS || g_held == HOT_APPS || apps_popup_is_apps_mode())
                 gfx_invert_rect(&as);
 
             tiny_edit_rect(&er);
@@ -919,7 +951,9 @@ void dock_draw(void)
                 continue;
             {
                 int sel = g_edit ? (i == g_sel || i == g_drag_over) : (i == g_hot || i == g_held);
-                gfx_draw_icon_size(cell.x, cell.y, crisp_app_icon(g_ents[i].name), icon);
+                gfx_draw_icon_size(cell.x, cell.y,
+                                   g_ents[i].is_dir ? &g_icon_folder : crisp_app_icon(g_ents[i].name),
+                                   icon);
                 if (!g_ents[i].avail) {
                     gfx_rect_t dim = cell;
                     gfx_fill_rect(&dim, GFX_PAT_GRAY);
@@ -1084,7 +1118,7 @@ static void edit_click(int x, int y)
             if (!gfx_rect_contains(&r, x, y))
                 continue;
             i += g_pick_top;
-            if (i < g_pick_n && g_nedit < CRISP_DOCK_MAX) {
+            if (i < g_pick_n && g_nedit < dock_max_pins()) {
                 strncpy(g_edit_pins[g_nedit], g_pick[i].path, CRISP_APP_PATH - 1);
                 g_edit_pins[g_nedit][CRISP_APP_PATH - 1] = '\0';
                 g_sel = g_nedit;
@@ -1149,7 +1183,7 @@ static void edit_click(int x, int y)
         invalidate_dock();
         return;
     }
-    if (g_nedit < CRISP_DOCK_MAX) {
+    if (g_nedit < dock_max_pins()) {
         pick_build();
         g_pick_top = 0;
         g_add_at = g_nedit;
@@ -1202,6 +1236,37 @@ void dock_event(const ui_event_t *ev)
         return;
     }
 
+    if (ev->type == UI_EV_DROP) {
+        char dpath[CRISP_APP_PATH];
+        char mime[32];
+        int n = ui_dnd_get_ex(dpath, (uint16_t)(sizeof(dpath) - 1), mime, (uint16_t)sizeof(mime));
+        if (n > 0) {
+            struct stat st;
+            dpath[n] = '\0';
+            while (n > 0 && (dpath[n - 1] == '\n' || dpath[n - 1] == '\r'))
+                dpath[--n] = '\0';
+            if (n > 0 && stat(dpath, &st) == 0 && S_ISDIR(st.st_mode)) {
+                int i, dup = 0;
+                for (i = 0; i < g_npins; i++) {
+                    if (strcmp(g_pins[i], dpath) == 0) {
+                        dup = 1;
+                        break;
+                    }
+                }
+                if (!dup && g_npins < dock_max_pins()) {
+                    strncpy(g_pins[g_npins], dpath, CRISP_APP_PATH - 1);
+                    g_pins[g_npins][CRISP_APP_PATH - 1] = '\0';
+                    g_npins++;
+                    crisp_dock_save(g_pins, g_npins);
+                    refresh_pin_avail();
+                    dock_rebuild();
+                    invalidate_dock();
+                }
+            }
+        }
+        return;
+    }
+
     hit = hit_slot(ev->x, ev->y);
     if (hit >= g_nents)
         hit = HOT_NONE;
@@ -1237,10 +1302,15 @@ void dock_event(const ui_event_t *ev)
         g_held = HOT_NONE;
         if (i >= 0 && hit == i) {
             ui_float_label_hide();
-            if (g_ents[i].running && g_ents[i].pid)
+            if (g_ents[i].is_dir) {
+                gfx_rect_t sr;
+                slot_rect(i, &sr);
+                apps_popup_toggle_dir(g_ents[i].path, g_dock_x + 1 + sr.x + sr.w / 2);
+            } else if (g_ents[i].running && g_ents[i].pid) {
                 ui_app_focus(g_ents[i].pid);
-            else if (g_ents[i].avail)
+            } else if (g_ents[i].avail) {
                 desk_launch_path(g_ents[i].path, g_ents[i].name);
+            }
             dock_rebuild();
         }
         set_hot(hit);

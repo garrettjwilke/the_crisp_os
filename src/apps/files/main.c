@@ -54,6 +54,9 @@ static int g_marquee_moved;
 static int16_t g_marquee_x0;
 static int16_t g_marquee_y0;
 static uint8_t g_marquee_base[FILES_MAX];
+static int g_drag_idx = -1;
+static int16_t g_drag_x0;
+static int16_t g_drag_y0;
 static ui_scrollbar_t g_list_sb;
 static ui_breadcrumb_t g_bc;
 static const char *g_bc_parts[UI_CRUMB_MAX];
@@ -1199,6 +1202,35 @@ int main(int argc, char **argv)
         if (ui_win_content(g_win, &c) != 0)
             continue;
         layout(&c, &br, &bc, &side, &list_box, &list, &sb);
+        if (g_drag_idx >= 0 && ev.win == (uint16_t)g_win) {
+            if (ev.type == UI_EV_MOUSE_MOVE) {
+                if (!(ev.buttons & 1)) {
+                    g_drag_idx = -1;
+                    ui_capture_release();
+                } else {
+                    int dx = ev.x - g_drag_x0;
+                    int dy = ev.y - g_drag_y0;
+                    if (dx < 0) dx = -dx;
+                    if (dy < 0) dy = -dy;
+                    if (dx >= 4 || dy >= 4) {
+                        char dpath[PATH_MAX_F];
+                        int idx = g_drag_idx;
+                        g_drag_idx = -1;
+                        ui_capture_release();
+                        if (idx >= 0 && idx < g_nents) {
+                            join_path(dpath, sizeof(dpath), g_cwd, g_ents[idx].name);
+                            ui_dnd_begin_ex("text/uri-list", dpath, (uint16_t)strlen(dpath));
+                        }
+                    }
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_UP) {
+                g_drag_idx = -1;
+                ui_capture_release();
+                continue;
+            }
+        }
         if (g_marquee && ev.win == (uint16_t)g_win) {
             if (ev.type == UI_EV_MOUSE_MOVE) {
                 if (!(ev.buttons & 1)) {
@@ -1284,6 +1316,12 @@ int main(int argc, char **argv)
                     else
                         select_entry(&list, hit);
                     refresh_menus();
+                    if (!mod && is_dir_mode(g_ents[hit].mode)) {
+                        g_drag_idx = hit;
+                        g_drag_x0 = ev.x;
+                        g_drag_y0 = ev.y;
+                        ui_capture_set(g_win);
+                    }
                 } else {
                     g_marquee = 1;
                     g_marquee_moved = 0;

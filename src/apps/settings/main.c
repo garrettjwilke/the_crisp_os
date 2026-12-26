@@ -375,7 +375,7 @@ static void draw_page(const gfx_rect_t *page)
             }
         }
         y1 += 6;
-        gfx_draw_header(page->x, page->y + y1, "All Apps view");
+        gfx_draw_header(page->x, page->y + y1, "Folder view");
         y1 += g_m.header_font_h + 6;
         draw_radio(page->x, page->y + y1, "Icons", 0, (int16_t)g_prefs.dock_apps_view);
         draw_radio(col2, page->y + y1, "List", 1, (int16_t)g_prefs.dock_apps_view);
@@ -676,6 +676,20 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             if (x < col2) {
                 int want = (i == 0) ? 32 : 16;
                 if (g_prefs.dock_icon != want) {
+                    if (want == 32) {
+                        char pins[CRISP_DOCK_MAX][CRISP_APP_PATH];
+                        int np = crisp_dock_load(pins, CRISP_DOCK_MAX);
+                        if (np > CRISP_DOCK_MAX_32) {
+                            char msg[80];
+                            snprintf(msg, sizeof(msg),
+                                     "Remove %d dock item%s to switch to 32x32.",
+                                     np - CRISP_DOCK_MAX_32,
+                                     (np - CRISP_DOCK_MAX_32) == 1 ? "" : "s");
+                            ui_alert("Dock Too Full", msg);
+                            ui_win_invalidate(g_win, 0);
+                            return 0;
+                        }
+                    }
                     g_prefs.dock_icon = want;
                     save_prefs();
                     return 1;

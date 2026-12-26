@@ -183,7 +183,7 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->wallpaper = GFX_PAT_LTGRAY;
     p->dock_icon = CRISP_DOCK_ICON_32;
     p->dock_edit_side = 1;
-    p->dock_apps_view = 0;
+    p->dock_apps_view = 1;
     p->dock_autohide = 0;
     p->dock_autohide_delay = 1;
     p->title_side = 0;
@@ -857,7 +857,7 @@ int crisp_dock_load(char pins[][CRISP_APP_PATH], int max)
 int crisp_dock_save(char pins[][CRISP_APP_PATH], int n)
 {
     char path[128];
-    char body[768];
+    char body[1024];
     size_t used = 0;
     int i;
 

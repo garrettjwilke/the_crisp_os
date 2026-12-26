@@ -24,6 +24,7 @@ typedef struct {
     uint8_t  minimized;
     uint8_t  focused;
     uint8_t  avail;
+    uint8_t  is_dir;
 } dock_ent_t;
 
 extern int g_desk;
@@ -55,8 +56,10 @@ int  dock_width(void);
 void dock_geom(int *x, int *y, int *w, int *h);
 
 void apps_popup_toggle(void);
+void apps_popup_toggle_dir(const char *dir_path, int anchor_x);
 void apps_popup_close(void);
 int  apps_popup_is_open(void);
+int  apps_popup_is_apps_mode(void);
 void apps_popup_draw(void);
 void apps_popup_event(const ui_event_t *ev);
 

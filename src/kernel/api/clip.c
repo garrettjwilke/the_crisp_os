@@ -125,7 +125,7 @@ int ui_dnd_get(ui_clip_req_t *req)
 {
     uint16_t n;
 
-    if (!req || !req->out || req->cap == 0 || !g_dnd_active)
+    if (!req || !req->out || req->cap == 0 || g_dnd_len == 0)
         return -1;
     n = g_dnd_len;
     if (n > req->cap)
@@ -141,7 +141,7 @@ int ui_dnd_get_ex(ui_dnd_data_t *out)
 {
     uint16_t n;
 
-    if (!out || !out->out || out->cap == 0 || !g_dnd_active)
+    if (!out || !out->out || out->cap == 0 || g_dnd_len == 0)
         return -1;
     n = g_dnd_len;
     if (n > out->cap)
@@ -172,5 +172,4 @@ const char *ui_dnd_mime_str(void)
 void ui_dnd_end(void)
 {
     g_dnd_active = 0;
-    g_dnd_mime_str[0] = '\0';
 }

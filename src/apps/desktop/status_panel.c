@@ -453,8 +453,22 @@ static void setting_activate(const char *id)
         g_prefs.dock_autohide = !g_prefs.dock_autohide;
         dirty = 1;
     } else if (strcmp(id, "dock_icon") == 0) {
-        g_prefs.dock_icon = (g_prefs.dock_icon == CRISP_DOCK_ICON_16)
-                            ? CRISP_DOCK_ICON_32 : CRISP_DOCK_ICON_16;
+        if (g_prefs.dock_icon == CRISP_DOCK_ICON_16) {
+            char pins[CRISP_DOCK_MAX][CRISP_APP_PATH];
+            int np = crisp_dock_load(pins, CRISP_DOCK_MAX);
+            if (np > CRISP_DOCK_MAX_32) {
+                char msg[80];
+                snprintf(msg, sizeof(msg),
+                         "Remove %d dock item%s to switch to 32x32.",
+                         np - CRISP_DOCK_MAX_32,
+                         (np - CRISP_DOCK_MAX_32) == 1 ? "" : "s");
+                ui_alert("Dock Too Full", msg);
+                return;
+            }
+            g_prefs.dock_icon = CRISP_DOCK_ICON_32;
+        } else {
+            g_prefs.dock_icon = CRISP_DOCK_ICON_16;
+        }
         dirty = 1;
     } else if (strcmp(id, "title_side") == 0) {
         g_prefs.title_side = !g_prefs.title_side;

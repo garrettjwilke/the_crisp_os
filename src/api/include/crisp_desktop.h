@@ -9,11 +9,18 @@
 #define CRISP_APP_MAX      32
 #define CRISP_APP_NAME     16
 #define CRISP_APP_PATH     64
-#define CRISP_DOCK_MAX     10
+#define CRISP_DOCK_MAX_32  10
+#define CRISP_DOCK_MAX_16  14
+#define CRISP_DOCK_MAX     CRISP_DOCK_MAX_16
 #define CRISP_LAUNCH_MAX   32
 
 #define CRISP_DOCK_ICON_16 16
 #define CRISP_DOCK_ICON_32 32
+
+static inline int crisp_dock_max_slots(int dock_icon)
+{
+    return (dock_icon == CRISP_DOCK_ICON_16) ? CRISP_DOCK_MAX_16 : CRISP_DOCK_MAX_32;
+}
 
 #define CRISP_PANEL_TL     0
 #define CRISP_PANEL_TR     1
