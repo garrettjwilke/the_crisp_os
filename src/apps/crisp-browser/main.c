@@ -34,6 +34,7 @@ enum {
     CMD_RELOAD,
     CMD_STOP,
     CMD_HOME,
+    CMD_PROTOWEB,
 
     CMD_BM_ADD,
     CMD_BM_TOGGLE,
@@ -66,12 +67,13 @@ static const ui_menu_item_t g_edit_items[] = {
 };
 
 static const ui_menu_item_t g_go_items[] = {
-    { CMD_BACK,   0, "Back",    '[', UI_MOD_CMD, 0, 0 },
-    { CMD_FWD,    0, "Forward", ']', UI_MOD_CMD, 0, 0 },
-    { CMD_RELOAD, 0, "Reload",  'r', UI_MOD_CMD, 0, 0 },
-    { CMD_STOP,   0, "Stop",     0,  0,          0, 0 },
+    { CMD_BACK,     0, "Back",             '[', UI_MOD_CMD, 0, 0 },
+    { CMD_FWD,      0, "Forward",          ']', UI_MOD_CMD, 0, 0 },
+    { CMD_RELOAD,   0, "Reload",           'r', UI_MOD_CMD, 0, 0 },
+    { CMD_STOP,     0, "Stop",              0,  0,          0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
-    { CMD_HOME,   0, "Home",     0,  0,          0, 0 }
+    { CMD_HOME,     0, "Home",              0,  0,          0, 0 },
+    { CMD_PROTOWEB, 0, "Protoweb Gateway",  0,  0,          0, 0 }
 };
 
 static const ui_menu_item_t g_bm_items[] = {
@@ -89,10 +91,69 @@ static const ui_menu_item_t g_view_items[] = {
 static const ui_menu_t g_menus[] = {
     { "File",      g_file_items, 8 },
     { "Edit",      g_edit_items, 2 },
-    { "Go",        g_go_items,   6 },
+    { "Go",        g_go_items,   7 },
     { "Bookmarks", g_bm_items,   2 },
     { "View",      g_view_items, 4 }
 };
+
+/* ---- Proxy / Protoweb helpers ---- */
+
+int browser_is_protoweb(void)
+{
+    if (g_br.proxy_mode == PROXY_PROTOWEB_US1 || g_br.proxy_mode == PROXY_PROTOWEB_US2)
+        return 1;
+    if (g_br.proxy_mode == PROXY_CUSTOM && strstr(g_br.proxy_host, "protoweb.org") != NULL)
+        return 1;
+    return 0;
+}
+
+void browser_apply_proxy(void)
+{
+    if (g_br.proxy_mode == PROXY_PROTOWEB_US1) {
+        http_set_proxy("wayback.protoweb.org", 7851, g_br.proxy_bypass_local);
+    } else if (g_br.proxy_mode == PROXY_PROTOWEB_US2) {
+        http_set_proxy("wayback2.protoweb.org", 7851, g_br.proxy_bypass_local);
+    } else if (g_br.proxy_mode == PROXY_CUSTOM && g_br.proxy_host[0] && g_br.proxy_port > 0) {
+        http_set_proxy(g_br.proxy_host, g_br.proxy_port, g_br.proxy_bypass_local);
+    } else {
+        http_set_proxy(NULL, 0, g_br.proxy_bypass_local);
+    }
+
+    if (browser_is_protoweb())
+        g_br.addr_tf.placeholder = "Search Protoweb or enter URL...";
+    else
+        g_br.addr_tf.placeholder = "Enter URL or search...";
+}
+
+void browser_toggle_proxy(void)
+{
+    char msg[128];
+    char host[128];
+    int port = 0;
+
+    if (g_br.proxy_mode == PROXY_NONE) {
+        int next = g_br.proxy_last_mode;
+        if (next < PROXY_PROTOWEB_US1 || next > PROXY_CUSTOM)
+            next = PROXY_PROTOWEB_US1;
+        g_br.proxy_mode = next;
+    } else {
+        g_br.proxy_last_mode = g_br.proxy_mode;
+        g_br.proxy_mode = PROXY_NONE;
+    }
+
+    browser_apply_proxy();
+    prefs_save(&g_br.prefs);
+    render_draw_proxy_btn();
+    render_draw_addr();
+
+    if (http_get_proxy(host, sizeof(host), &port)) {
+        snprintf(msg, sizeof(msg), "%s Proxy enabled (%s:%d)",
+                 browser_is_protoweb() ? "[Protoweb]" : "[Proxy]", host, port);
+    } else {
+        snprintf(msg, sizeof(msg), "Proxy disabled (Direct)");
+    }
+    browser_set_status(msg);
+}
 
 /* ---- Status & title helpers ---- */
 
@@ -146,7 +207,7 @@ static void sync_tab_labels(void)
     g_br.ui_tabs.labels = g_br.tab_labels;
     g_br.ui_tabs.count = (int16_t)g_br.ntabs;
     g_br.ui_tabs.selected = (int16_t)g_br.cur_tab;
-    g_br.ui_tabs.flags = UI_W_CLOSABLE;
+    g_br.ui_tabs.flags = UI_W_CLOSABLE | UI_W_ADD_TAB;
 }
 
 static void sync_menu_checks(void)
@@ -325,7 +386,9 @@ static void load_inline_images(void)
             break;
 
         if (strncasecmp(I->url, "https://", 8) == 0) {
-            if (g_br.prefs.https_frogfind)
+            if (browser_is_protoweb())
+                snprintf(fetch, sizeof(fetch), "http://%s", I->url + 8);
+            else if (g_br.prefs.https_frogfind)
                 frog_url(fetch, sizeof(fetch), 1, I->url);
             else {
                 I->state = IMG_FAILED;
@@ -389,11 +452,12 @@ static void show_https_notice(const char *https_url)
     snprintf(html, sizeof(html),
              "<html><head><title>HTTPS Required</title></head><body>"
              "<h1>HTTPS not supported natively</h1>"
-             "<p>the crisp OS does not have native TLS. You can read this page via FrogFind or try plain HTTP:</p>"
-             "<p><a href=\"%s\">Open via FrogFind</a></p>"
+             "<p>the crisp OS does not have native TLS. You can try plain HTTP, "
+             "enable Protoweb via the plug button, or use FrogFind:</p>"
              "<p><a href=\"%s\">Try plain HTTP</a></p>"
+             "<p><a href=\"%s\">Open via FrogFind</a></p>"
              "</body></html>",
-             frog, http_try);
+             http_try, frog);
 
     snprintf(g_br.cur_url, sizeof(g_br.cur_url), "%s", https_url);
     set_addr_text(g_br.cur_url);
@@ -468,10 +532,15 @@ static void display_response(const char *req_url, const char *final_url,
     cache_stage_put(g_br.cur_tab, req_url, furl, g_br.page.title,
                     g_br.raw_doc_mime, body, blen);
 
-    if (from_cache)
-        snprintf(status_msg, sizeof(status_msg), "[Saved] %d KB - %s", (blen + 1023) / 1024, furl);
-    else
-        snprintf(status_msg, sizeof(status_msg), "%d KB - %s", (blen + 1023) / 1024, furl);
+    {
+        const char *pfx = "";
+        if (g_br.proxy_mode != PROXY_NONE)
+            pfx = browser_is_protoweb() ? "[Protoweb] " : "[Proxy] ";
+        if (from_cache)
+            snprintf(status_msg, sizeof(status_msg), "[Saved] %d KB - %s", (blen + 1023) / 1024, furl);
+        else
+            snprintf(status_msg, sizeof(status_msg), "%s%d KB - %s", pfx, (blen + 1023) / 1024, furl);
+    }
     snprintf(g_br.status_buf, sizeof(g_br.status_buf), "%s", status_msg);
     g_br.ui_status.text = g_br.status_buf;
 
@@ -543,12 +612,20 @@ void browser_navigate(const char *raw, int push, int use_cache)
         snprintf(url, sizeof(url), "file://%s", raw);
     } else if (looks_like_url(raw)) {
         snprintf(url, sizeof(url), "http://%s", raw);
+    } else if (browser_is_protoweb()) {
+        char enc[256];
+        http_url_encode(enc, sizeof(enc), raw, 1);
+        snprintf(url, sizeof(url), "http://google.com/search?q=%s", enc);
     } else {
         frog_url(url, sizeof(url), 0, raw);
     }
 
     if (strncasecmp(url, "https://", 8) == 0) {
-        if (g_br.prefs.https_frogfind) {
+        if (browser_is_protoweb()) {
+            char h[ADDR_MAX];
+            snprintf(h, sizeof(h), "http://%s", url + 8);
+            snprintf(url, sizeof(url), "%s", h);
+        } else if (g_br.prefs.https_frogfind) {
             char f[ADDR_MAX];
             frog_url(f, sizeof(f), 1, url);
             snprintf(url, sizeof(url), "%s", f);
@@ -576,7 +653,7 @@ void browser_navigate(const char *raw, int push, int use_cache)
     set_loading(0);
 
     if (rc == HTTP_ERR_HTTPS) {
-        if (g_br.prefs.https_frogfind && info.final_url[0]) {
+        if (!browser_is_protoweb() && g_br.prefs.https_frogfind && info.final_url[0]) {
             char f[ADDR_MAX];
             frog_url(f, sizeof(f), 1, info.final_url);
             browser_navigate(f, push, 0);
@@ -679,14 +756,86 @@ void browser_submit_form(int form_idx, int submit_ctrl)
 
 /* ---- Tab management ---- */
 
+static void free_tab_page(struct browser_tab *T)
+{
+    if (T->page) {
+        html_free(T->page);
+        free(T->page);
+        T->page = NULL;
+    }
+    free(T->raw_doc);
+    T->raw_doc = NULL;
+    T->raw_doc_len = 0;
+    T->has_page = 0;
+}
+
+static void save_current_tab_state(void)
+{
+    struct browser_tab *T = &g_br.tabs[g_br.cur_tab];
+    save_current_tab_meta();
+    free_tab_page(T);
+    if (g_br.page.nlines > 0 || g_br.raw_doc != NULL) {
+        T->page = (struct html_page *)malloc(sizeof(struct html_page));
+        if (T->page) {
+            *T->page = g_br.page;
+            T->raw_doc = g_br.raw_doc;
+            T->raw_doc_len = g_br.raw_doc_len;
+            snprintf(T->raw_doc_mime, sizeof(T->raw_doc_mime), "%s", g_br.raw_doc_mime);
+            T->layout_cols = render_page_cols();
+            T->has_page = 1;
+            memset(&g_br.page, 0, sizeof(g_br.page));
+            g_br.raw_doc = NULL;
+            g_br.raw_doc_len = 0;
+            g_br.raw_doc_mime[0] = '\0';
+        }
+    }
+}
+
+static void restore_tab_state(int idx)
+{
+    struct browser_tab *T = &g_br.tabs[idx];
+
+    html_free(&g_br.page);
+    free(g_br.raw_doc);
+    g_br.page = *T->page;
+    free(T->page);
+    T->page = NULL;
+    g_br.raw_doc = T->raw_doc;
+    g_br.raw_doc_len = T->raw_doc_len;
+    snprintf(g_br.raw_doc_mime, sizeof(g_br.raw_doc_mime), "%s", T->raw_doc_mime);
+
+    T->raw_doc = NULL;
+    T->raw_doc_len = 0;
+    T->has_page = 0;
+
+    snprintf(g_br.cur_url, sizeof(g_br.cur_url), "%s", T->url);
+    g_br.top_line = T->top_line;
+    g_br.hover_link = -1;
+    g_br.hover_img = -1;
+    g_br.focus_ctrl = -1;
+    g_br.open_dropdown = -1;
+    set_addr_text(g_br.cur_url);
+    update_window_title();
+    browser_set_status(g_br.cur_url);
+
+    if (T->layout_cols != render_page_cols() && g_br.raw_doc)
+        browser_reflow_page();
+    else
+        render_draw_all();
+}
+
 void browser_switch_tab(int idx)
 {
     int saved_top;
     if (idx < 0 || idx >= g_br.ntabs || idx == g_br.cur_tab)
         return;
-    save_current_tab_meta();
+    save_current_tab_state();
     g_br.cur_tab = idx;
     sync_tab_labels();
+    if (g_br.tabs[idx].has_page) {
+        restore_tab_state(idx);
+        return;
+    }
     saved_top = g_br.tabs[idx].top_line;
     browser_navigate(g_br.tabs[idx].url[0] ? g_br.tabs[idx].url : "about:home", 0, 1);
     if (saved_top > 0)
@@ -701,7 +850,10 @@ void browser_open_tab(const char *url, int switch_to)
         crisp_beep();
         return;
     }
-    save_current_tab_meta();
+    if (switch_to)
+        save_current_tab_state();
+    else
+        save_current_tab_meta();
     idx = g_br.ntabs++;
     memset(&g_br.tabs[idx], 0, sizeof(g_br.tabs[idx]));
     g_br.tabs[idx].hist_i = -1;
@@ -714,13 +866,15 @@ void browser_open_tab(const char *url, int switch_to)
         sync_tab_labels();
         browser_navigate(g_br.tabs[idx].url, 1, 0);
     } else {
-        render_draw_all();
+        render_draw_tabs();
     }
 }
 
 void browser_close_tab(int idx)
 {
     int i, old_n = g_br.ntabs;
+    int closing_active;
+
     if (g_br.ntabs <= 1) {
         browser_navigate("about:home", 1, 0);
         return;
@@ -728,15 +882,37 @@ void browser_close_tab(int idx)
     if (idx < 0 || idx >= g_br.ntabs)
         return;
 
+    closing_active = (idx == g_br.cur_tab);
+    if (closing_active) {
+        html_free(&g_br.page);
+        free(g_br.raw_doc);
+        g_br.raw_doc = NULL;
+        g_br.raw_doc_len = 0;
+    } else {
+        free_tab_page(&g_br.tabs[idx]);
+    }
+
     cache_stage_shift(idx, old_n);
     for (i = idx; i + 1 < g_br.ntabs; i++)
         g_br.tabs[i] = g_br.tabs[i + 1];
+    memset(&g_br.tabs[g_br.ntabs - 1], 0, sizeof(g_br.tabs[0]));
     g_br.ntabs--;
+
+    if (!closing_active) {
+        if (idx < g_br.cur_tab)
+            g_br.cur_tab--;
+        sync_tab_labels();
+        render_draw_tabs();
+        return;
+    }
 
     if (g_br.cur_tab >= g_br.ntabs)
         g_br.cur_tab = g_br.ntabs - 1;
     sync_tab_labels();
-    browser_navigate(g_br.tabs[g_br.cur_tab].url[0] ? g_br.tabs[g_br.cur_tab].url : "about:home", 0, 1);
+    if (g_br.tabs[g_br.cur_tab].has_page)
+        restore_tab_state(g_br.cur_tab);
+    else
+        browser_navigate(g_br.tabs[g_br.cur_tab].url[0] ? g_br.tabs[g_br.cur_tab].url : "about:home", 0, 1);
 }
 
 /* ---- Menu / command dispatch ---- */
@@ -833,6 +1009,17 @@ static void handle_cmd(int cmd)
         break;
     case CMD_HOME:
         browser_navigate("about:home", 1, 0);
+        break;
+    case CMD_PROTOWEB:
+        if (!browser_is_protoweb()) {
+            g_br.proxy_mode = PROXY_PROTOWEB_US1;
+            g_br.proxy_last_mode = PROXY_PROTOWEB_US1;
+            browser_apply_proxy();
+            prefs_save(&g_br.prefs);
+            render_draw_proxy_btn();
+            render_draw_addr();
+        }
+        browser_navigate("http://www.inode.com/", 1, 0);
         break;
     case CMD_BM_ADD:
         if (bm_add(&g_br.bms, g_br.page.title, g_br.cur_url) == 0) {
@@ -1135,6 +1322,14 @@ static void handle_main_event(const ui_event_t *ev)
     }
 
     if (ev->type == UI_EV_MOUSE_UP) {
+        if (g_br.proxy_btn_held) {
+            int hit = gfx_rect_contains(&g_br.lay.proxy_btn_r, ev->x, ev->y);
+            g_br.proxy_btn_held = 0;
+            render_draw_proxy_btn();
+            if (hit)
+                browser_toggle_proxy();
+            return;
+        }
         if (g_br.prefs.bm_open && g_br.split.dragging) {
             ui_w_split_event(&g_br.lay.body_r, &g_br.split, ev);
             g_br.prefs.bm_w = g_br.split.pos;
@@ -1160,13 +1355,23 @@ static void handle_main_event(const ui_event_t *ev)
         return;
     }
 
-    /* Tab bar events (clicks + Ctrl-Tab) */
+    /* Tabs-bar proxy plug button press */
+    if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.proxy_btn_r, ev->x, ev->y)) {
+        g_br.proxy_btn_held = 1;
+        render_draw_proxy_btn();
+        return;
+    }
+
+    /* Tab bar events (clicks + Ctrl-Tab + '+' new tab button) */
     r = ui_w_tabs_event(&g_br.lay.tab_r, &g_br.ui_tabs, ev);
     if (r == 1) {
         browser_switch_tab(g_br.ui_tabs.selected);
         return;
     } else if (r == 3) {
         browser_close_tab(g_br.ui_tabs.selected);
+        return;
+    } else if (r == UI_TABS_EV_ADD) {
+        handle_cmd(CMD_NEWTAB);
         return;
     }
 
@@ -1487,7 +1692,6 @@ int main(int argc, char **argv)
     g_br.focus_ctrl = -1;
     g_br.open_dropdown = -1;
     g_br.cur_cursor = UI_CURSOR_ARROW;
-    g_br.max_mode = 1; /* True Fullscreen default */
 
     prefs_load(&g_br.prefs);
     bm_load(&g_br.bms);
@@ -1530,12 +1734,23 @@ int main(int argc, char **argv)
     ui_tooltip_init(&g_br.tip, g_br.win);
     ui_scroll_defer_init(&g_br.vscroll_defer, g_br.win, 0x7F02, &g_br.vscroll);
 
+    if (g_br.prefs.maximized) {
+        if (g_br.max_mode == 1) {
+            ui_win_fullscreen(g_br.win, 1);
+            g_br.is_true_fs = 1;
+        } else {
+            ui_win_maximize(g_br.win, 1);
+            g_br.is_true_fs = 0;
+        }
+        g_br.is_max = 1;
+    }
+
     /* Init chrome widgets */
     g_br.tb_held = -1;
 
     g_br.addr_tf.buf = g_br.addr_buf;
     g_br.addr_tf.cap = sizeof(g_br.addr_buf);
-    g_br.addr_tf.placeholder = "Search FrogFind or enter URL...";
+    browser_apply_proxy();
 
     g_br.sb_search_tf.buf = g_br.sb_search_buf;
     g_br.sb_search_tf.cap = sizeof(g_br.sb_search_buf);
@@ -1610,14 +1825,22 @@ int main(int argc, char **argv)
             handle_main_event(&ev);
     }
 
-    /* Clean shutdown: persist window geometry, prefs, session, and optional offline tabs */
-    if (g_br.prefs.remember_win) {
-        ui_win_desc_t cur;
-        if (ui_win_get(g_br.win, &cur) == 0) {
-            g_br.prefs.win_x = cur.x;
-            g_br.prefs.win_y = cur.y;
-            g_br.prefs.win_w = cur.w;
-            g_br.prefs.win_h = cur.h;
+    /* Clean shutdown: persist window geometry, fullscreen/maximize state, prefs, session */
+    {
+        ui_win_info_t wi;
+        int cur_max = g_br.is_max;
+        if (ui_win_info(g_br.win, &wi) == 0 &&
+            (wi.state_flags & (UI_WINFO_MAXIMIZED | UI_WINFO_FULLSCREEN)))
+            cur_max = 1;
+        g_br.prefs.maximized = cur_max ? 1 : 0;
+        if (g_br.prefs.remember_win && !cur_max) {
+            ui_win_desc_t cur;
+            if (ui_win_get(g_br.win, &cur) == 0) {
+                g_br.prefs.win_x = cur.x;
+                g_br.prefs.win_y = cur.y;
+                g_br.prefs.win_w = cur.w;
+                g_br.prefs.win_h = cur.h;
+            }
         }
     }
     if (g_br.prefs.save_tabs_on_quit) {
@@ -1633,6 +1856,11 @@ int main(int argc, char **argv)
         ui_win_fullscreen(g_br.win, 0);
     ui_tooltip_hide(&g_br.tip);
     pic_close_all();
+    {
+        int i;
+        for (i = 0; i < g_br.ntabs; i++)
+            free_tab_page(&g_br.tabs[i]);
+    }
     html_free(&g_br.page);
     free(g_br.raw_doc);
     ui_win_destroy(g_br.win);

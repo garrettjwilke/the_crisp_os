@@ -371,10 +371,12 @@
 #define UI_W_COLLAPSED   (1U << 9)
 #define UI_W_SORTABLE    (1U << 10)
 #define UI_W_COLLAPSIBLE (1U << 11)
+#define UI_W_ADD_TAB     (1U << 12) /* ui_tabs_t: draw '+' button after last tab */
 
 #define UI_TABLE_EV_SORT     3
 #define UI_SIDEBAR_EV_TOGGLE 2
 #define UI_SIDEBAR_COLLAPSED_W 14
+#define UI_TABS_EV_ADD       4
 
 #define UI_CURSOR_ARROW     0
 #define UI_CURSOR_IBEAM     1

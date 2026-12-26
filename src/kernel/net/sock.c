@@ -16,7 +16,8 @@
 #include "lwip/inet_chksum.h"
 #include "lwip/prot/icmp.h"
 
-#define SOCK_RX_MAX 2048
+#define SOCK_RX_MAX 6144
+#define SOCK_DGRAM_TMP 2048
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM  2
@@ -52,6 +53,7 @@ typedef struct {
 } ksock_t;
 
 static ksock_t g_socks[SOCK_FD_COUNT];
+static uint8_t g_dgram_tmp[SOCK_DGRAM_TMP];
 
 static ksock_t *sock_get(int fd)
 {
@@ -93,9 +95,8 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         if (p) pbuf_free(p);
         return;
     }
-    uint8_t tmp[SOCK_RX_MAX];
-    uint16_t n = pbuf_copy_partial(p, tmp, sizeof(tmp), 0);
-    sock_rx_push(s, tmp, n);
+    uint16_t n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), 0);
+    sock_rx_push(s, g_dgram_tmp, n);
     if (addr) {
         s->peer_ip = ip_addr_get_ip4_u32(addr);
         s->peer_port = port;
@@ -117,11 +118,10 @@ static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p,
         if ((v >> 4) == 4)
             off = (uint16_t)((v & 0x0F) * 4);
     }
-    uint8_t tmp[SOCK_RX_MAX];
     uint16_t n = 0;
     if (p->tot_len > off)
-        n = pbuf_copy_partial(p, tmp, sizeof(tmp), off);
-    sock_rx_push(s, tmp, n);
+        n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), off);
+    sock_rx_push(s, g_dgram_tmp, n);
     if (addr)
         s->peer_ip = ip_addr_get_ip4_u32(addr);
     pbuf_free(p);
@@ -137,12 +137,20 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t 
             s->eof = 1;
         return ERR_OK;
     }
-    if (s) {
-        uint8_t tmp[SOCK_RX_MAX];
-        uint16_t n = pbuf_copy_partial(p, tmp, sizeof(tmp), 0);
-        sock_rx_push(s, tmp, n);
+    if (!s) {
         tcp_recved(tpcb, p->tot_len);
+        pbuf_free(p);
+        return ERR_OK;
     }
+    /* Apply TCP backpressure instead of silently dropping bytes when rx is full. */
+    if (p->tot_len > (uint16_t)(SOCK_RX_MAX - s->rx_len))
+        return ERR_MEM;
+    if (s->rx_off && s->rx_off + s->rx_len + p->tot_len > SOCK_RX_MAX) {
+        kmemmove(s->rx, s->rx + s->rx_off, s->rx_len);
+        s->rx_off = 0;
+    }
+    pbuf_copy_partial(p, s->rx + s->rx_off + s->rx_len, p->tot_len, 0);
+    s->rx_len = (uint16_t)(s->rx_len + p->tot_len);
     pbuf_free(p);
     return ERR_OK;
 }
@@ -486,6 +494,9 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
     s->rx_len = (uint16_t)(s->rx_len - n);
     if (s->rx_len == 0)
         s->rx_off = 0;
+
+    if (s->type == SOCK_STREAM && s->tcp)
+        tcp_recved(s->tcp, (u16_t)n);
 
     if (addr) {
         k_sockaddr_in_t *sa = (k_sockaddr_in_t *)(uintptr_t)addr;

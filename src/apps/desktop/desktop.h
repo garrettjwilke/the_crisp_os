@@ -50,6 +50,7 @@ void dock_event(const ui_event_t *ev);
 void dock_clear_hot(void);
 void dock_autohide_apply(void);
 void dock_autohide_tick(void);
+void dock_hide_now(void);
 int  dock_is_hidden(void);
 int  dock_height(void);
 int  dock_width(void);

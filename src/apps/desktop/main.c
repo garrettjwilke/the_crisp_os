@@ -215,6 +215,7 @@ void desk_launch_path(const char *path, const char *name)
 {
     if (!path || !path[0])
         return;
+    dock_hide_now();
     ui_app_launch(path);
     if (name && name[0])
         crisp_launch_uses_bump(name);

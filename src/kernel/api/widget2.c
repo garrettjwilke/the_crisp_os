@@ -234,44 +234,58 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
     gfx_hline(r->x, r->y + r->h - 1, r->w);
     x = r->x + 2;
     if (tb->first < 0) tb->first = 0;
-    for (i = tb->first; i < n; i++) {
-        int tw = tab_width(tb, i, r->w - 8);
-        int sel = (i == (int)tb->selected);
-        int ty = r->y + (sel ? 0 : 2);
-        int th = r->h - (sel ? 0 : 2);
-        int text_y = ty + (th - fh) / 2;
-        if (x + tw > r->x + r->w - 2)
-            break;
-        gfx_fill_rect(x, ty, tw, th, GFX_PAT_WHITE);
-        gfx_frame_rect(x, ty, tw, th);
-        if (sel) {
-            /* Active tab: 2px top accent and open bottom into the page below. */
-            gfx_hline(x, ty + 1, tw);
-            gfx_fill_rect(x + 1, r->y + r->h - 1, tw - 2, 1, GFX_PAT_WHITE);
-        }
-        if (tb->labels && tb->labels[i]) {
-            gfx_rect_t tc = {
-                (int16_t)(x + 5), (int16_t)ty,
-                (int16_t)(tw - ((tb->flags & UI_W_CLOSABLE) ? 20 : 10)),
-                (int16_t)th
-            };
-            if (tc.w > 0) {
-                gfx_push_clip(&tc);
-                draw_body(x + 6, text_y, tb->labels[i], -1,
-                          sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
-                gfx_pop_clip();
+    {
+        int has_add = (tb->flags & UI_W_ADD_TAB) != 0;
+        int max_x = r->x + r->w - 2 - (has_add ? 20 : 0);
+        for (i = tb->first; i < n; i++) {
+            int tw = tab_width(tb, i, r->w - 8);
+            int sel = (i == (int)tb->selected);
+            int ty = r->y + (sel ? 0 : 2);
+            int th = r->h - (sel ? 0 : 2);
+            int text_y = ty + (th - fh) / 2;
+            if (x + tw > max_x)
+                break;
+            gfx_fill_rect(x, ty, tw, th, GFX_PAT_WHITE);
+            gfx_frame_rect(x, ty, tw, th);
+            if (sel) {
+                /* Active tab: 2px top accent and open bottom into the page below. */
+                gfx_hline(x, ty + 1, tw);
+                gfx_fill_rect(x + 1, r->y + r->h - 1, tw - 2, 1, GFX_PAT_WHITE);
             }
+            if (tb->labels && tb->labels[i]) {
+                gfx_rect_t tc = {
+                    (int16_t)(x + 5), (int16_t)ty,
+                    (int16_t)(tw - ((tb->flags & UI_W_CLOSABLE) ? 20 : 10)),
+                    (int16_t)th
+                };
+                if (tc.w > 0) {
+                    gfx_push_clip(&tc);
+                    draw_body(x + 6, text_y, tb->labels[i], -1,
+                              sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+                    gfx_pop_clip();
+                }
+            }
+            if (tb->flags & UI_W_CLOSABLE) {
+                int cx = x + tw - 8;
+                int cy = ty + th / 2;
+                int d;
+                for (d = -2; d <= 2; d++) {
+                    gfx_hline(cx + d - 1, cy + d, 2);
+                    gfx_hline(cx - d - 1, cy + d, 2);
+                }
+            }
+            x += tw + 2;
         }
-        if (tb->flags & UI_W_CLOSABLE) {
-            int cx = x + tw - 9;
+        if (has_add && x + 18 <= r->x + r->w - 2) {
+            int ty = r->y + 2;
+            int th = r->h - 2;
+            int cx = x + 9;
             int cy = ty + th / 2;
-            int d;
-            for (d = -2; d <= 2; d++) {
-                gfx_hline(cx + d, cy + d, 1);
-                gfx_hline(cx + d, cy - d, 1);
-            }
+            gfx_fill_rect(x, ty, 18, th, GFX_PAT_WHITE);
+            gfx_frame_rect(x, ty, 18, th);
+            gfx_hline(cx - 3, cy, 7);
+            gfx_vline(cx, cy - 3, 7);
         }
-        x += tw + 2;
     }
 }
 
@@ -295,18 +309,25 @@ int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
 
     if (ev->type != UI_EV_MOUSE_DOWN || !pt_in(r, ev->x, ev->y))
         return 0;
-    x = r->x + 2;
-    for (i = tb->first; i < n; i++) {
-        int tw = tab_width(tb, i, r->w - 8);
-        if (x + tw > r->x + r->w - 2)
-            break;
-        if (ev->x >= x && ev->x < x + tw) {
-            tb->selected = (int16_t)i;
-            if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 14)
-                return 3; /* close request; selected is set to clicked tab */
-            return 1;
+    {
+        int has_add = (tb->flags & UI_W_ADD_TAB) != 0;
+        int max_x = r->x + r->w - 2 - (has_add ? 20 : 0);
+        x = r->x + 2;
+        for (i = tb->first; i < n; i++) {
+            int tw = tab_width(tb, i, r->w - 8);
+            if (x + tw > max_x)
+                break;
+            if (ev->x >= x && ev->x < x + tw) {
+                tb->selected = (int16_t)i;
+                if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 14)
+                    return 3; /* close request; selected is set to clicked tab */
+                return 1;
+            }
+            x += tw + 2;
         }
-        x += tw + 2;
+        if (has_add && x + 18 <= r->x + r->w - 2 &&
+            ev->x >= x && ev->x < x + 18)
+            return UI_TABS_EV_ADD;
     }
     return 0;
 }

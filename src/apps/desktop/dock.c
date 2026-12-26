@@ -798,6 +798,18 @@ void dock_autohide_apply(void)
     sync_watch_timer();
 }
 
+void dock_hide_now(void)
+{
+    if (g_dock <= 0 || g_dock_hidden || !dock_should_autohide())
+        return;
+    dock_clear_hot();
+    g_dock_hidden = 1;
+    g_away_ms = 0;
+    ui_win_minimize(g_dock, 1);
+    desk_redraw_now();
+    sync_watch_timer();
+}
+
 void dock_autohide_tick(void)
 {
     mouse_state_t ms;

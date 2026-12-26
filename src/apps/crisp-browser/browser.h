@@ -36,6 +36,13 @@ enum {
 };
 
 enum {
+    PROXY_NONE         = 0, /* Direct HTTP (default) */
+    PROXY_PROTOWEB_US1 = 1, /* wayback.protoweb.org:7851 (Dallas T1) */
+    PROXY_PROTOWEB_US2 = 2, /* wayback2.protoweb.org:7851 (Raleigh T1) */
+    PROXY_CUSTOM       = 3  /* User-defined host:port */
+};
+
+enum {
     TB_SIDEBAR = 0,
     TB_BACK,
     TB_FWD,
@@ -53,6 +60,12 @@ struct browser_tab {
     char title[64];
     int  top_line;
     int  loaded;
+    int  has_page;
+    int  layout_cols;
+    struct html_page *page;
+    unsigned char *raw_doc;
+    int  raw_doc_len;
+    char raw_doc_mime[64];
     char hist[HIST_MAX][ADDR_MAX];
     int  hist_n;
     int  hist_i;
@@ -60,6 +73,7 @@ struct browser_tab {
 
 struct browser_layout {
     gfx_rect_t content;
+    gfx_rect_t proxy_btn_r;
     gfx_rect_t tab_r;
     gfx_rect_t toolbar_r;
     gfx_rect_t tb_btns_r;
@@ -116,6 +130,7 @@ struct browser_state {
 
     /* Chrome widgets */
     int tb_held;    /* pressed toolbar button index, or -1 */
+    int proxy_btn_held; /* 1 while tabs-bar plug button is pressed */
     char addr_buf[ADDR_MAX];
     ui_textfield_t addr_tf;
     ui_scrollbar_t vscroll;
@@ -152,6 +167,13 @@ struct browser_state {
     int show_alt_text;
     ui_tooltip_t tip;
 
+    /* HTTP proxy / Protoweb state (persisted in prefs) */
+    int  proxy_mode;
+    int  proxy_last_mode;
+    char proxy_host[128];
+    int  proxy_port;
+    int  proxy_bypass_local;
+
     /* Computed layout */
     struct browser_layout lay;
 };
@@ -175,6 +197,8 @@ void render_draw_viewport(void);
 void render_draw_rows(int r0, int r1);
 void render_draw_line_range(int l0, int l1);
 void render_draw_toolbar(void);
+void render_draw_proxy_btn(void);
+void render_draw_tabs(void);
 void render_draw_status(void);
 void render_draw_addr(void);
 void render_draw_ctrl(int ci);
@@ -200,6 +224,9 @@ void session_save_dialog(void);
 
 /* main.c actions exposed to dialogs/render */
 void browser_set_status(const char *msg);
+void browser_apply_proxy(void);
+void browser_toggle_proxy(void);
+int  browser_is_protoweb(void);
 void browser_navigate(const char *raw, int push, int use_cache);
 void browser_open_tab(const char *url, int switch_to);
 void browser_close_tab(int idx);

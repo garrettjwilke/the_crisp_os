@@ -100,7 +100,11 @@ void render_compute_layout(void)
     rem.w = g_br.lay.content.w;
     rem.h = g_br.lay.content.h;
 
-    g_br.lay.tab_r = gfx_rect_split_top(&rem, TAB_H, 0);
+    {
+        gfx_rect_t tab_strip = gfx_rect_split_top(&rem, TAB_H, 0);
+        g_br.lay.proxy_btn_r = gfx_rect_split_left(&tab_strip, 24, 0);
+        g_br.lay.tab_r = tab_strip;
+    }
     g_br.lay.toolbar_r = gfx_rect_split_top(&rem, TOOLBAR_H, 0);
     g_br.lay.status_r = gfx_rect_split_bottom(&rem, STATUS_H, 0);
     g_br.lay.body_r = rem;
@@ -754,9 +758,38 @@ static void draw_sidebar_inner(void)
     ui_w_split_draw(&g_br.lay.body_r, &g_br.split);
 }
 
+static void draw_proxy_btn_inner(void)
+{
+    gfx_rect_t br;
+    const gfx_icon_t *ic;
+    uint32_t flags = UI_BUTTON_TOGGLE;
+
+    gfx_fill_rect(&g_br.lay.proxy_btn_r, GFX_PAT_WHITE);
+    gfx_hline(g_br.lay.proxy_btn_r.x,
+              g_br.lay.proxy_btn_r.y + g_br.lay.proxy_btn_r.h - 1,
+              g_br.lay.proxy_btn_r.w);
+
+    br.x = (int16_t)(g_br.lay.proxy_btn_r.x + 2);
+    br.y = (int16_t)(g_br.lay.proxy_btn_r.y + 1);
+    br.w = (int16_t)(g_br.lay.proxy_btn_r.w - 4);
+    br.h = (int16_t)(g_br.lay.proxy_btn_r.h - 3);
+
+    if (g_br.proxy_mode != PROXY_NONE) {
+        ic = &crisp_icon_plug_solid;
+        flags |= UI_BUTTON_ON;
+    } else {
+        ic = &crisp_icon_plug;
+    }
+    if (g_br.proxy_btn_held)
+        flags |= UI_BUTTON_PRESSED;
+
+    ui_draw_icon_button(&br, ic, flags);
+}
+
 static void draw_all_inner(void)
 {
-    /* Tab bar */
+    /* Tabs bar (left proxy plug button + tabs) */
+    draw_proxy_btn_inner();
     ui_w_tabs_draw(&g_br.lay.tab_r, &g_br.ui_tabs);
 
     /* Toolbar buttons + address bar */
@@ -826,6 +859,27 @@ void render_draw_toolbar(void)
 {
     if (ui_win_begin_scroll(g_br.win) == 0) {
         draw_toolbar_inner();
+        ui_win_end_draw();
+    } else {
+        render_draw_all();
+    }
+}
+
+void render_draw_proxy_btn(void)
+{
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        draw_proxy_btn_inner();
+        ui_win_end_draw();
+    } else {
+        render_draw_all();
+    }
+}
+
+void render_draw_tabs(void)
+{
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        draw_proxy_btn_inner();
+        ui_w_tabs_draw(&g_br.lay.tab_r, &g_br.ui_tabs);
         ui_win_end_draw();
     } else {
         render_draw_all();

@@ -164,6 +164,12 @@ void prefs_load(struct nugsurf_prefs *p)
 
     prefs_init(p);
     g_br.show_alt_text = 0;
+    g_br.max_mode = 1;
+    g_br.proxy_mode = PROXY_NONE;
+    g_br.proxy_last_mode = PROXY_PROTOWEB_US1;
+    snprintf(g_br.proxy_host, sizeof(g_br.proxy_host), "wayback.protoweb.org");
+    g_br.proxy_port = 7851;
+    g_br.proxy_bypass_local = 1;
     cfg_path("prefs", path, sizeof(path));
     fp = fopen(path, "r");
     if (!fp)
@@ -175,6 +181,11 @@ void prefs_load(struct nugsurf_prefs *p)
         if (!eq)
             continue;
         *eq++ = '\0';
+        {
+            size_t elen = strlen(eq);
+            while (elen > 0 && (eq[elen - 1] == '\n' || eq[elen - 1] == '\r'))
+                eq[--elen] = '\0';
+        }
         v = atoi(eq);
         if (strcmp(line, "scroll_lines") == 0) p->scroll_lines = v;
         else if (strcmp(line, "https_frogfind") == 0) p->https_frogfind = v ? 1 : 0;
@@ -200,6 +211,22 @@ void prefs_load(struct nugsurf_prefs *p)
         else if (strcmp(line, "win_w") == 0) p->win_w = v;
         else if (strcmp(line, "win_h") == 0) p->win_h = v;
         else if (strcmp(line, "show_alt_text") == 0) g_br.show_alt_text = v ? 1 : 0;
+        else if (strcmp(line, "max_mode") == 0) g_br.max_mode = v ? 1 : 0;
+        else if (strcmp(line, "proxy_mode") == 0) {
+            if (v >= PROXY_NONE && v <= PROXY_CUSTOM)
+                g_br.proxy_mode = v;
+        } else if (strcmp(line, "proxy_last_mode") == 0) {
+            if (v >= PROXY_PROTOWEB_US1 && v <= PROXY_CUSTOM)
+                g_br.proxy_last_mode = v;
+        } else if (strcmp(line, "proxy_host") == 0) {
+            if (eq[0])
+                snprintf(g_br.proxy_host, sizeof(g_br.proxy_host), "%s", eq);
+        } else if (strcmp(line, "proxy_port") == 0) {
+            if (v > 0 && v <= 65535)
+                g_br.proxy_port = v;
+        } else if (strcmp(line, "proxy_bypass_local") == 0) {
+            g_br.proxy_bypass_local = v ? 1 : 0;
+        }
     }
     fclose(fp);
     clamp_prefs(p);
@@ -208,7 +235,7 @@ void prefs_load(struct nugsurf_prefs *p)
 int prefs_save(const struct nugsurf_prefs *p)
 {
     char path[160];
-    char buf[768];
+    char buf[1024];
 
     ensure_cfg_dir("");
     cfg_path("prefs", path, sizeof(path));
@@ -236,7 +263,13 @@ int prefs_save(const struct nugsurf_prefs *p)
              "win_y=%d\n"
              "win_w=%d\n"
              "win_h=%d\n"
-             "show_alt_text=%d\n",
+             "show_alt_text=%d\n"
+             "max_mode=%d\n"
+             "proxy_mode=%d\n"
+             "proxy_last_mode=%d\n"
+             "proxy_host=%s\n"
+             "proxy_port=%d\n"
+             "proxy_bypass_local=%d\n",
              p->scroll_lines, p->https_frogfind, p->underline_links,
              p->open_tabs_bg, p->simple_render, p->inline_imgs,
              p->img_placeholders, p->img_max_h, p->restore_tabs,
@@ -244,7 +277,11 @@ int prefs_save(const struct nugsurf_prefs *p)
              p->prompt_restore_tabs, p->remember_win, p->remember_sb,
              p->bm_open, p->bm_w, p->sb_mode, p->maximized,
              p->win_x, p->win_y, p->win_w, p->win_h,
-             g_br.show_alt_text ? 1 : 0);
+             g_br.show_alt_text ? 1 : 0,
+             g_br.max_mode ? 1 : 0,
+             g_br.proxy_mode, g_br.proxy_last_mode,
+             g_br.proxy_host, g_br.proxy_port,
+             g_br.proxy_bypass_local ? 1 : 0);
     return crisp_config_write(path, buf);
 }
 

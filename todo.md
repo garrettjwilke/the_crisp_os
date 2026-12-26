@@ -1,7 +1,5 @@
 bugs found in current implementation or new things we need:
 - [ ] some windows need the ability to not be able to be resized...
-- [ ] PNG icons and mouse cursors and window decorations
-- [x] Alert/confirm first paint was too small: overflow bars covered the layout and the follow-up redraw was cleared before it painted. Modals clip, and the convert prompt wraps to its real size.
 
 # the crisp OS — Roadmap & TODO
 
