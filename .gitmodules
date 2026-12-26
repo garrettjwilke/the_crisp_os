@@ -4,3 +4,6 @@
 [submodule "ports/nugbook"]
 	path = ports/nugbook
 	url = https://github.com/garrettjwilke/nugbook.git
+[submodule "ports/nugsurf"]
+	path = ports/nugsurf
+	url = https://github.com/garrettjwilke/nugsurf.git

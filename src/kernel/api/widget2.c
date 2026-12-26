@@ -205,11 +205,18 @@ int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *
 
 static int tab_width(const ui_tabs_t *tb, int i, int avail)
 {
+    gfx_text_req_t req;
     int w;
     const char *lab = (tb->labels && tb->labels[i]) ? tb->labels[i] : "";
-    w = measure_body(lab) + 14;
+    req.x = 0;
+    req.y = 0;
+    req.font_id = (int16_t)ui_theme_font_body();
+    req.len = -1;
+    req.style = GFX_TEXT_BOLD;
+    req.text = lab;
+    w = gfx_measure_text_ex(&req) + 14;
     if (tb->flags & UI_W_CLOSABLE)
-        w += 10;
+        w += 14;
     if (w < 36) w = 36;
     if (avail > 0 && w > avail) w = avail;
     return w;
@@ -242,14 +249,27 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
             gfx_hline(x, ty + 1, tw);
             gfx_fill_rect(x + 1, r->y + r->h - 1, tw - 2, 1, GFX_PAT_WHITE);
         }
-        if (tb->labels && tb->labels[i])
-            draw_body(x + 6, text_y, tb->labels[i], -1,
-                      sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+        if (tb->labels && tb->labels[i]) {
+            gfx_rect_t tc = {
+                (int16_t)(x + 5), (int16_t)ty,
+                (int16_t)(tw - ((tb->flags & UI_W_CLOSABLE) ? 20 : 10)),
+                (int16_t)th
+            };
+            if (tc.w > 0) {
+                gfx_push_clip(&tc);
+                draw_body(x + 6, text_y, tb->labels[i], -1,
+                          sel ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+                gfx_pop_clip();
+            }
+        }
         if (tb->flags & UI_W_CLOSABLE) {
             int cx = x + tw - 9;
             int cy = ty + th / 2;
-            gfx_hline(cx - 2, cy, 5);
-            gfx_vline(cx, cy - 2, 5);
+            int d;
+            for (d = -2; d <= 2; d++) {
+                gfx_hline(cx + d, cy + d, 1);
+                gfx_hline(cx + d, cy - d, 1);
+            }
         }
         x += tw + 2;
     }
@@ -281,9 +301,9 @@ int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
         if (x + tw > r->x + r->w - 2)
             break;
         if (ev->x >= x && ev->x < x + tw) {
-            if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 12)
-                return 3; /* close request; caller inspects selected after setting it */
             tb->selected = (int16_t)i;
+            if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 14)
+                return 3; /* close request; selected is set to clicked tab */
             return 1;
         }
         x += tw + 2;

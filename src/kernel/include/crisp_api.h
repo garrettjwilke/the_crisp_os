@@ -268,6 +268,7 @@
 #define UI_BUTTON_CANCEL   4
 #define UI_BUTTON_TOGGLE   8
 #define UI_BUTTON_ON       16
+#define UI_BUTTON_DISABLED 32
 
 #define UI_SB_VERTICAL     0
 #define UI_SB_HORIZONTAL   1

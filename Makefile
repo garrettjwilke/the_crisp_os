@@ -151,6 +151,9 @@ LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
 # Auto-discover every app folder in src/apps/<name>/ containing main.c
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
+ifeq ($(wildcard ports/nugsurf/src/html.c),)
+APP_NAMES   := $(filter-out crisp-browser,$(APP_NAMES))
+endif
 GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
 PORT_MKS    := $(wildcard ports/*/port.mk)
 PORT_CANDIDATES := $(patsubst ports/%/port.mk,%,$(PORT_MKS))
@@ -165,7 +168,8 @@ FONTS_DIR   := $(VARIANT_DIR)/fonts
 CURSOR_SRCS := $(wildcard assets/cursors/*.png assets/cursors/manifest.json)
 PAT_SRCS    := $(wildcard assets/patterns/*.png assets/patterns/manifest.json)
 ICON_SRCS   := $(wildcard assets/icons/*.png)
-GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h
+GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h
+UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
@@ -227,6 +231,9 @@ $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_patterns.c: scripts/png2crisp.py $(PAT_
 
 $(GEN_DIR)/gen_icons.h $(GEN_DIR)/gen_icons.c: scripts/png2crisp.py $(ICON_SRCS) | $(VARIANT_DIR)
 	python3 scripts/png2crisp.py icons --src-dir assets/icons --out-dir $(GEN_DIR) --format c
+
+$(GEN_DIR)/crisp_ui_icons.h: scripts/mkuiicons.py $(UI_ICON_SRCS) | $(VARIANT_DIR)
+	python3 scripts/mkuiicons.py assets/ui-icons $@ CRISP_UI_ICONS_H
 
 $(OBJROOT)/gen/gen_cursors.o: $(GEN_DIR)/gen_cursors.c $(GEN_DIR)/gen_cursors.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -302,6 +309,10 @@ $(OBJROOT)/src/api/gui_libc.o: src/api/gui_libc.c src/api/include/crisp_gui.h sr
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/icon_libc.o: src/api/icon_libc.c src/api/include/crisp_gui.h src/kernel/include/crisp_api.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
 $(OBJROOT)/src/api/posix_ext.o: src/api/posix_ext.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -326,7 +337,7 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
@@ -358,6 +369,41 @@ ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/epubReader/epubReader.elf
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/epubReader/epubReader.elf $@ --flags 1 --stack 32768
+
+CRISP_BROWSER_C_CORE := \
+	ports/nugsurf/src/html.c \
+	ports/nugsurf/src/http.c \
+	ports/nugsurf/src/img.c \
+	ports/nugsurf/src/picojpeg.c
+CRISP_BROWSER_ASM_CORE := \
+	ports/nugsurf/src/surf_asm.S
+
+$(OBJROOT)/bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wildcard src/apps/crisp-browser/*.h) $(wildcard src/apps/crisp-browser/compat/*.h) $(wildcard src/apps/crisp-browser/compat/sys/*.h) $(CRISP_BROWSER_C_CORE) $(CRISP_BROWSER_ASM_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/crisp-browser $(OBJROOT)/ports/nugsurf
+	@set -e; \
+	objs=""; \
+	for s in src/apps/crisp-browser/*.c; do \
+		o=$(OBJROOT)/src/apps/crisp-browser/$$(basename $$s .c).o; \
+		$(CC) -Isrc/apps/crisp-browser/compat $(APP_CFLAGS) -Iports/nugsurf/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	for s in $(CRISP_BROWSER_C_CORE); do \
+		o=$(OBJROOT)/ports/nugsurf/$$(basename $$s .c).o; \
+		$(CC) -Isrc/apps/crisp-browser/compat $(APP_CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Iports/nugsurf/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	for s in $(CRISP_BROWSER_ASM_CORE); do \
+		o=$(OBJROOT)/ports/nugsurf/$$(basename $$s .S).o; \
+		$(CC) $(ASFLAGS) -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
 
 $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*

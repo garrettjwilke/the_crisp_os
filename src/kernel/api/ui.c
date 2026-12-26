@@ -269,6 +269,8 @@ typedef struct {
     uint16_t h;
 } menu_save_t;
 static menu_save_t g_menu_save[UI_MENU_DEPTH_MAX];
+static menu_save_t g_tip_save;
+static int        g_tip_save_win;
 static int        g_last_click_win;
 static uint32_t   g_last_click_tick;
 static int16_t    g_last_click_x;
@@ -2172,6 +2174,11 @@ int ui_shutdown(void)
             g_menu_save[i].buf = NULL;
         }
     }
+    if (g_tip_save.buf) {
+        kfree(g_tip_save.buf);
+        g_tip_save.buf = NULL;
+    }
+    g_tip_save_win = 0;
     for (i = 0; i < UI_WIN_MAX; i++) {
         menu_free_win(i + 1);
         g_wins[i].used = false;
@@ -2272,6 +2279,77 @@ static void clamp_pos_to_policy(const ui_win_t *w, int x, int y, int16_t *ox, in
 static void win_clamp_pos(ui_win_t *w, int x, int y)
 {
     clamp_pos_to_policy(w, x, y, &w->x, &w->y);
+}
+
+static void tooltip_save_invalidate(void)
+{
+    if (g_tip_save.buf) {
+        kfree(g_tip_save.buf);
+        g_tip_save.buf = NULL;
+    }
+    g_tip_save_win = 0;
+}
+
+static void tooltip_save_capture(int win, const gfx_rect_t *r)
+{
+    uint8_t *back = gfx_back_base();
+    fb_info_t *fb = gfx_fb();
+    int x, y, w, h, bx0, bx1, bspan, row;
+    uint8_t *buf;
+
+    tooltip_save_invalidate();
+    if (!back || !fb->stride || !r)
+        return;
+    gfx_flush_present();
+    x = r->x;
+    y = r->y;
+    w = r->w;
+    h = r->h;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)fb->width) w = (int)fb->width - x;
+    if (y + h > (int)fb->height) h = (int)fb->height - y;
+    if (w <= 0 || h <= 0)
+        return;
+    bx0 = x >> 3;
+    bx1 = (x + w - 1) >> 3;
+    bspan = bx1 - bx0 + 1;
+    buf = (uint8_t *)kmalloc((uint32_t)bspan * (uint32_t)h);
+    if (!buf)
+        return;
+    for (row = 0; row < h; row++) {
+        kmemcpy(buf + (uint32_t)row * (uint32_t)bspan,
+                back + (uint32_t)(y + row) * fb->stride + (uint32_t)bx0,
+                (uint32_t)bspan);
+    }
+    g_tip_save.buf = buf;
+    g_tip_save.bx0 = (uint16_t)bx0;
+    g_tip_save.bspan = (uint16_t)bspan;
+    g_tip_save.y0 = (uint16_t)y;
+    g_tip_save.h = (uint16_t)h;
+    g_tip_save_win = win;
+}
+
+static int tooltip_save_restore(int win)
+{
+    uint8_t *back = gfx_back_base();
+    fb_info_t *fb = gfx_fb();
+    int row;
+
+    if (!g_tip_save.buf || g_tip_save_win != win)
+        return 0;
+    if (back && fb->stride) {
+        for (row = 0; row < (int)g_tip_save.h; row++) {
+            kmemcpy(back + (uint32_t)(g_tip_save.y0 + row) * fb->stride +
+                    (uint32_t)g_tip_save.bx0,
+                    g_tip_save.buf + (uint32_t)row * (uint32_t)g_tip_save.bspan,
+                    (uint32_t)g_tip_save.bspan);
+        }
+        gfx_present_rect((int)g_tip_save.bx0 << 3, (int)g_tip_save.y0,
+                         (int)g_tip_save.bspan << 3, (int)g_tip_save.h);
+    }
+    tooltip_save_invalidate();
+    return back ? 1 : 0;
 }
 
 int ui_win_create(const ui_win_desc_t *desc)
@@ -2390,6 +2468,13 @@ int ui_win_create(const ui_win_desc_t *desc)
                     expose_screen_rect(&full);
                 }
             }
+            if (w->type == UI_WIN_TOOLTIP) {
+                gfx_rect_t tr;
+                win_damage_rect(w, &tr);
+                tooltip_save_capture(i + 1, &tr);
+            } else {
+                tooltip_save_invalidate();
+            }
             damage_win(w);
             if (!(w->flags & UI_WF_NO_ACTIVATE))
                 set_active_win(i + 1);
@@ -2430,26 +2515,40 @@ int ui_win_destroy(int win)
     was_sys = (w->flags & UI_WF_SYS_CRITICAL) != 0;
     parent_id = w->parent;
     win_damage_rect(w, &old_r);
-    w->used = false;
-    order_remove(win - 1);
-    if (was_sys) {
-        if (g_sys_snap_ok && gfx_back_restore_snapshot() == 0) {
-            /* Instant restore via 32-byte movem.l — zero app redraws needed! */
-            g_sys_snap_ok = 0;
-            g_active_win = find_next_activatable();
-            gfx_present_all();
-            ui_gui_unlock();
-            return 0;
+    {
+        int was_tip = (w->type == UI_WIN_TOOLTIP);
+        w->used = false;
+        order_remove(win - 1);
+        if (was_tip) {
+            if (was_vis && tooltip_save_restore(win)) {
+                /* Instant save-under restore: zero app redraws underneath! */
+                ui_gui_unlock();
+                return 0;
+            }
+            if (was_vis)
+                expose_screen_rect(&old_r);
         } else {
-            gfx_rect_t full;
-            g_sys_snap_ok = 0;
-            full.x = 0; full.y = 0;
-            full.w = (int16_t)fb->width;
-            full.h = (int16_t)fb->height;
-            expose_screen_rect(&full);
+            tooltip_save_invalidate();
+            if (was_sys) {
+                if (g_sys_snap_ok && gfx_back_restore_snapshot() == 0) {
+                    /* Instant restore via 32-byte movem.l — zero app redraws needed! */
+                    g_sys_snap_ok = 0;
+                    g_active_win = find_next_activatable();
+                    gfx_present_all();
+                    ui_gui_unlock();
+                    return 0;
+                } else {
+                    gfx_rect_t full;
+                    g_sys_snap_ok = 0;
+                    full.x = 0; full.y = 0;
+                    full.w = (int16_t)fb->width;
+                    full.h = (int16_t)fb->height;
+                    expose_screen_rect(&full);
+                }
+            } else if (was_vis) {
+                expose_screen_rect(&old_r);
+            }
         }
-    } else if (was_vis) {
-        expose_screen_rect(&old_r);
     }
     if (parent_id) {
         ui_win_t *pw = win_get(parent_id);
@@ -3149,6 +3248,8 @@ int ui_win_begin_draw(int win)
         return -1;
 
     ui_gui_lock();
+    if (g_tip_save.buf && win != g_tip_save_win)
+        tooltip_save_invalidate();
     gfx_extent_begin();
     g_draw_preserve = 0;
     if (ui_client_cur() && ui_client_cur()->redraw_live) {
@@ -3220,6 +3321,8 @@ int ui_win_begin_scroll(int win)
         return -1;
 
     ui_gui_lock();
+    if (g_tip_save.buf && win != g_tip_save_win)
+        tooltip_save_invalidate();
     g_piece_n = build_visible_pieces(win, &sr);
     if (g_piece_n != 1 ||
         g_pieces[0].x != sr.x || g_pieces[0].y != sr.y ||
@@ -3835,7 +3938,9 @@ void ui_vbl_busy_tick(void)
         if (active_busy) {
             if (g_auto_busy_ticks < 600)
                 g_auto_busy_ticks++;
-            if (g_auto_busy_ticks >= 30 && !g_auto_busy) {
+            /* Wait 45 ticks (750 ms) before showing the auto-busy wait cursor
+             * so quick UI redraws/hover interactions never flash a wait cursor. */
+            if (g_auto_busy_ticks >= 45 && !g_auto_busy) {
                 g_auto_busy = 1;
                 cursor_set_auto_busy(1);
             }
