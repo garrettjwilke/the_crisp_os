@@ -155,6 +155,9 @@ int      ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const u
 void     ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds);
 int      ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev);
 int      ui_w_pages_set(ui_pages_t *p, int idx);
+void     ui_w_tabsidebar_layout(const gfx_rect_t *r, ui_tabsidebar_t *ts);
+void     ui_w_tabsidebar_draw(const gfx_rect_t *r, ui_tabsidebar_t *ts);
+int      ui_w_tabsidebar_event(const gfx_rect_t *r, ui_tabsidebar_t *ts, const ui_event_t *ev);
 void     ui_sb_repeat_tick(void);
 int      ui_set_cursor(int shape);
 int      ui_busy_begin(const char *msg, uint32_t flags);

@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  14
+#define CRISP_API_VERSION  16
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -182,6 +182,9 @@
 #define API_UI_WIN_SET_SCROLL   167
 #define API_UI_WIN_FULLSCREEN   168
 #define API_UI_SET_DOCK_HIDE_MAX 169
+#define API_UI_W_TABSIDE_LAY    170
+#define API_UI_W_TABSIDE_DR     171
+#define API_UI_W_TABSIDE_EV     172
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -371,9 +374,13 @@
 #define UI_W_COLLAPSED   (1U << 9)
 #define UI_W_SORTABLE    (1U << 10)
 #define UI_W_COLLAPSIBLE (1U << 11)
+#define UI_W_ADDABLE     (1U << 12) /* tabs: show + new-tab button */
 
 #define UI_TABLE_EV_SORT     3
 #define UI_SIDEBAR_EV_TOGGLE 2
+#define UI_TABS_EV_SELECT    1
+#define UI_TABS_EV_CLOSE     3
+#define UI_TABS_EV_ADD       4
 #define UI_SIDEBAR_COLLAPSED_W 14
 
 #define UI_CURSOR_ARROW     0
@@ -865,7 +872,7 @@ typedef struct {
     int16_t            count;
     int16_t            selected;
     int16_t            first; /* overflow scroll */
-    uint16_t           flags;
+    uint16_t           flags; /* UI_W_CLOSABLE, UI_W_ADDABLE */
 } ui_tabs_t;
 
 typedef struct {
@@ -907,6 +914,25 @@ typedef struct {
     int16_t  selected;
     int16_t  count;
 } ui_pages_t;
+
+#define UI_TABSIDE_MAX          8
+#define UI_TABSIDE_EV_TAB       1  /* icon tab changed */
+#define UI_TABSIDE_EV_LIST      2  /* list selection changed */
+#define UI_TABSIDE_EV_ACTIVATE  3  /* list double-click or Return */
+
+typedef struct {
+    const gfx_icon_t *const *icons;
+    const char *const       *labels;
+    int16_t                  count;
+    int16_t                  selected;
+    int16_t                  extra_h; /* optional accessory row; 0 = none */
+    uint16_t                 flags;
+    ui_list_t               *list;
+    gfx_rect_t               tabs_r;
+    gfx_rect_t               label_r;
+    gfx_rect_t               extra_r;
+    gfx_rect_t               list_r;
+} ui_tabsidebar_t;
 
 typedef struct {
     uint16_t    mime; /* UI_CLIP_TEXT / UI_CLIP_URI */

@@ -115,6 +115,8 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
         return &g_icon_monitor;
     if (!strcmp(name, "crisp-browser") || !strcmp(name, "browser"))
         return &g_icon_browser;
+    if (!strcmp(name, "crisp-wiki") || !strcmp(name, "wiki"))
+        return &g_icon_wiki;
     return &g_icon_app;
 }
 

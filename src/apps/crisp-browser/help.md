@@ -11,7 +11,7 @@ crisp-browser [url | file]
 ## Shortcuts
 
 - **Cmd-L**: Focus address / FrogFind search bar
-- **Cmd-T** / **Cmd-W**: New tab / close tab
+- **Cmd-T** / **+** / **Cmd-W**: New tab / close tab
 - **Ctrl-Tab**: Cycle tabs
 - **Cmd-[** / **Cmd-]**: Back / forward
 - **Cmd-R** / **Esc**: Reload / stop loading

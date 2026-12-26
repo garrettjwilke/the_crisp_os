@@ -56,3 +56,7 @@ See `docs/porting.md` for the libc and syscall surface.
 ## epubReader
 
 epubReader is not a kilo-style `ports/<name>/upstream` CLI port. The portable EPUB core lives in `ports/nugbook/src/` (`bookio`, `inflate`, `zipread`, `epub`, `layout`, `epubtrim`). The crisp GUI is `src/apps/epubReader/`, which builds `/bin/epubReader`. Host conversion stays in `ports/nugbook/epubtrim.py`.
+
+## the crisp wiki
+
+the crisp wiki is not a kilo-style CLI port. The packed-corpus reader lives in `ports/nugwiki/src/` (`wiki`, `layout`, `prefs`, `bookmarks`, `session`). The crisp GUI is `src/apps/crisp-wiki/`, which builds `/bin/crisp-wiki`. Host packing stays in `ports/nugwiki/pack.py`. Convert `ports/nugwiki/dumps/` into `ports/nugwiki/data/` with `make nugwiki-data`, then build `build/HD30_nugwiki.hda` with `make nugwiki-hda`. Attach that image on SCSI ID 3; boot mounts it at `/wiki`.

@@ -604,6 +604,24 @@ int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *
                           (uint32_t)(uintptr_t)tb, (uint32_t)(uintptr_t)ev);
 }
 
+int ui_w_tabsidebar_layout(const gfx_rect_t *r, ui_tabsidebar_t *ts)
+{
+    return (int)api_call2(API_UI_W_TABSIDE_LAY, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)ts);
+}
+
+int ui_w_tabsidebar_draw(const gfx_rect_t *r, ui_tabsidebar_t *ts)
+{
+    return (int)api_call2(API_UI_W_TABSIDE_DR, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)ts);
+}
+
+int ui_w_tabsidebar_event(const gfx_rect_t *r, ui_tabsidebar_t *ts, const ui_event_t *ev)
+{
+    return (int)api_call3(API_UI_W_TABSIDE_EV, (uint32_t)(uintptr_t)r,
+                          (uint32_t)(uintptr_t)ts, (uint32_t)(uintptr_t)ev);
+}
+
 int ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st)
 {
     return (int)api_call2(API_UI_W_STATUS_DR, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)st);

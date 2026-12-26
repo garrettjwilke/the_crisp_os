@@ -88,6 +88,9 @@ typedef struct fs_ops {
     int (*readlink)(struct vfs_mount *mnt, const char *rel_path, char *buf, uint32_t cap);
     int (*statfs)(struct vfs_mount *mnt, vfs_statfs_t *out);
     int (*sync)(struct vfs_mount *mnt);
+    /* Optional: pin/unpin an inode while a VFS fd holds it (FAT icache). */
+    int (*retain)(struct vfs_mount *mnt, uint32_t ino);
+    void (*release)(struct vfs_mount *mnt, uint32_t ino);
 } fs_ops_t;
 
 typedef struct vfs_mount {

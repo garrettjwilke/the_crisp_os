@@ -645,8 +645,10 @@ void rt_scroll(const rt_doc_t *doc, const gfx_rect_t *view, int32_t old_y, int32
     }
 
     if (gfx_push_clip(&strip) == 0) {
+        /* Rasterize only lines that intersect the exposed strip. */
+        int32_t strip_scroll = new_y + (int32_t)(strip.y - view->y);
         gfx_fill_rect(strip.x, strip.y, strip.w, strip.h, GFX_PAT_WHITE);
-        rt_draw(doc, view, new_y);
+        rt_draw(doc, &strip, strip_scroll);
         gfx_pop_clip();
     }
 }

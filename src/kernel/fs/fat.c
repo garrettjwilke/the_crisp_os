@@ -7,6 +7,7 @@
 #include "crisp.h"
 #include "vfs.h"
 #include "kstring.h"
+#include "kalloc.h"
 
 typedef struct {
     blk_dev_t *dev;
@@ -27,13 +28,19 @@ typedef struct {
     uint32_t   total_clus;
 } fat_state_t;
 
-/* Synthetic inode encoding: we keep a small cache of resolved FAT entries */
-#define FAT_ICACHE_SIZE 32
+/* Synthetic inode encoding: we keep a cache of resolved FAT entries.
+ * Open files pin their slot so later lookups cannot recycle a live inode.
+ * Large files also keep a FatFs-style cluster fragment map for O(1) seeks. */
+#define FAT_ICACHE_SIZE     48
+#define FAT_FASTSEEK_MIN    (64U * 1024U)
+#define FAT_CLMT_MAX        256U
 typedef struct {
-    bool     used;
-    uint32_t first_clus;
-    uint32_t size;
-    uint16_t mode;
+    bool      used;
+    uint16_t  refs;
+    uint32_t  first_clus;
+    uint32_t  size;
+    uint16_t  mode;
+    uint32_t *clmt;
 } fat_icache_t;
 
 static fat_state_t  g_fat;
@@ -115,22 +122,149 @@ static void format_83_name(const uint8_t *raw, char *out)
     out[pos] = '\0';
 }
 
+static void icache_drop_clmt(fat_icache_t *ic)
+{
+    if (ic->clmt) {
+        kfree(ic->clmt);
+        ic->clmt = NULL;
+    }
+}
+
 static uint32_t icache_put(uint32_t first_clus, uint32_t size, uint16_t mode)
 {
-    for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++) {
+    static uint32_t next_slot = 0;
+    uint32_t i;
+    uint32_t slot;
+
+    for (i = 0; i < FAT_ICACHE_SIZE; i++) {
         if (g_icache[i].used && g_icache[i].first_clus == first_clus &&
             g_icache[i].mode == mode) {
             g_icache[i].size = size;
             return i + 2U;
         }
     }
-    static uint32_t next_slot = 0;
-    uint32_t slot = next_slot++ % FAT_ICACHE_SIZE;
-    g_icache[slot].used = true;
-    g_icache[slot].first_clus = first_clus;
-    g_icache[slot].size = size;
-    g_icache[slot].mode = mode;
-    return slot + 2U;
+    for (i = 0; i < FAT_ICACHE_SIZE; i++) {
+        slot = (next_slot + i) % FAT_ICACHE_SIZE;
+        if (!g_icache[slot].used || g_icache[slot].refs == 0) {
+            next_slot = (slot + 1U) % FAT_ICACHE_SIZE;
+            icache_drop_clmt(&g_icache[slot]);
+            g_icache[slot].used = true;
+            g_icache[slot].refs = 0;
+            g_icache[slot].first_clus = first_clus;
+            g_icache[slot].size = size;
+            g_icache[slot].mode = mode;
+            g_icache[slot].clmt = NULL;
+            return slot + 2U;
+        }
+    }
+    return 0;
+}
+
+static fat_icache_t *icache_get(uint32_t ino)
+{
+    fat_icache_t *ic;
+    if (ino < 2 || ino >= FAT_ICACHE_SIZE + 2U)
+        return NULL;
+    ic = &g_icache[ino - 2U];
+    return ic->used ? ic : NULL;
+}
+
+static int fat_build_clmt(fat_state_t *f, fat_icache_t *ic)
+{
+    uint32_t *tbl;
+    uint32_t tlen = FAT_CLMT_MAX;
+    uint32_t ulen = 2;
+    uint32_t cl;
+    uint32_t *out;
+
+    icache_drop_clmt(ic);
+    if (ic->size < FAT_FASTSEEK_MIN || ic->first_clus < 2)
+        return 0;
+    tbl = (uint32_t *)kmalloc(FAT_CLMT_MAX * sizeof(uint32_t));
+    if (!tbl)
+        return -1;
+    out = tbl + 1;
+    cl = ic->first_clus;
+    do {
+        uint32_t tcl = cl;
+        uint32_t ncl = 0;
+        uint32_t pcl;
+        ulen += 2;
+        do {
+            pcl = cl;
+            ncl++;
+            cl = fat_next_clus(f, cl);
+            if (cl == 0x0FFFFFFFU && ncl == 0)
+                break;
+        } while (cl == pcl + 1U);
+        if (ulen <= tlen) {
+            *out++ = ncl;
+            *out++ = tcl;
+        }
+    } while (cl >= 2 && cl < 0x0FFFFFF8U);
+    tbl[0] = ulen;
+    if (ulen <= tlen) {
+        *out = 0;
+        ic->clmt = tbl;
+        return 0;
+    }
+    kfree(tbl);
+    return -1;
+}
+
+static uint32_t fat_clmt_clus(const fat_icache_t *ic, uint32_t skip_clus)
+{
+    const uint32_t *tbl;
+    uint32_t cl = skip_clus;
+    if (!ic->clmt)
+        return 0;
+    tbl = ic->clmt + 1;
+    for (;;) {
+        uint32_t ncl = *tbl++;
+        if (ncl == 0)
+            return 0;
+        if (cl < ncl)
+            return cl + *tbl;
+        cl -= ncl;
+        tbl++;
+    }
+}
+
+static uint32_t fat_file_clus(fat_state_t *f, fat_icache_t *ic, uint32_t skip_clus)
+{
+    uint32_t clus;
+    if (ic->clmt) {
+        clus = fat_clmt_clus(ic, skip_clus);
+        if (clus >= 2)
+            return clus;
+    }
+    clus = ic->first_clus;
+    while (skip_clus-- && clus >= 2 && clus < 0x0FFFFFF8U)
+        clus = fat_next_clus(f, clus);
+    return clus;
+}
+
+static int fat_retain(vfs_mount_t *mnt, uint32_t ino)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+    fat_icache_t *ic = icache_get(ino);
+    if (!ic)
+        return -1;
+    ic->refs++;
+    if (!ic->clmt && ic->size >= FAT_FASTSEEK_MIN)
+        (void)fat_build_clmt(f, ic);
+    return 0;
+}
+
+static void fat_release(vfs_mount_t *mnt, uint32_t ino)
+{
+    fat_icache_t *ic = icache_get(ino);
+    (void)mnt;
+    if (!ic || ic->refs == 0)
+        return;
+    ic->refs--;
+    if (ic->refs == 0)
+        icache_drop_clmt(ic);
 }
 
 typedef struct {
@@ -389,6 +523,8 @@ static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
 {
     if (!dev)
         return -1;
+    for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++)
+        icache_drop_clmt(&g_icache[i]);
     kmemset(g_icache, 0, sizeof(g_icache));
 
     /* Try sector 0 directly (superfloppy / partition) */
@@ -423,6 +559,8 @@ static int fat_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
 
     uint16_t mode = (e.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
     st->ino = icache_put(e.first_clus, e.size, mode);
+    if (st->ino == 0)
+        return -1;
     st->mode = mode;
     st->links = 1;
     st->size = e.size;
@@ -444,6 +582,8 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
 
     uint16_t mode = (ent.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
     out->ino = icache_put(ent.first_clus, ent.size, mode);
+    if (out->ino == 0)
+        return -1;
     out->mode = mode;
     out->size = ent.size;
     out->mtime = 0;
@@ -455,10 +595,8 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
 static int fat_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
-    if (ino < 2 || ino >= FAT_ICACHE_SIZE + 2U)
-        return -1;
-    fat_icache_t *ic = &g_icache[ino - 2U];
-    if (!ic->used)
+    fat_icache_t *ic = icache_get(ino);
+    if (!ic)
         return -1;
 
     if (offset >= ic->size)
@@ -469,10 +607,7 @@ static int fat_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, 
     uint32_t clus_bytes = (uint32_t)f->sec_per_clus * 512U;
     uint32_t skip_clus = offset / clus_bytes;
     uint32_t clus_off  = offset % clus_bytes;
-
-    uint32_t clus = ic->first_clus;
-    while (skip_clus-- && clus >= 2 && clus < 0x0FFFFFF8U)
-        clus = fat_next_clus(f, clus);
+    uint32_t clus = fat_file_clus(f, ic, skip_clus);
 
     uint8_t *dst = (uint8_t *)buf;
     uint32_t done = 0;
@@ -892,10 +1027,8 @@ static int fat_update_size(fat_state_t *f, uint32_t first_clus, uint32_t size)
 static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
-    if (ino < 2 || ino >= FAT_ICACHE_SIZE + 2U)
-        return -1;
-    fat_icache_t *ic = &g_icache[ino - 2U];
-    if (!ic->used)
+    fat_icache_t *ic = icache_get(ino);
+    if (!ic)
         return -1;
 
     uint32_t clus_bytes = (uint32_t)f->sec_per_clus * 512U;
@@ -904,6 +1037,7 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
         if (!nc)
             return -1;
         ic->first_clus = nc;
+        icache_drop_clmt(ic);
     }
 
     const uint8_t *src = (const uint8_t *)buf;
@@ -912,8 +1046,14 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
         uint32_t pos = offset + done;
         uint32_t skip = pos / clus_bytes;
         uint32_t clus_off = pos % clus_bytes;
-        uint32_t clus = ic->first_clus;
+        uint32_t clus;
         uint32_t prev = 0;
+        if (ic->clmt && skip > 0 && pos < ic->size) {
+            clus = fat_file_clus(f, ic, skip);
+            skip = 0;
+        } else {
+            clus = ic->first_clus;
+        }
         while (skip--) {
             uint32_t nxt = fat_next_clus(f, clus);
             if (nxt >= 0x0FFFFFF8U) {
@@ -921,6 +1061,7 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
                 if (!nxt)
                     return done ? (int)done : -1;
                 fat_set_entry(f, clus, nxt);
+                icache_drop_clmt(ic);
             }
             prev = clus;
             clus = nxt;
@@ -944,22 +1085,23 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
     if (offset + done > ic->size)
         ic->size = offset + done;
     fat_update_size(f, ic->first_clus, ic->size);
+    if (ic->refs && ic->size >= FAT_FASTSEEK_MIN && !ic->clmt)
+        (void)fat_build_clmt(f, ic);
     return (int)done;
 }
 
 static int fat_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
-    if (ino < 2 || ino >= FAT_ICACHE_SIZE + 2U)
-        return -1;
-    fat_icache_t *ic = &g_icache[ino - 2U];
-    if (!ic->used)
+    fat_icache_t *ic = icache_get(ino);
+    if (!ic)
         return -1;
     if (new_size == 0 && ic->first_clus >= 2) {
         fat_free_chain(f, ic->first_clus);
         ic->first_clus = 0;
     }
     ic->size = new_size;
+    icache_drop_clmt(ic);
     return 0;
 }
 
@@ -1025,8 +1167,11 @@ static int fat_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t
     }
     if (fat_write_lfn_name(f, slots, nlf, leaf, sfn, attr, clus) != 0)
         return -1;
-    if (out_ino)
+    if (out_ino) {
         *out_ino = icache_put(clus, 0, mode);
+        if (*out_ino == 0)
+            return -1;
+    }
     return 0;
 }
 
@@ -1123,4 +1268,6 @@ const fs_ops_t fat_ops = {
     .symlink  = NULL,
     .readlink = NULL,
     .statfs   = fat_statfs,
+    .retain   = fat_retain,
+    .release  = fat_release,
 };

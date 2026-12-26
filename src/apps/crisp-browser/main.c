@@ -146,7 +146,7 @@ static void sync_tab_labels(void)
     g_br.ui_tabs.labels = g_br.tab_labels;
     g_br.ui_tabs.count = (int16_t)g_br.ntabs;
     g_br.ui_tabs.selected = (int16_t)g_br.cur_tab;
-    g_br.ui_tabs.flags = UI_W_CLOSABLE;
+    g_br.ui_tabs.flags = UI_W_CLOSABLE | UI_W_ADDABLE;
 }
 
 static void sync_menu_checks(void)
@@ -1162,11 +1162,14 @@ static void handle_main_event(const ui_event_t *ev)
 
     /* Tab bar events (clicks + Ctrl-Tab) */
     r = ui_w_tabs_event(&g_br.lay.tab_r, &g_br.ui_tabs, ev);
-    if (r == 1) {
+    if (r == UI_TABS_EV_SELECT) {
         browser_switch_tab(g_br.ui_tabs.selected);
         return;
-    } else if (r == 3) {
+    } else if (r == UI_TABS_EV_CLOSE) {
         browser_close_tab(g_br.ui_tabs.selected);
+        return;
+    } else if (r == UI_TABS_EV_ADD) {
+        handle_cmd(CMD_NEWTAB);
         return;
     }
 
@@ -1248,12 +1251,12 @@ static void handle_main_event(const ui_event_t *ev)
             return;
         }
         if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.sb_tabs_r, ev->x, ev->y)) {
-            int bw = g_br.lay.sb_tabs_r.w / 3;
-            int m = (ev->x - g_br.lay.sb_tabs_r.x) / (bw > 0 ? bw : 1);
-            if (m < 0) m = 0;
-            if (m > 2) m = 2;
-            if (m != g_br.prefs.sb_mode) {
-                g_br.prefs.sb_mode = m;
+            int sr;
+            g_br.tabsb.selected = (int16_t)g_br.prefs.sb_mode;
+            g_br.tabsb.list = &g_br.sb_list;
+            sr = ui_w_tabsidebar_event(&g_br.lay.sb_r, &g_br.tabsb, ev);
+            if (sr == UI_TABSIDE_EV_TAB && g_br.tabsb.selected != g_br.prefs.sb_mode) {
+                g_br.prefs.sb_mode = g_br.tabsb.selected;
                 g_br.focus_search = 0;
                 browser_rebuild_sidebar();
                 render_compute_layout();
@@ -1293,10 +1296,12 @@ static void handle_main_event(const ui_event_t *ev)
         }
         if ((ev->type == UI_EV_MOUSE_DOWN || ev->type == UI_EV_DOUBLE_CLICK) &&
             gfx_rect_contains(&g_br.lay.sb_list_r, ev->x, ev->y)) {
-            r = ui_w_list_event(&g_br.lay.sb_list_r, &g_br.sb_list, ev);
-            if (r == 2 || ev->type == UI_EV_DOUBLE_CLICK)
+            g_br.tabsb.selected = (int16_t)g_br.prefs.sb_mode;
+            g_br.tabsb.list = &g_br.sb_list;
+            r = ui_w_tabsidebar_event(&g_br.lay.sb_r, &g_br.tabsb, ev);
+            if (r == UI_TABSIDE_EV_ACTIVATE || ev->type == UI_EV_DOUBLE_CLICK)
                 activate_sidebar_row(g_br.sb_list.selected);
-            else if (r > 0)
+            else if (r == UI_TABSIDE_EV_LIST)
                 render_draw_sidebar();
             return;
         }

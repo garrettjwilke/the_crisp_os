@@ -125,6 +125,7 @@ struct browser_state {
 
     /* Sidebar */
     ui_split_t split;
+    ui_tabsidebar_t tabsb;
     ui_list_t sb_list;
     const char *sb_items[CACHE_MAX];
     char sb_labels[CACHE_MAX][48];

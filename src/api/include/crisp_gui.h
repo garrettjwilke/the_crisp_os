@@ -195,6 +195,9 @@ static inline int ui_w_pages_set(ui_pages_t *p, int idx)
     p->selected = (int16_t)idx;
     return p->selected;
 }
+int      ui_w_tabsidebar_layout(const gfx_rect_t *r, ui_tabsidebar_t *ts);
+int      ui_w_tabsidebar_draw(const gfx_rect_t *r, ui_tabsidebar_t *ts);
+int      ui_w_tabsidebar_event(const gfx_rect_t *r, ui_tabsidebar_t *ts, const ui_event_t *ev);
 int      ui_set_cursor(int shape);
 int      ui_busy_begin(const char *msg, uint32_t flags);
 int      ui_busy_update(const char *msg);

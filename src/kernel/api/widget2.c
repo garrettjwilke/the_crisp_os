@@ -203,6 +203,8 @@ int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *
 
 /* ---- Tabs ---- */
 
+#define UI_TABS_ADD_W 16
+
 static int tab_width(const ui_tabs_t *tb, int i, int avail)
 {
     gfx_text_req_t req;
@@ -222,9 +224,40 @@ static int tab_width(const ui_tabs_t *tb, int i, int avail)
     return w;
 }
 
+static int tabs_add_reserve(const ui_tabs_t *tb)
+{
+    return (tb->flags & UI_W_ADDABLE) ? (UI_TABS_ADD_W + 2) : 0;
+}
+
+static int tabs_right_limit(const gfx_rect_t *r, const ui_tabs_t *tb)
+{
+    return r->x + r->w - 2 - tabs_add_reserve(tb);
+}
+
+static void tabs_add_rect(const gfx_rect_t *r, int x, gfx_rect_t *out)
+{
+    out->x = (int16_t)x;
+    out->y = (int16_t)(r->y + 2);
+    out->w = UI_TABS_ADD_W;
+    out->h = (int16_t)(r->h - 4);
+}
+
+static void tabs_draw_add(const gfx_rect_t *ar)
+{
+    int cx, cy;
+    if (ar->w < 8 || ar->h < 8)
+        return;
+    gfx_fill_rect(ar->x, ar->y, ar->w, ar->h, GFX_PAT_WHITE);
+    gfx_frame_rect(ar->x, ar->y, ar->w, ar->h);
+    cx = ar->x + ar->w / 2;
+    cy = ar->y + ar->h / 2;
+    gfx_hline(cx - 3, cy, 7);
+    gfx_vline(cx, cy - 3, 7);
+}
+
 void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
 {
-    int i, x, n;
+    int i, x, n, limit, avail;
     int fh = body_font_h();
     if (!r || !tb || r->w < 20 || r->h < 14)
         return;
@@ -234,13 +267,15 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
     gfx_hline(r->x, r->y + r->h - 1, r->w);
     x = r->x + 2;
     if (tb->first < 0) tb->first = 0;
+    limit = tabs_right_limit(r, tb);
+    avail = limit - (r->x + 2);
     for (i = tb->first; i < n; i++) {
-        int tw = tab_width(tb, i, r->w - 8);
+        int tw = tab_width(tb, i, avail);
         int sel = (i == (int)tb->selected);
         int ty = r->y + (sel ? 0 : 2);
         int th = r->h - (sel ? 0 : 2);
         int text_y = ty + (th - fh) / 2;
-        if (x + tw > r->x + r->w - 2)
+        if (x + tw > limit)
             break;
         gfx_fill_rect(x, ty, tw, th, GFX_PAT_WHITE);
         gfx_frame_rect(x, ty, tw, th);
@@ -273,11 +308,17 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
         }
         x += tw + 2;
     }
+    if (tb->flags & UI_W_ADDABLE) {
+        gfx_rect_t ar;
+        tabs_add_rect(r, x, &ar);
+        if (ar.x + ar.w <= r->x + r->w - 1)
+            tabs_draw_add(&ar);
+    }
 }
 
 int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
 {
-    int i, x, n;
+    int i, x, n, limit, avail;
     if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
         return 0;
     n = tb->count;
@@ -290,23 +331,32 @@ int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
             tb->selected = (int16_t)((tb->selected + 1) % n);
         if (tb->selected < tb->first)
             tb->first = tb->selected;
-        return 1;
+        return UI_TABS_EV_SELECT;
     }
 
     if (ev->type != UI_EV_MOUSE_DOWN || !pt_in(r, ev->x, ev->y))
         return 0;
     x = r->x + 2;
+    if (tb->first < 0) tb->first = 0;
+    limit = tabs_right_limit(r, tb);
+    avail = limit - (r->x + 2);
     for (i = tb->first; i < n; i++) {
-        int tw = tab_width(tb, i, r->w - 8);
-        if (x + tw > r->x + r->w - 2)
+        int tw = tab_width(tb, i, avail);
+        if (x + tw > limit)
             break;
         if (ev->x >= x && ev->x < x + tw) {
             tb->selected = (int16_t)i;
             if ((tb->flags & UI_W_CLOSABLE) && ev->x >= x + tw - 14)
-                return 3; /* close request; selected is set to clicked tab */
-            return 1;
+                return UI_TABS_EV_CLOSE; /* close request; selected is set to clicked tab */
+            return UI_TABS_EV_SELECT;
         }
         x += tw + 2;
+    }
+    if (tb->flags & UI_W_ADDABLE) {
+        gfx_rect_t ar;
+        tabs_add_rect(r, x, &ar);
+        if (ar.x + ar.w <= r->x + r->w - 1 && pt_in(&ar, ev->x, ev->y))
+            return UI_TABS_EV_ADD;
     }
     return 0;
 }
@@ -541,4 +591,165 @@ int ui_w_pages_set(ui_pages_t *p, int idx)
         idx = p->count - 1;
     p->selected = (int16_t)idx;
     return p->selected;
+}
+
+/* ---- Tabbed sidebar (icon tabs + section title + optional accessory + list) ---- */
+
+static void tabside_zero_rects(ui_tabsidebar_t *ts)
+{
+    ts->tabs_r.x = ts->tabs_r.y = ts->tabs_r.w = ts->tabs_r.h = 0;
+    ts->label_r.x = ts->label_r.y = ts->label_r.w = ts->label_r.h = 0;
+    ts->extra_r.x = ts->extra_r.y = ts->extra_r.w = ts->extra_r.h = 0;
+    ts->list_r.x = ts->list_r.y = ts->list_r.w = ts->list_r.h = 0;
+}
+
+static int tabside_count(const ui_tabsidebar_t *ts)
+{
+    int n = ts ? (int)ts->count : 0;
+    if (n < 0)
+        n = 0;
+    if (n > UI_TABSIDE_MAX)
+        n = UI_TABSIDE_MAX;
+    return n;
+}
+
+static void tabside_draw_icon_btn(int x, int y, int w, int h, const gfx_icon_t *ic, int on)
+{
+    gfx_bitblt_req_t req;
+
+    if (w <= 0 || h <= 0)
+        return;
+    gfx_fill_rect(x, y, w, h, on ? GFX_PAT_BLACK : GFX_PAT_WHITE);
+    gfx_frame_rect(x, y, w, h);
+    if (!ic || !ic->bits || ic->w == 0 || ic->h == 0 || ic->stride == 0)
+        return;
+    req.src = ic->bits;
+    req.src_stride = ic->stride;
+    req.sx = 0;
+    req.sy = 0;
+    req.dx = (int16_t)(x + (w - (int)ic->w) / 2);
+    req.dy = (int16_t)(y + (h - (int)ic->h) / 2);
+    req.w = (int16_t)ic->w;
+    req.h = (int16_t)ic->h;
+    req.mode = on ? GFX_BLIT_BIC : GFX_BLIT_OR;
+    gfx_bitblt(&req);
+}
+
+void ui_w_tabsidebar_layout(const gfx_rect_t *r, ui_tabsidebar_t *ts)
+{
+    int y, extra, list_h;
+
+    if (!ts)
+        return;
+    tabside_zero_rects(ts);
+    if (!r || r->w <= 0 || r->h <= 0)
+        return;
+
+    ts->tabs_r.x = r->x;
+    ts->tabs_r.y = r->y;
+    ts->tabs_r.w = r->w;
+    ts->tabs_r.h = 22;
+    y = r->y + 22;
+
+    ts->label_r.x = r->x;
+    ts->label_r.y = (int16_t)y;
+    ts->label_r.w = r->w;
+    ts->label_r.h = 16;
+    y += 16;
+
+    extra = ts->extra_h;
+    if (extra < 0)
+        extra = 0;
+    if (extra > 0 && y + extra <= r->y + r->h) {
+        ts->extra_r.x = r->x;
+        ts->extra_r.y = (int16_t)y;
+        ts->extra_r.w = r->w;
+        ts->extra_r.h = (int16_t)extra;
+        y += extra;
+    }
+
+    list_h = r->y + r->h - y;
+    if (list_h < 0)
+        list_h = 0;
+    ts->list_r.x = r->x;
+    ts->list_r.y = (int16_t)y;
+    ts->list_r.w = r->w;
+    ts->list_r.h = (int16_t)list_h;
+}
+
+void ui_w_tabsidebar_draw(const gfx_rect_t *r, ui_tabsidebar_t *ts)
+{
+    int i, n, bw, sel, fh;
+    const char *title;
+
+    if (!r || !ts || r->w <= 0 || r->h <= 0)
+        return;
+    if (ts->tabs_r.w <= 0 || ts->list_r.w <= 0)
+        ui_w_tabsidebar_layout(r, ts);
+
+    gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
+
+    n = tabside_count(ts);
+    sel = ts->selected;
+    if (sel < 0 || sel >= n)
+        sel = 0;
+    if (n > 0 && ts->tabs_r.w > 0) {
+        bw = ts->tabs_r.w / n;
+        if (bw < 1)
+            bw = 1;
+        for (i = 0; i < n; i++) {
+            int bx = ts->tabs_r.x + i * bw + 1;
+            int by = ts->tabs_r.y + 2;
+            int bwid = bw - 2;
+            int bh = ts->tabs_r.h - 4;
+            const gfx_icon_t *ic = (ts->icons && ts->icons[i]) ? ts->icons[i] : NULL;
+            tabside_draw_icon_btn(bx, by, bwid, bh, ic, i == sel);
+        }
+        gfx_hline(ts->tabs_r.x, ts->tabs_r.y + ts->tabs_r.h - 1, ts->tabs_r.w);
+    }
+
+    title = (ts->labels && sel >= 0 && sel < n && ts->labels[sel]) ? ts->labels[sel] : "";
+    if (ts->label_r.w > 0 && ts->label_r.h > 0) {
+        fh = body_font_h();
+        gfx_fill_rect(ts->label_r.x, ts->label_r.y, ts->label_r.w, ts->label_r.h, GFX_PAT_WHITE);
+        draw_body(ts->label_r.x + 6, ts->label_r.y + (ts->label_r.h - fh) / 2,
+                  title, -1, GFX_TEXT_BOLD);
+        gfx_hline(ts->label_r.x, ts->label_r.y + ts->label_r.h - 1, ts->label_r.w);
+    }
+
+    if (ts->list && ts->list_r.w > 0 && ts->list_r.h > 0)
+        ui_w_list_draw(&ts->list_r, ts->list);
+}
+
+int ui_w_tabsidebar_event(const gfx_rect_t *r, ui_tabsidebar_t *ts, const ui_event_t *ev)
+{
+    int n, bw, m, lr;
+
+    if (!r || !ts || !ev)
+        return 0;
+    if (ts->tabs_r.w <= 0 || ts->list_r.w <= 0)
+        ui_w_tabsidebar_layout(r, ts);
+
+    n = tabside_count(ts);
+    if (ev->type == UI_EV_MOUSE_DOWN && n > 0 && pt_in(&ts->tabs_r, ev->x, ev->y)) {
+        bw = ts->tabs_r.w / n;
+        if (bw < 1)
+            bw = 1;
+        m = (ev->x - ts->tabs_r.x) / bw;
+        if (m < 0)
+            m = 0;
+        if (m >= n)
+            m = n - 1;
+        ts->selected = (int16_t)m;
+        return UI_TABSIDE_EV_TAB;
+    }
+
+    if (ts->list && ts->list_r.w > 0 && ts->list_r.h > 0) {
+        lr = ui_w_list_event(&ts->list_r, ts->list, ev);
+        if (lr == 2)
+            return UI_TABSIDE_EV_ACTIVATE;
+        if (lr > 0)
+            return UI_TABSIDE_EV_LIST;
+    }
+    return 0;
 }

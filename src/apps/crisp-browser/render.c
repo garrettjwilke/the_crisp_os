@@ -127,7 +127,6 @@ void render_compute_layout(void)
 
     if (g_br.prefs.bm_open && rem.w > BM_SIDEBAR_W_MIN + 100) {
         int sw = g_br.prefs.bm_w;
-        gfx_rect_t sb_rem;
 
         if (sw < BM_SIDEBAR_W_MIN) sw = BM_SIDEBAR_W_MIN;
         if (sw > BM_SIDEBAR_W_MAX) sw = BM_SIDEBAR_W_MAX;
@@ -140,14 +139,33 @@ void render_compute_layout(void)
         g_br.lay.sb_r = gfx_rect_split_left(&rem, sw, 0);
         g_br.lay.split_r = gfx_rect_split_left(&rem, 4, 0);
 
-        sb_rem = g_br.lay.sb_r;
-        g_br.lay.sb_tabs_r = gfx_rect_split_top(&sb_rem, 22, 0);
-        g_br.lay.sb_label_r = gfx_rect_split_top(&sb_rem, 16, 0);
-        if (g_br.prefs.sb_mode == SB_SESSIONS)
-            g_br.lay.sb_action_r = gfx_rect_split_top(&sb_rem, SB_SESS_BAR_H, 0);
-        else if (g_br.prefs.sb_mode == SB_SAVED)
-            g_br.lay.sb_search_r = gfx_rect_split_top(&sb_rem, SB_SEARCH_H, 0);
-        g_br.lay.sb_list_r = sb_rem;
+        {
+            static const gfx_icon_t *const mode_icons[3] = {
+                &crisp_icon_bookmark, &crisp_icon_files, &crisp_icon_database
+            };
+            static const char *const mode_titles[3] = {
+                "Bookmarks", "Sessions", "Saved Sites"
+            };
+            g_br.tabsb.icons = mode_icons;
+            g_br.tabsb.labels = mode_titles;
+            g_br.tabsb.count = 3;
+            g_br.tabsb.selected = (int16_t)g_br.prefs.sb_mode;
+            g_br.tabsb.list = &g_br.sb_list;
+            if (g_br.prefs.sb_mode == SB_SESSIONS)
+                g_br.tabsb.extra_h = SB_SESS_BAR_H;
+            else if (g_br.prefs.sb_mode == SB_SAVED)
+                g_br.tabsb.extra_h = SB_SEARCH_H;
+            else
+                g_br.tabsb.extra_h = 0;
+            ui_w_tabsidebar_layout(&g_br.lay.sb_r, &g_br.tabsb);
+            g_br.lay.sb_tabs_r = g_br.tabsb.tabs_r;
+            g_br.lay.sb_label_r = g_br.tabsb.label_r;
+            g_br.lay.sb_list_r = g_br.tabsb.list_r;
+            if (g_br.prefs.sb_mode == SB_SESSIONS)
+                g_br.lay.sb_action_r = g_br.tabsb.extra_r;
+            else if (g_br.prefs.sb_mode == SB_SAVED)
+                g_br.lay.sb_search_r = g_br.tabsb.extra_r;
+        }
     }
 
     g_br.lay.vscroll_r = gfx_rect_split_right(&rem, sbw, 0);
@@ -692,47 +710,12 @@ static void draw_toolbar_inner(void)
 
 static void draw_sidebar_inner(void)
 {
-    static const gfx_icon_t *const mode_icons[3] = {
-        &crisp_icon_bookmark, &crisp_icon_files, &crisp_icon_database
-    };
-    static const char *const mode_titles[3] = {
-        "Bookmarks", "Sessions", "Saved Sites"
-    };
-    int i, bw, mode;
-
     if (!g_br.prefs.bm_open || gfx_rect_empty(&g_br.lay.sb_r))
         return;
 
-    gfx_fill_rect(&g_br.lay.sb_r, GFX_PAT_WHITE);
-
-    /* Mode selector icon buttons */
-    bw = g_br.lay.sb_tabs_r.w / 3;
-    for (i = 0; i < 3; i++) {
-        gfx_rect_t br = {
-            (int16_t)(g_br.lay.sb_tabs_r.x + i * bw + 1),
-            (int16_t)(g_br.lay.sb_tabs_r.y + 2),
-            (int16_t)(bw - 2),
-            (int16_t)(g_br.lay.sb_tabs_r.h - 4)
-        };
-        ui_draw_icon_button(&br, mode_icons[i],
-                            (g_br.prefs.sb_mode == i) ? (UI_BUTTON_TOGGLE | UI_BUTTON_ON) : UI_BUTTON_TOGGLE);
-    }
-    gfx_hline(g_br.lay.sb_tabs_r.x, g_br.lay.sb_tabs_r.y + g_br.lay.sb_tabs_r.h - 1,
-              g_br.lay.sb_tabs_r.w);
-
-    /* Active section header label */
-    mode = g_br.prefs.sb_mode;
-    if (mode < 0 || mode > 2) mode = 0;
-    if (!gfx_rect_empty(&g_br.lay.sb_label_r)) {
-        const char *title = mode_titles[mode];
-        int ty = g_br.lay.sb_label_r.y + (g_br.lay.sb_label_r.h - g_br.body_fh) / 2;
-        gfx_fill_rect(&g_br.lay.sb_label_r, GFX_PAT_WHITE);
-        gfx_draw_text_ex(g_br.lay.sb_label_r.x + 6, ty, title, (int)strlen(title),
-                         UI_FONT_BODY, GFX_TEXT_BOLD);
-        gfx_hline(g_br.lay.sb_label_r.x,
-                  g_br.lay.sb_label_r.y + g_br.lay.sb_label_r.h - 1,
-                  g_br.lay.sb_label_r.w);
-    }
+    g_br.tabsb.selected = (int16_t)g_br.prefs.sb_mode;
+    g_br.tabsb.list = &g_br.sb_list;
+    ui_w_tabsidebar_draw(&g_br.lay.sb_r, &g_br.tabsb);
 
     if (g_br.prefs.sb_mode == SB_SESSIONS && !gfx_rect_empty(&g_br.lay.sb_action_r)) {
         gfx_rect_t br = gfx_rect_inset(&g_br.lay.sb_action_r, 3, 2);
@@ -750,7 +733,6 @@ static void draw_sidebar_inner(void)
         ui_w_textfield_draw(&sr, &g_br.sb_search_tf);
     }
 
-    ui_w_list_draw(&g_br.lay.sb_list_r, &g_br.sb_list);
     ui_w_split_draw(&g_br.lay.body_r, &g_br.split);
 }
 

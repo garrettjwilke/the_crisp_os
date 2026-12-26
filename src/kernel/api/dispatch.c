@@ -332,6 +332,18 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_w_tabs_event((const gfx_rect_t *)(uintptr_t)a1,
                                (ui_tabs_t *)(uintptr_t)a2,
                                (const ui_event_t *)(uintptr_t)a3);
+    case API_UI_W_TABSIDE_LAY:
+        ui_w_tabsidebar_layout((const gfx_rect_t *)(uintptr_t)a1,
+                               (ui_tabsidebar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TABSIDE_DR:
+        ui_w_tabsidebar_draw((const gfx_rect_t *)(uintptr_t)a1,
+                             (ui_tabsidebar_t *)(uintptr_t)a2);
+        return 0;
+    case API_UI_W_TABSIDE_EV:
+        return ui_w_tabsidebar_event((const gfx_rect_t *)(uintptr_t)a1,
+                                     (ui_tabsidebar_t *)(uintptr_t)a2,
+                                     (const ui_event_t *)(uintptr_t)a3);
     case API_UI_W_SPLIT_DR:
         ui_w_split_draw((const gfx_rect_t *)(uintptr_t)a1,
                         (const ui_split_t *)(uintptr_t)a2);
