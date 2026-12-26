@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 
 #define FILES_MAX 64
-#define PATH_MAX_F 120
+#define PATH_MAX_F 512
 #define SB_W 14
 
 enum { PL_HOME = 0, PL_ROOT, PL_MNT, PL_TRASH, PL_COUNT };
@@ -31,8 +31,8 @@ static const ui_sidebar_item_t g_places[] = {
 };
 
 typedef struct {
-    char name[28];
-    char label[28];
+    char name[256];
+    char label[256];
     uint16_t mode;
     uint32_t size;
     uint32_t mtime;
@@ -89,7 +89,7 @@ static int16_t g_drag_y0;
 static ui_scrollbar_t g_list_sb;
 static ui_breadcrumb_t g_bc;
 static const char *g_bc_parts[UI_CRUMB_MAX];
-static char g_bc_store[UI_CRUMB_MAX][28];
+static char g_bc_store[UI_CRUMB_MAX][256];
 static char g_bc_paths[UI_CRUMB_MAX][PATH_MAX_F];
 
 static void sync_sidebar(void);
@@ -109,6 +109,7 @@ enum {
     CMD_SELECT_ALL,
     CMD_VIEW_ICONS,
     CMD_VIEW_LIST,
+    CMD_VIEW_HIDDEN,
     CMD_SETTINGS
 };
 
@@ -135,13 +136,14 @@ static ui_menu_item_t g_view_items[] = {
     { CMD_VIEW_ICONS, UI_MI_CHECKED, "as Icons", 0, 0, 0, 0 },
     { CMD_VIEW_LIST,  0, "as List",  0, 0, 0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
+    { CMD_VIEW_HIDDEN, 0, "Show Hidden Files", 0, 0, 0, 0 },
     { CMD_SETTINGS,   0, "Settings...", 0, 0, 0, 0 }
 };
 
 static ui_menu_t g_menus[] = {
     { "File", g_file_items, 5 },
     { "Edit", g_edit_items, 8 },
-    { "View", g_view_items, 4 }
+    { "View", g_view_items, 5 }
 };
 
 static ui_menu_item_t g_ctx_items[] = {
@@ -153,7 +155,7 @@ static ui_menu_item_t g_ctx_items[] = {
 
 static void trash_dir(char *out, size_t cap)
 {
-    char data[96];
+    char data[512];
     crisp_xdg_data(data, sizeof(data));
     snprintf(out, cap, "%s/Trash", data);
 }
@@ -174,7 +176,7 @@ static void trash_info_dir(char *out, size_t cap)
 
 static void ensure_trash(void)
 {
-    char home[96], local[96], data[96], t[PATH_MAX_F], f[PATH_MAX_F], inf[PATH_MAX_F];
+    char home[512], local[512], data[512], t[PATH_MAX_F], f[PATH_MAX_F], inf[PATH_MAX_F];
     crisp_xdg_home(home, sizeof(home));
     snprintf(local, sizeof(local), "%s/.local", home);
     crisp_xdg_data(data, sizeof(data));
@@ -504,7 +506,11 @@ static void load_dir(void)
     if (!d)
         return;
     while ((ent = readdir(d)) != NULL && g_nents < FILES_MAX) {
-        if (ent->d_name[0] == '.')
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' ||
+             (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
+            continue;
+        if (!ui_show_hidden_files() && ui_name_is_hidden(ent->d_name))
             continue;
         strncpy(g_ents[g_nents].name, ent->d_name, sizeof(g_ents[0].name) - 1);
         g_ents[g_nents].name[sizeof(g_ents[0].name) - 1] = '\0';
@@ -525,7 +531,7 @@ static void load_dir(void)
 
 static void go_place(int idx)
 {
-    char home[96];
+    char home[512];
     g_sb.selected = (int16_t)idx;
     if (idx == PL_HOME) {
         crisp_xdg_home(home, sizeof(home));
@@ -544,7 +550,7 @@ static void go_place(int idx)
 
 static void sync_sidebar(void)
 {
-    char home[96], trash[PATH_MAX_F];
+    char home[512], trash[PATH_MAX_F];
 
     crisp_xdg_home(home, sizeof(home));
     trash_files_dir(trash, sizeof(trash));
@@ -722,6 +728,7 @@ static void refresh_menus(void)
     g_file_items[2].flags = ren_flag;
     g_view_items[0].flags = g_icon_view ? UI_MI_CHECKED : 0;
     g_view_items[1].flags = g_icon_view ? 0 : UI_MI_CHECKED;
+    g_view_items[3].flags = ui_show_hidden_files() ? UI_MI_CHECKED : 0;
     g_edit_items[5].flags = trash ? UI_MI_DISABLED : 0;
     g_edit_items[6].flags = trash ? 0 : UI_MI_DISABLED;
     g_edit_items[7].flags = trash ? 0 : UI_MI_DISABLED;
@@ -737,6 +744,7 @@ static void refresh_menus(void)
             ui_win_menu_set_item_flags(g_win, CMD_RENAME, ren_flag);
             ui_win_menu_set_item_flags(g_win, CMD_VIEW_ICONS, g_view_items[0].flags);
             ui_win_menu_set_item_flags(g_win, CMD_VIEW_LIST, g_view_items[1].flags);
+            ui_win_menu_set_item_flags(g_win, CMD_VIEW_HIDDEN, g_view_items[3].flags);
             ui_win_menu_set_item_flags(g_win, CMD_TRASH, g_edit_items[5].flags);
             ui_win_menu_set_item_flags(g_win, CMD_PUTBACK, g_edit_items[6].flags);
             ui_win_menu_set_item_flags(g_win, CMD_EMPTY, g_edit_items[7].flags);
@@ -1072,7 +1080,9 @@ static int copy_tree(const char *src, const char *dst)
         return -1;
     while ((ent = readdir(d)) != NULL) {
         char s[PATH_MAX_F], t[PATH_MAX_F];
-        if (ent->d_name[0] == '.')
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' ||
+             (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
             continue;
         join_path(s, sizeof(s), src, ent->d_name);
         join_path(t, sizeof(t), dst, ent->d_name);
@@ -1251,7 +1261,9 @@ static void empty_trash(void)
     if (d) {
         while ((ent = readdir(d)) != NULL) {
             char path[PATH_MAX_F];
-            if (ent->d_name[0] == '.')
+            if (ent->d_name[0] == '.' &&
+                (ent->d_name[1] == '\0' ||
+                 (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
                 continue;
             join_path(path, sizeof(path), files, ent->d_name);
             remove_tree(path);
@@ -1262,7 +1274,9 @@ static void empty_trash(void)
     if (d) {
         while ((ent = readdir(d)) != NULL) {
             char path[PATH_MAX_F];
-            if (ent->d_name[0] == '.')
+            if (ent->d_name[0] == '.' &&
+                (ent->d_name[1] == '\0' ||
+                 (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
                 continue;
             join_path(path, sizeof(path), inf, ent->d_name);
             unlink(path);
@@ -1274,7 +1288,7 @@ static void empty_trash(void)
 
 static void rename_sel(void)
 {
-    char name[28];
+    char name[256];
     char src[PATH_MAX_F], dst[PATH_MAX_F];
     int idx;
 
@@ -1517,6 +1531,10 @@ static void handle_menu(uint16_t id)
         files_prefs_save();
         refresh_menus();
         publish_panel_opts();
+    } else if (id == CMD_VIEW_HIDDEN) {
+        ui_set_show_hidden_files(!ui_show_hidden_files());
+        load_dir();
+        refresh_menus();
     } else if (id == CMD_SETTINGS) {
         files_settings_modal();
     }
@@ -1637,7 +1655,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (ev.type == UI_EV_OPEN) {
-            char arg[96];
+            char arg[512];
             ui_app_open_arg(arg, (int)sizeof(arg));
             apply_open_arg(arg);
             refresh_menus();

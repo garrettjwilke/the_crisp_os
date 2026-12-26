@@ -195,7 +195,7 @@ void font_scan_disk(void)
     g_disk_scanned = 1;
 
     while (g_slot_count < FONT_MAX && vfs_readdir("/etc/fonts", idx, &de) == 0) {
-        char path[64];
+        char path[VFS_MAX_PATH];
         cfnt_header_t hdr;
         int fd;
         int n;
@@ -273,7 +273,7 @@ static void evict_disk_cache(uint32_t needed, int protect_a, int protect_b)
 static bool load_disk_slot(int id, int active_pin_id)
 {
     font_slot_t *s = &g_slots[id];
-    char path[64];
+    char path[VFS_MAX_PATH];
     uint32_t adv_bytes = s->font.glyph_count;
     uint32_t adv_aligned = (adv_bytes + 1U) & ~1U;
     uint32_t bmp_bytes = (uint32_t)s->font.glyph_count *

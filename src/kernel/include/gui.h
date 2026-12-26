@@ -162,6 +162,8 @@ int      ui_is_busy_blocking(void);
 void     ui_vbl_busy_tick(void);
 int      ui_win_set_overflow(int win, int mode);
 int      ui_win_set_content_size(int win, int w, int h);
+int      ui_win_get_scroll(int win, int *x, int *y);
+int      ui_win_set_scroll(int win, int x, int y);
 int      ui_clip_set(const ui_clip_req_t *req);
 int      ui_clip_get(ui_clip_req_t *req);
 int      ui_clip_has(int mime);

@@ -2,28 +2,35 @@
  * the crisp filesystem (crispfs) — native tiny Unix filesystem for the crisp OS
  *
  * On-disk layout (big-endian 68k native, 512-byte blocks):
- *   Block 0:                  Superblock (magic "CRSPFS01")
+ *   Block 0:                  Superblock (magic "CRSPFS02")
  *   inode_bitmap_blk .. :     Inode allocation bitmap (1 bit per inode)
  *   block_bitmap_blk .. :     Data block allocation bitmap (1 bit per block)
  *   inode_table_blk  .. :     Inode array (64 bytes/inode, 8 inodes/block)
  *   data_start_blk   .. :     Data blocks (files & directories)
  *
  * Inode 1 is the root directory '/'.
- * Each inode supports 10 direct blocks (5 KB) + 1 single-indirect block (64 KB).
+ * Each inode supports 10 direct blocks + 1 single-indirect + 1 double-indirect
+ * + 1 triple-indirect. The triple-indirect pointer occupies the former unused
+ * uid/gid inode bytes, so existing CRSPFS02 volumes remain readable.
+ * Directory entries are variable-length records that never span a 512-byte block.
  */
 #include "crisp.h"
 #include "vfs.h"
 #include "proc.h"
 #include "kstring.h"
 
-#define CRISPFS_MAGIC       "CRSPFS01"
+#define CRISPFS_MAGIC       "CRSPFS02"
 #define CRISPFS_DIRECT      10
 #define CRISPFS_INODES_BLK  8   /* 512 / 64 */
-#define CRISPFS_DIRENTS_BLK 16  /* 512 / 32 */
 #define CRISPFS_PTRS_BLK    128 /* 512 / 4 */
+#define CRISPFS_DIRENT_HDR  6
+#define CRISPFS_DIRENT_MIN  8
+#define CRISPFS_DINDIR_LB   (CRISPFS_PTRS_BLK * CRISPFS_PTRS_BLK)
+#define CRISPFS_TINDIR_LB   (CRISPFS_DINDIR_LB * CRISPFS_PTRS_BLK)
+#define CRISPFS_MAX_LBLK    (CRISPFS_DIRECT + CRISPFS_PTRS_BLK + CRISPFS_DINDIR_LB + CRISPFS_TINDIR_LB)
 
 typedef struct {
-    char     magic[8];          /* "CRSPFS01" */
+    char     magic[8];          /* "CRSPFS02" */
     uint32_t total_blocks;
     uint32_t inode_count;
     uint32_t inode_bitmap_blk;
@@ -37,25 +44,18 @@ typedef struct {
 typedef struct {
     uint16_t mode;
     uint16_t links;
-    uint16_t uid;
-    uint16_t gid;
+    uint32_t tindirect;
     uint32_t size;
     uint32_t mtime;
     uint32_t direct[CRISPFS_DIRECT];
     uint32_t indirect;
-    uint32_t reserved;
+    uint32_t dindirect;
 } crisp_inode_t; /* 64 bytes */
-
-typedef struct {
-    uint16_t ino;
-    uint8_t  type;
-    uint8_t  name_len;
-    char     name[28];
-} crisp_dirent_t; /* 32 bytes */
 
 typedef struct {
     blk_dev_t  *dev;
     crisp_sb_t  sb;
+    int         sb_dirty;
 } crisp_state_t;
 
 #define CRISPFS_MAX_MOUNTS  4
@@ -64,15 +64,29 @@ static crisp_state_t g_crisp_states[CRISPFS_MAX_MOUNTS];
 static bool          g_crisp_used[CRISPFS_MAX_MOUNTS];
 static uint8_t       g_sec_buf[512];
 static uint8_t       g_ind_buf[512];
+static uint8_t       g_dind_buf[512];
+static uint8_t       g_tind_buf[512];
 static uint8_t       g_ino_buf[512];
 static blk_dev_t    *g_ino_dev;
 static uint32_t      g_ino_blk;
+static uint8_t       g_bm_cache[512];
+static uint32_t      g_bm_cache_blk;
+static int           g_bm_cache_valid;
+static int           g_bm_cache_dirty;
+static uint32_t      g_fresh_blk;
 
 static int sb_sync(crisp_state_t *st)
 {
     kmemset(g_sec_buf, 0, 512);
     kmemcpy(g_sec_buf, &st->sb, sizeof(st->sb));
+    st->sb_dirty = 0;
     return blk_write(st->dev, 0, 1, g_sec_buf);
+}
+
+static void sb_mark(crisp_state_t *st)
+{
+    if (st)
+        st->sb_dirty = 1;
 }
 
 static int inode_cache_load(crisp_state_t *st, uint32_t blk)
@@ -115,23 +129,56 @@ static int write_inode(crisp_state_t *st, uint32_t ino, const crisp_inode_t *in)
     return blk_write(st->dev, blk, 1, g_ino_buf);
 }
 
+static void bm_cache_flush(crisp_state_t *st)
+{
+    if (g_bm_cache_valid && g_bm_cache_dirty) {
+        blk_write(st->dev, g_bm_cache_blk, 1, g_bm_cache);
+        g_bm_cache_dirty = 0;
+    }
+}
+
+static int bm_cache_load(crisp_state_t *st, uint32_t blk)
+{
+    if (g_bm_cache_valid && g_bm_cache_blk == blk)
+        return 0;
+    bm_cache_flush(st);
+    if (blk_read(st->dev, blk, 1, g_bm_cache) != 0) {
+        g_bm_cache_valid = 0;
+        return -1;
+    }
+    g_bm_cache_blk = blk;
+    g_bm_cache_valid = 1;
+    g_bm_cache_dirty = 0;
+    return 0;
+}
+
+static int sb_flush(crisp_state_t *st)
+{
+    if (!st)
+        return -1;
+    bm_cache_flush(st);
+    if (!st->sb_dirty)
+        return 0;
+    return sb_sync(st);
+}
+
 static uint32_t alloc_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t max_bits, uint32_t min_bit)
 {
     uint32_t bm_blks = (max_bits + 4095U) / 4096U;
     for (uint32_t b = 0; b < bm_blks; b++) {
-        if (blk_read(st->dev, bm_start + b, 1, g_sec_buf) != 0)
+        uint32_t blk = bm_start + b;
+        if (bm_cache_load(st, blk) != 0)
             return 0;
         for (uint32_t byte = 0; byte < 512; byte++) {
-            if (g_sec_buf[byte] == 0xFF)
+            if (g_bm_cache[byte] == 0xFF)
                 continue;
             for (uint32_t bit = 0; bit < 8; bit++) {
                 uint32_t idx = b * 4096U + byte * 8U + bit;
                 if (idx < min_bit || idx >= max_bits)
                     continue;
-                if (!(g_sec_buf[byte] & (1U << bit))) {
-                    g_sec_buf[byte] |= (uint8_t)(1U << bit);
-                    if (blk_write(st->dev, bm_start + b, 1, g_sec_buf) != 0)
-                        return 0;
+                if (!(g_bm_cache[byte] & (1U << bit))) {
+                    g_bm_cache[byte] |= (uint8_t)(1U << bit);
+                    g_bm_cache_dirty = 1;
                     return idx;
                 }
             }
@@ -145,10 +192,12 @@ static void free_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t idx)
     uint32_t b = idx / 4096U;
     uint32_t byte = (idx % 4096U) / 8U;
     uint32_t bit = idx % 8U;
-    if (blk_read(st->dev, bm_start + b, 1, g_sec_buf) != 0)
+    uint32_t blk = bm_start + b;
+
+    if (bm_cache_load(st, blk) != 0)
         return;
-    g_sec_buf[byte] &= (uint8_t)~(1U << bit);
-    blk_write(st->dev, bm_start + b, 1, g_sec_buf);
+    g_bm_cache[byte] &= (uint8_t)~(1U << bit);
+    g_bm_cache_dirty = 1;
 }
 
 static uint32_t alloc_block(crisp_state_t *st)
@@ -158,11 +207,27 @@ static uint32_t alloc_block(crisp_state_t *st)
     if (blk) {
         if (st->sb.free_blocks > 0)
             st->sb.free_blocks--;
-        sb_sync(st);
-        kmemset(g_sec_buf, 0, 512);
-        blk_write(st->dev, blk, 1, g_sec_buf);
+        sb_mark(st);
+        g_fresh_blk = blk;
     }
     return blk;
+}
+
+static int read_block_or_fresh(crisp_state_t *st, uint32_t blk, void *buf)
+{
+    if (blk != 0 && blk == g_fresh_blk) {
+        kmemset(buf, 0, 512);
+        return 0;
+    }
+    return blk_read(st->dev, blk, 1, buf);
+}
+
+static int write_block(crisp_state_t *st, uint32_t blk, const void *buf)
+{
+    int r = blk_write(st->dev, blk, 1, buf);
+    if (blk == g_fresh_blk)
+        g_fresh_blk = 0;
+    return r;
 }
 
 static void free_block(crisp_state_t *st, uint32_t blk)
@@ -171,7 +236,17 @@ static void free_block(crisp_state_t *st, uint32_t blk)
         return;
     free_bitmap_bit(st, st->sb.block_bitmap_blk, blk);
     st->sb.free_blocks++;
-    sb_sync(st);
+}
+
+static void bulk_free_begin(void)
+{
+    g_bm_cache_valid = 0;
+    g_bm_cache_dirty = 0;
+}
+
+static void bulk_free_end(crisp_state_t *st)
+{
+    sb_flush(st);
 }
 
 static uint32_t alloc_inode(crisp_state_t *st)
@@ -182,7 +257,7 @@ static uint32_t alloc_inode(crisp_state_t *st)
         return 0;
     if (st->sb.free_inodes > 0)
         st->sb.free_inodes--;
-    sb_sync(st);
+    sb_mark(st);
     return idx + 1U; /* 1-based inode number */
 }
 
@@ -192,7 +267,74 @@ static void free_inode(crisp_state_t *st, uint32_t ino)
         return;
     free_bitmap_bit(st, st->sb.inode_bitmap_blk, ino - 1U);
     st->sb.free_inodes++;
-    sb_sync(st);
+    sb_mark(st);
+}
+
+static uint16_t dir_rd16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static void dir_wr16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static uint16_t dirent_need(uint8_t name_len)
+{
+    uint16_t n = (uint16_t)(CRISPFS_DIRENT_HDR + name_len);
+    return (uint16_t)((n + 1U) & ~1U);
+}
+
+static int dirent_valid(const uint8_t *blk, uint32_t off, uint16_t *rec_len)
+{
+    uint16_t rl;
+    uint8_t nlen;
+    if (off + CRISPFS_DIRENT_HDR > 512U)
+        return 0;
+    rl = dir_rd16(blk + off);
+    if (rl == 0)
+        return 0;
+    if (rl < CRISPFS_DIRENT_MIN || (rl & 1U) || off + rl > 512U)
+        return -1;
+    nlen = blk[off + 5];
+    if (dir_rd16(blk + off + 2) != 0) {
+        if (nlen == 0 || (uint16_t)(CRISPFS_DIRENT_HDR + nlen) > rl)
+            return -1;
+    } else if (nlen != 0 && (uint16_t)(CRISPFS_DIRENT_HDR + nlen) > rl) {
+        return -1;
+    }
+    *rec_len = rl;
+    return 1;
+}
+
+static int dirent_name_eq(const uint8_t *blk, uint32_t off, const char *want)
+{
+    uint8_t nlen = blk[off + 5];
+    size_t wlen = kstrlen(want);
+    if (wlen != nlen)
+        return 0;
+    return kmemcmp(blk + off + 6, want, nlen) == 0;
+}
+
+static void dirent_copy_name(char *out, const uint8_t *blk, uint32_t off)
+{
+    uint8_t nlen = blk[off + 5];
+    kmemcpy(out, blk + off + 6, nlen);
+    out[nlen] = '\0';
+}
+
+static void dirent_write(uint8_t *blk, uint32_t off, uint16_t rec_len,
+                         uint16_t ino, uint8_t type, const char *name, uint8_t name_len)
+{
+    dir_wr16(blk + off, rec_len);
+    dir_wr16(blk + off + 2, ino);
+    blk[off + 4] = type;
+    blk[off + 5] = name_len;
+    kmemset(blk + off + CRISPFS_DIRENT_HDR, 0, rec_len - CRISPFS_DIRENT_HDR);
+    if (name && name_len)
+        kmemcpy(blk + off + CRISPFS_DIRENT_HDR, name, name_len);
 }
 
 static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t lblk, bool allocate)
@@ -204,31 +346,175 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
     }
 
     lblk -= CRISPFS_DIRECT;
-    if (lblk >= CRISPFS_PTRS_BLK)
+    if (lblk < CRISPFS_PTRS_BLK) {
+        if (in->indirect == 0) {
+            if (!allocate)
+                return 0;
+            in->indirect = alloc_block(st);
+            if (in->indirect == 0)
+                return 0;
+        }
+
+        if (read_block_or_fresh(st, in->indirect, g_ind_buf) != 0)
+            return 0;
+        uint32_t *ptrs = (uint32_t *)g_ind_buf;
+        if (ptrs[lblk] == 0 && allocate) {
+            uint32_t nb = alloc_block(st);
+            if (nb == 0)
+                return 0;
+            ptrs[lblk] = nb;
+            write_block(st, in->indirect, g_ind_buf);
+        }
+        return ptrs[lblk];
+    }
+
+    lblk -= CRISPFS_PTRS_BLK;
+    if (lblk < CRISPFS_DINDIR_LB) {
+        if (in->dindirect == 0) {
+            if (!allocate)
+                return 0;
+            in->dindirect = alloc_block(st);
+            if (in->dindirect == 0)
+                return 0;
+        }
+
+        if (read_block_or_fresh(st, in->dindirect, g_dind_buf) != 0)
+            return 0;
+        uint32_t *dptrs = (uint32_t *)g_dind_buf;
+        uint32_t i1 = lblk / CRISPFS_PTRS_BLK;
+        uint32_t i2 = lblk % CRISPFS_PTRS_BLK;
+        if (dptrs[i1] == 0) {
+            if (!allocate)
+                return 0;
+            uint32_t ib = alloc_block(st);
+            if (ib == 0)
+                return 0;
+            dptrs[i1] = ib;
+            write_block(st, in->dindirect, g_dind_buf);
+        }
+
+        if (read_block_or_fresh(st, dptrs[i1], g_ind_buf) != 0)
+            return 0;
+        uint32_t *ptrs = (uint32_t *)g_ind_buf;
+        if (ptrs[i2] == 0 && allocate) {
+            uint32_t nb = alloc_block(st);
+            if (nb == 0)
+                return 0;
+            ptrs[i2] = nb;
+            write_block(st, dptrs[i1], g_ind_buf);
+        }
+        return ptrs[i2];
+    }
+
+    lblk -= CRISPFS_DINDIR_LB;
+    if (lblk >= CRISPFS_TINDIR_LB)
         return 0;
 
-    if (in->indirect == 0) {
+    if (in->tindirect == 0) {
         if (!allocate)
             return 0;
-        in->indirect = alloc_block(st);
-        if (in->indirect == 0)
+        in->tindirect = alloc_block(st);
+        if (in->tindirect == 0)
             return 0;
     }
 
-    if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
+    if (read_block_or_fresh(st, in->tindirect, g_tind_buf) != 0)
+        return 0;
+    uint32_t *tptrs = (uint32_t *)g_tind_buf;
+    uint32_t i0 = lblk / CRISPFS_DINDIR_LB;
+    uint32_t rem = lblk % CRISPFS_DINDIR_LB;
+    uint32_t i1 = rem / CRISPFS_PTRS_BLK;
+    uint32_t i2 = rem % CRISPFS_PTRS_BLK;
+    if (tptrs[i0] == 0) {
+        if (!allocate)
+            return 0;
+        uint32_t db = alloc_block(st);
+        if (db == 0)
+            return 0;
+        tptrs[i0] = db;
+        write_block(st, in->tindirect, g_tind_buf);
+    }
+
+    if (read_block_or_fresh(st, tptrs[i0], g_dind_buf) != 0)
+        return 0;
+    uint32_t *dptrs = (uint32_t *)g_dind_buf;
+    if (dptrs[i1] == 0) {
+        if (!allocate)
+            return 0;
+        uint32_t ib = alloc_block(st);
+        if (ib == 0)
+            return 0;
+        dptrs[i1] = ib;
+        write_block(st, tptrs[i0], g_dind_buf);
+    }
+
+    if (read_block_or_fresh(st, dptrs[i1], g_ind_buf) != 0)
         return 0;
     uint32_t *ptrs = (uint32_t *)g_ind_buf;
-    if (ptrs[lblk] == 0 && allocate) {
+    if (ptrs[i2] == 0 && allocate) {
         uint32_t nb = alloc_block(st);
         if (nb == 0)
             return 0;
-        if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
-            return 0;
-        ptrs = (uint32_t *)g_ind_buf;
-        ptrs[lblk] = nb;
-        blk_write(st->dev, in->indirect, 1, g_ind_buf);
+        ptrs[i2] = nb;
+        write_block(st, dptrs[i1], g_ind_buf);
     }
-    return ptrs[lblk];
+    return ptrs[i2];
+}
+
+static void inode_clear_block(crisp_state_t *st, crisp_inode_t *in, uint32_t lblk)
+{
+    if (lblk < CRISPFS_DIRECT) {
+        in->direct[lblk] = 0;
+        return;
+    }
+    lblk -= CRISPFS_DIRECT;
+    if (lblk < CRISPFS_PTRS_BLK) {
+        if (!in->indirect)
+            return;
+        if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
+            return;
+        ((uint32_t *)g_ind_buf)[lblk] = 0;
+        blk_write(st->dev, in->indirect, 1, g_ind_buf);
+        return;
+    }
+    lblk -= CRISPFS_PTRS_BLK;
+    if (lblk < CRISPFS_DINDIR_LB) {
+        if (!in->dindirect)
+            return;
+        if (blk_read(st->dev, in->dindirect, 1, g_dind_buf) != 0)
+            return;
+        uint32_t i1 = lblk / CRISPFS_PTRS_BLK;
+        uint32_t i2 = lblk % CRISPFS_PTRS_BLK;
+        uint32_t ib = ((uint32_t *)g_dind_buf)[i1];
+        if (!ib)
+            return;
+        if (blk_read(st->dev, ib, 1, g_ind_buf) != 0)
+            return;
+        ((uint32_t *)g_ind_buf)[i2] = 0;
+        blk_write(st->dev, ib, 1, g_ind_buf);
+        return;
+    }
+    lblk -= CRISPFS_DINDIR_LB;
+    if (lblk >= CRISPFS_TINDIR_LB || !in->tindirect)
+        return;
+    if (blk_read(st->dev, in->tindirect, 1, g_tind_buf) != 0)
+        return;
+    uint32_t i0 = lblk / CRISPFS_DINDIR_LB;
+    uint32_t rem = lblk % CRISPFS_DINDIR_LB;
+    uint32_t db = ((uint32_t *)g_tind_buf)[i0];
+    if (!db)
+        return;
+    if (blk_read(st->dev, db, 1, g_dind_buf) != 0)
+        return;
+    uint32_t i1 = rem / CRISPFS_PTRS_BLK;
+    uint32_t i2 = rem % CRISPFS_PTRS_BLK;
+    uint32_t ib = ((uint32_t *)g_dind_buf)[i1];
+    if (!ib)
+        return;
+    if (blk_read(st->dev, ib, 1, g_ind_buf) != 0)
+        return;
+    ((uint32_t *)g_ind_buf)[i2] = 0;
+    blk_write(st->dev, ib, 1, g_ind_buf);
 }
 
 static int dir_lookup_in(crisp_state_t *st, uint32_t dir_ino, const char *name, uint32_t *out_ino)
@@ -240,16 +526,19 @@ static int dir_lookup_in(crisp_state_t *st, uint32_t dir_ino, const char *name, 
     uint32_t nblks = (dir.size + 511U) / 512U;
     for (uint32_t b = 0; b < nblks; b++) {
         uint32_t pblk = inode_get_block(st, &dir, b, false);
+        uint32_t off = 0;
         if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
             continue;
-        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
-            if (ents[i].ino == 0)
-                continue;
-            if (kstrcmp(ents[i].name, name) == 0) {
-                *out_ino = ents[i].ino;
+        while (off < 512U) {
+            uint16_t rec_len = 0;
+            int vr = dirent_valid(g_sec_buf, off, &rec_len);
+            if (vr <= 0)
+                break;
+            if (dir_rd16(g_sec_buf + off + 2) != 0 && dirent_name_eq(g_sec_buf, off, name)) {
+                *out_ino = dir_rd16(g_sec_buf + off + 2);
                 return 0;
             }
+            off += rec_len;
         }
     }
     return -1;
@@ -374,33 +663,75 @@ static int split_parent(crisp_state_t *st, const char *rel, uint32_t *parent_ino
 static int dir_add_entry(crisp_state_t *st, uint32_t dir_ino, const char *name, uint32_t child_ino, uint8_t type)
 {
     crisp_inode_t dir;
+    size_t nlen;
+    uint16_t need;
     if (read_inode(st, dir_ino, &dir) != 0 || !S_ISDIR(dir.mode))
         return -1;
+    nlen = kstrlen(name);
+    if (nlen == 0 || nlen > 255U)
+        return -1;
+    need = dirent_need((uint8_t)nlen);
 
     uint32_t nblks = (dir.size + 511U) / 512U;
-    for (uint32_t b = 0; b <= nblks; b++) {
-        uint32_t pblk = inode_get_block(st, &dir, b, true);
-        if (!pblk)
-            return -1;
-        if (b == nblks) {
-            dir.size = (b + 1U) * 512U;
-            write_inode(st, dir_ino, &dir);
-        }
-        if (blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
-            return -1;
-        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
-            if (ents[i].ino == 0) {
-                ents[i].ino = (uint16_t)child_ino;
-                ents[i].type = type;
-                ents[i].name_len = (uint8_t)kstrlen(name);
-                kmemset(ents[i].name, 0, sizeof(ents[i].name));
-                kstrncpy(ents[i].name, name, sizeof(ents[i].name) - 1);
+    for (uint32_t b = 0; b < nblks; b++) {
+        uint32_t pblk = inode_get_block(st, &dir, b, false);
+        uint32_t off = 0;
+        if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
+            continue;
+        while (off < 512U) {
+            uint16_t rec_len = 0;
+            uint16_t slot_ino;
+            int vr = dirent_valid(g_sec_buf, off, &rec_len);
+            if (vr < 0)
+                break;
+            if (vr == 0) {
+                uint16_t remain = (uint16_t)(512U - off);
+                if (remain >= need) {
+                    uint16_t used = need;
+                    if ((uint16_t)(remain - need) < CRISPFS_DIRENT_MIN)
+                        used = remain;
+                    dirent_write(g_sec_buf, off, used, (uint16_t)child_ino, type, name, (uint8_t)nlen);
+                    if (used < remain)
+                        dirent_write(g_sec_buf, off + used, (uint16_t)(remain - used), 0, 0, NULL, 0);
+                    return blk_write(st->dev, pblk, 1, g_sec_buf);
+                }
+                break;
+            }
+            slot_ino = dir_rd16(g_sec_buf + off + 2);
+            if (slot_ino == 0 && rec_len >= need) {
+                uint16_t leftover = (uint16_t)(rec_len - need);
+                uint16_t used = need;
+                if (leftover < CRISPFS_DIRENT_MIN)
+                    used = rec_len;
+                dirent_write(g_sec_buf, off, used, (uint16_t)child_ino, type, name, (uint8_t)nlen);
+                if (used < rec_len)
+                    dirent_write(g_sec_buf, off + used, leftover, 0, 0, NULL, 0);
                 return blk_write(st->dev, pblk, 1, g_sec_buf);
             }
+            off += rec_len;
         }
     }
-    return -1;
+
+    {
+        uint32_t pblk = inode_get_block(st, &dir, nblks, true);
+        uint16_t used = need;
+        if (!pblk)
+            return -1;
+        dir.size = (nblks + 1U) * 512U;
+        if (write_inode(st, dir_ino, &dir) != 0)
+            return -1;
+        if (read_block_or_fresh(st, pblk, g_sec_buf) != 0)
+            return -1;
+        if ((uint16_t)(512U - need) < CRISPFS_DIRENT_MIN)
+            used = 512;
+        dirent_write(g_sec_buf, 0, used, (uint16_t)child_ino, type, name, (uint8_t)nlen);
+        if (used < 512U)
+            dirent_write(g_sec_buf, used, (uint16_t)(512U - used), 0, 0, NULL, 0);
+        if (write_block(st, pblk, g_sec_buf) != 0)
+            return -1;
+        sb_flush(st);
+        return 0;
+    }
 }
 
 static int crispfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
@@ -427,6 +758,7 @@ static int crispfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     g_crisp_used[slot] = true;
     g_crisp_states[slot].dev = dev;
     g_crisp_states[slot].sb = *sb;
+    g_crisp_states[slot].sb_dirty = 0;
     mnt->fs_data = &g_crisp_states[slot];
     return 0;
 }
@@ -436,6 +768,7 @@ static int crispfs_umount(vfs_mount_t *mnt)
     crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
     if (!st)
         return 0;
+    sb_flush(st);
     for (int i = 0; i < CRISPFS_MAX_MOUNTS; i++) {
         if (&g_crisp_states[i] == st) {
             g_crisp_used[i] = false;
@@ -480,30 +813,35 @@ static int crispfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vf
     uint32_t nblks = (dir.size + 511U) / 512U;
     for (uint32_t b = 0; b < nblks; b++) {
         uint32_t pblk = inode_get_block(st, &dir, b, false);
+        uint32_t off = 0;
         if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
             continue;
-        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
-            if (ents[i].ino == 0)
-                continue;
-            if (seen == index) {
-                uint32_t child_ino = ents[i].ino;
-                kstrncpy(out->name, ents[i].name, VFS_MAX_NAME - 1);
-                out->name[VFS_MAX_NAME - 1] = '\0';
-                out->ino = child_ino;
-                crisp_inode_t child;
-                if (read_inode(st, child_ino, &child) == 0) {
-                    out->mode = child.mode;
-                    out->size = child.size;
-                    out->mtime = child.mtime;
-                } else {
-                    out->mode = S_IFREG | 0644U;
-                    out->size = 0;
-                    out->mtime = 0;
+        while (off < 512U) {
+            uint16_t rec_len = 0;
+            uint16_t child_ino;
+            int vr = dirent_valid(g_sec_buf, off, &rec_len);
+            if (vr <= 0)
+                break;
+            child_ino = dir_rd16(g_sec_buf + off + 2);
+            if (child_ino != 0) {
+                if (seen == index) {
+                    crisp_inode_t child;
+                    dirent_copy_name(out->name, g_sec_buf, off);
+                    out->ino = child_ino;
+                    if (read_inode(st, child_ino, &child) == 0) {
+                        out->mode = child.mode;
+                        out->size = child.size;
+                        out->mtime = child.mtime;
+                    } else {
+                        out->mode = S_IFREG | 0644U;
+                        out->size = 0;
+                        out->mtime = 0;
+                    }
+                    return 0;
                 }
-                return 0;
+                seen++;
             }
-            seen++;
+            off += rec_len;
         }
     }
     return -1;
@@ -526,49 +864,122 @@ static int crispfs_readdir_batch(vfs_mount_t *mnt, const char *rel, uint32_t sta
     uint32_t nblks = (dir.size + 511U) / 512U;
     for (uint32_t b = 0; b < nblks && got < max_count; b++) {
         uint32_t pblk = inode_get_block(st, &dir, b, false);
-        crisp_dirent_t *ents;
         if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
             continue;
-        ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK && got < max_count; i++) {
-            if (ents[i].ino == 0)
-                continue;
-            if (seen >= start_index) {
-                vfs_dirent_t *dst = &out[got++];
-                crisp_inode_t child;
-                kstrncpy(dst->name, ents[i].name, VFS_MAX_NAME - 1);
-                dst->name[VFS_MAX_NAME - 1] = '\0';
-                dst->ino = ents[i].ino;
-                if (read_inode(st, ents[i].ino, &child) == 0) {
-                    dst->mode = child.mode;
-                    dst->size = child.size;
-                    dst->mtime = child.mtime;
-                } else {
-                    dst->mode = (ents[i].type == 2) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
-                    dst->size = 0;
-                    dst->mtime = 0;
+        {
+            uint32_t off = 0;
+            while (off < 512U && got < max_count) {
+                uint16_t rec_len = 0;
+                uint16_t child_ino;
+                int vr = dirent_valid(g_sec_buf, off, &rec_len);
+                if (vr <= 0)
+                    break;
+                child_ino = dir_rd16(g_sec_buf + off + 2);
+                if (child_ino != 0) {
+                    if (seen >= start_index) {
+                        vfs_dirent_t *dst = &out[got++];
+                        crisp_inode_t child;
+                        dirent_copy_name(dst->name, g_sec_buf, off);
+                        dst->ino = child_ino;
+                        if (read_inode(st, child_ino, &child) == 0) {
+                            dst->mode = child.mode;
+                            dst->size = child.size;
+                            dst->mtime = child.mtime;
+                        } else {
+                            dst->mode = (g_sec_buf[off + 4] == 2) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
+                            dst->size = 0;
+                            dst->mtime = 0;
+                        }
+                    }
+                    seen++;
                 }
+                off += rec_len;
             }
-            seen++;
         }
     }
     return (int)got;
 }
 
 static uint32_t inode_lookup_block_cached(crisp_state_t *st, const crisp_inode_t *in,
-                                          uint32_t lblk, bool *ind_loaded)
+                                          uint32_t lblk, bool *ind_loaded, uint32_t *ind_blk,
+                                          bool *dind_loaded, uint32_t *dind_blk,
+                                          bool *tind_loaded)
 {
     if (lblk < CRISPFS_DIRECT)
         return in->direct[lblk];
     lblk -= CRISPFS_DIRECT;
-    if (lblk >= CRISPFS_PTRS_BLK || in->indirect == 0)
-        return 0;
-    if (!*ind_loaded) {
-        if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
+    if (lblk < CRISPFS_PTRS_BLK) {
+        if (in->indirect == 0)
             return 0;
-        *ind_loaded = true;
+        if (!*ind_loaded || *ind_blk != in->indirect) {
+            if (blk_read(st->dev, in->indirect, 1, g_ind_buf) != 0)
+                return 0;
+            *ind_loaded = true;
+            *ind_blk = in->indirect;
+        }
+        return ((const uint32_t *)g_ind_buf)[lblk];
     }
-    return ((const uint32_t *)g_ind_buf)[lblk];
+    lblk -= CRISPFS_PTRS_BLK;
+    if (lblk < CRISPFS_DINDIR_LB) {
+        if (in->dindirect == 0)
+            return 0;
+        if (!*dind_loaded || *dind_blk != in->dindirect) {
+            if (blk_read(st->dev, in->dindirect, 1, g_dind_buf) != 0)
+                return 0;
+            *dind_loaded = true;
+            *dind_blk = in->dindirect;
+        }
+        {
+            uint32_t i1 = lblk / CRISPFS_PTRS_BLK;
+            uint32_t i2 = lblk % CRISPFS_PTRS_BLK;
+            uint32_t ib = ((const uint32_t *)g_dind_buf)[i1];
+            if (!ib)
+                return 0;
+            if (!*ind_loaded || *ind_blk != ib) {
+                if (blk_read(st->dev, ib, 1, g_ind_buf) != 0)
+                    return 0;
+                *ind_loaded = true;
+                *ind_blk = ib;
+            }
+            return ((const uint32_t *)g_ind_buf)[i2];
+        }
+    }
+    lblk -= CRISPFS_DINDIR_LB;
+    if (lblk >= CRISPFS_TINDIR_LB || in->tindirect == 0)
+        return 0;
+    if (!*tind_loaded) {
+        if (blk_read(st->dev, in->tindirect, 1, g_tind_buf) != 0)
+            return 0;
+        *tind_loaded = true;
+    }
+    {
+        uint32_t i0 = lblk / CRISPFS_DINDIR_LB;
+        uint32_t rem = lblk % CRISPFS_DINDIR_LB;
+        uint32_t db = ((const uint32_t *)g_tind_buf)[i0];
+        uint32_t i1;
+        uint32_t i2;
+        uint32_t ib;
+        if (!db)
+            return 0;
+        if (!*dind_loaded || *dind_blk != db) {
+            if (blk_read(st->dev, db, 1, g_dind_buf) != 0)
+                return 0;
+            *dind_loaded = true;
+            *dind_blk = db;
+        }
+        i1 = rem / CRISPFS_PTRS_BLK;
+        i2 = rem % CRISPFS_PTRS_BLK;
+        ib = ((const uint32_t *)g_dind_buf)[i1];
+        if (!ib)
+            return 0;
+        if (!*ind_loaded || *ind_blk != ib) {
+            if (blk_read(st->dev, ib, 1, g_ind_buf) != 0)
+                return 0;
+            *ind_loaded = true;
+            *ind_blk = ib;
+        }
+        return ((const uint32_t *)g_ind_buf)[i2];
+    }
 }
 
 static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
@@ -586,6 +997,10 @@ static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *b
     uint8_t *dst = (uint8_t *)buf;
     uint32_t done = 0;
     bool ind_loaded = false;
+    bool dind_loaded = false;
+    bool tind_loaded = false;
+    uint32_t ind_blk = 0;
+    uint32_t dind_blk = 0;
 
     while (done < len) {
         uint32_t pos = offset + done;
@@ -595,14 +1010,14 @@ static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *b
 
         /* Fast path: coalesce contiguous full-sector reads directly into dst */
         if (boff == 0 && rem >= 512U) {
-            uint32_t first_pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded);
+            uint32_t first_pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded, &ind_blk, &dind_loaded, &dind_blk, &tind_loaded);
             if (first_pblk != 0) {
                 uint32_t max_run = rem >> 9;
                 if (max_run > 32U)
                     max_run = 32U;
                 uint32_t run = 1U;
                 while (run < max_run) {
-                    uint32_t next_pblk = inode_lookup_block_cached(st, &in, lblk + run, &ind_loaded);
+                    uint32_t next_pblk = inode_lookup_block_cached(st, &in, lblk + run, &ind_loaded, &ind_blk, &dind_loaded, &dind_blk, &tind_loaded);
                     if (next_pblk != first_pblk + run)
                         break;
                     run++;
@@ -618,7 +1033,7 @@ static int crispfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *b
         if (chunk > rem)
             chunk = rem;
 
-        uint32_t pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded);
+        uint32_t pblk = inode_lookup_block_cached(st, &in, lblk, &ind_loaded, &ind_blk, &dind_loaded, &dind_blk, &tind_loaded);
         if (pblk == 0) {
             kmemset(dst + done, 0, chunk);
         } else {
@@ -644,29 +1059,133 @@ static int crispfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const 
         uint32_t pos = offset + done;
         uint32_t lblk = pos >> 9;
         uint32_t boff = pos & 511U;
-        uint32_t chunk = 512U - boff;
-        if (chunk > len - done)
-            chunk = len - done;
+        uint32_t rem = len - done;
 
-        uint32_t pblk = inode_get_block(st, &in, lblk, true);
-        if (pblk == 0)
-            break;
-
-        if (boff != 0 || chunk != 512U) {
-            if (blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
+        /* Fast path: coalesce contiguous full-sector writes. */
+        if (boff == 0 && rem >= 512U) {
+            uint32_t first_pblk = inode_get_block(st, &in, lblk, true);
+            uint32_t max_run, run;
+            if (first_pblk == 0)
                 break;
+            max_run = rem >> 9;
+            if (max_run > 32U)
+                max_run = 32U;
+            run = 1U;
+            while (run < max_run) {
+                uint32_t next_pblk = inode_get_block(st, &in, lblk + run, true);
+                if (next_pblk != first_pblk + run)
+                    break;
+                run++;
+            }
+            if (blk_write(st->dev, first_pblk, run, src + done) != 0)
+                break;
+            if (g_fresh_blk >= first_pblk && g_fresh_blk < first_pblk + run)
+                g_fresh_blk = 0;
+            done += run << 9;
+            continue;
         }
-        kmemcpy(g_sec_buf + boff, src + done, chunk);
-        if (blk_write(st->dev, pblk, 1, g_sec_buf) != 0)
-            break;
-        done += chunk;
+
+        {
+            uint32_t chunk = 512U - boff;
+            uint32_t pblk;
+            if (chunk > rem)
+                chunk = rem;
+            pblk = inode_get_block(st, &in, lblk, true);
+            if (pblk == 0)
+                break;
+            if (read_block_or_fresh(st, pblk, g_sec_buf) != 0)
+                break;
+            kmemcpy(g_sec_buf + boff, src + done, chunk);
+            if (write_block(st, pblk, g_sec_buf) != 0)
+                break;
+            done += chunk;
+        }
     }
 
     if (offset + done > in.size)
         in.size = offset + done;
     in.mtime = via_get_seconds();
     write_inode(st, ino, &in);
+    sb_mark(st);
+    bm_cache_flush(st);
     return (int)done;
+}
+
+static void free_ind_all(crisp_state_t *st, uint32_t ib)
+{
+    uint32_t i;
+    if (!ib)
+        return;
+    if (blk_read(st->dev, ib, 1, g_ind_buf) == 0) {
+        const uint32_t *ptrs = (const uint32_t *)g_ind_buf;
+        for (i = 0; i < CRISPFS_PTRS_BLK; i++) {
+            if (ptrs[i])
+                free_block(st, ptrs[i]);
+        }
+    }
+    free_block(st, ib);
+}
+
+static void free_dind_all(crisp_state_t *st, uint32_t dind)
+{
+    uint32_t i;
+    if (!dind)
+        return;
+    if (blk_read(st->dev, dind, 1, g_dind_buf) == 0) {
+        for (i = 0; i < CRISPFS_PTRS_BLK; i++) {
+            uint32_t ib = ((const uint32_t *)g_dind_buf)[i];
+            if (ib)
+                free_ind_all(st, ib);
+        }
+    }
+    free_block(st, dind);
+}
+
+static void free_tind_all(crisp_state_t *st, uint32_t tind)
+{
+    uint32_t i;
+    if (!tind)
+        return;
+    if (blk_read(st->dev, tind, 1, g_tind_buf) == 0) {
+        for (i = 0; i < CRISPFS_PTRS_BLK; i++) {
+            uint32_t db = ((const uint32_t *)g_tind_buf)[i];
+            if (db)
+                free_dind_all(st, db);
+        }
+    }
+    free_block(st, tind);
+}
+
+static void free_dind_tree(crisp_state_t *st, uint32_t dind)
+{
+    uint32_t copy[CRISPFS_PTRS_BLK];
+    uint32_t i;
+    if (!dind)
+        return;
+    if (blk_read(st->dev, dind, 1, g_dind_buf) == 0) {
+        kmemcpy(copy, g_dind_buf, sizeof(copy));
+        for (i = 0; i < CRISPFS_PTRS_BLK; i++) {
+            if (copy[i])
+                free_block(st, copy[i]);
+        }
+    }
+    free_block(st, dind);
+}
+
+static void free_tind_tree(crisp_state_t *st, uint32_t tind)
+{
+    uint32_t copy[CRISPFS_PTRS_BLK];
+    uint32_t i;
+    if (!tind)
+        return;
+    if (blk_read(st->dev, tind, 1, g_tind_buf) == 0) {
+        kmemcpy(copy, g_tind_buf, sizeof(copy));
+        for (i = 0; i < CRISPFS_PTRS_BLK; i++) {
+            if (copy[i])
+                free_dind_tree(st, copy[i]);
+        }
+    }
+    free_block(st, tind);
 }
 
 static int crispfs_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
@@ -676,28 +1195,149 @@ static int crispfs_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
     if (read_inode(st, ino, &in) != 0)
         return -1;
 
-    if (new_size == 0) {
-        for (int i = 0; i < CRISPFS_DIRECT; i++) {
-            if (in.direct[i]) {
-                free_block(st, in.direct[i]);
-                in.direct[i] = 0;
-            }
-        }
-        if (in.indirect) {
-            if (blk_read(st->dev, in.indirect, 1, g_ind_buf) == 0) {
-                uint32_t *ptrs = (uint32_t *)g_ind_buf;
-                for (int i = 0; i < CRISPFS_PTRS_BLK; i++) {
-                    if (ptrs[i])
-                        free_block(st, ptrs[i]);
+    if (new_size < in.size) {
+        uint32_t keep = (new_size + 511U) / 512U;
+        uint32_t old_n = (in.size + 511U) / 512U;
+        uint32_t lblk;
+        if (old_n > CRISPFS_MAX_LBLK)
+            old_n = CRISPFS_MAX_LBLK;
+        if (new_size == 0) {
+            bulk_free_begin();
+            for (lblk = 0; lblk < CRISPFS_DIRECT; lblk++) {
+                if (in.direct[lblk]) {
+                    free_block(st, in.direct[lblk]);
+                    in.direct[lblk] = 0;
                 }
             }
-            free_block(st, in.indirect);
-            in.indirect = 0;
+            if (in.indirect) {
+                free_ind_all(st, in.indirect);
+                in.indirect = 0;
+            }
+            if (in.dindirect) {
+                free_dind_all(st, in.dindirect);
+                in.dindirect = 0;
+            }
+            if (in.tindirect) {
+                free_tind_all(st, in.tindirect);
+                in.tindirect = 0;
+            }
+            bulk_free_end(st);
+            in.size = 0;
+            in.mtime = via_get_seconds();
+            return write_inode(st, ino, &in);
+        }
+        for (lblk = keep; lblk < old_n; lblk++) {
+            uint32_t pblk = inode_get_block(st, &in, lblk, false);
+            if (pblk)
+                free_block(st, pblk);
+            inode_clear_block(st, &in, lblk);
+        }
+        if (keep <= CRISPFS_DIRECT) {
+            if (in.indirect) {
+                free_block(st, in.indirect);
+                in.indirect = 0;
+            }
+            if (in.dindirect) {
+                free_dind_tree(st, in.dindirect);
+                in.dindirect = 0;
+            }
+            if (in.tindirect) {
+                free_tind_tree(st, in.tindirect);
+                in.tindirect = 0;
+            }
+        } else if (keep <= CRISPFS_DIRECT + CRISPFS_PTRS_BLK) {
+            if (in.dindirect) {
+                free_dind_tree(st, in.dindirect);
+                in.dindirect = 0;
+            }
+            if (in.tindirect) {
+                free_tind_tree(st, in.tindirect);
+                in.tindirect = 0;
+            }
+        } else if (keep <= CRISPFS_DIRECT + CRISPFS_PTRS_BLK + CRISPFS_DINDIR_LB) {
+            if (in.dindirect) {
+                uint32_t first_drop = keep - CRISPFS_DIRECT - CRISPFS_PTRS_BLK;
+                uint32_t first_i1 = (first_drop + CRISPFS_PTRS_BLK - 1U) / CRISPFS_PTRS_BLK;
+                if (blk_read(st->dev, in.dindirect, 1, g_dind_buf) == 0) {
+                    uint32_t copy[CRISPFS_PTRS_BLK];
+                    uint32_t i;
+                    int dirty = 0;
+                    kmemcpy(copy, g_dind_buf, sizeof(copy));
+                    for (i = first_i1; i < CRISPFS_PTRS_BLK; i++) {
+                        if (copy[i]) {
+                            free_block(st, copy[i]);
+                            copy[i] = 0;
+                            dirty = 1;
+                        }
+                    }
+                    if (dirty) {
+                        kmemcpy(g_dind_buf, copy, sizeof(copy));
+                        blk_write(st->dev, in.dindirect, 1, g_dind_buf);
+                    }
+                }
+            }
+            if (in.tindirect) {
+                free_tind_tree(st, in.tindirect);
+                in.tindirect = 0;
+            }
+        } else if (in.tindirect) {
+            uint32_t first_drop = keep - CRISPFS_DIRECT - CRISPFS_PTRS_BLK - CRISPFS_DINDIR_LB;
+            uint32_t i0 = first_drop / CRISPFS_DINDIR_LB;
+            uint32_t rem = first_drop % CRISPFS_DINDIR_LB;
+            uint32_t first_full = rem ? (i0 + 1U) : i0;
+            if (blk_read(st->dev, in.tindirect, 1, g_tind_buf) == 0) {
+                uint32_t tcopy[CRISPFS_PTRS_BLK];
+                uint32_t i;
+                int tdirty = 0;
+                kmemcpy(tcopy, g_tind_buf, sizeof(tcopy));
+                if (rem && tcopy[i0]) {
+                    uint32_t first_i1 = (rem + CRISPFS_PTRS_BLK - 1U) / CRISPFS_PTRS_BLK;
+                    if (blk_read(st->dev, tcopy[i0], 1, g_dind_buf) == 0) {
+                        uint32_t dcopy[CRISPFS_PTRS_BLK];
+                        uint32_t j;
+                        int ddirty = 0;
+                        kmemcpy(dcopy, g_dind_buf, sizeof(dcopy));
+                        for (j = first_i1; j < CRISPFS_PTRS_BLK; j++) {
+                            if (dcopy[j]) {
+                                free_block(st, dcopy[j]);
+                                dcopy[j] = 0;
+                                ddirty = 1;
+                            }
+                        }
+                        if (ddirty) {
+                            kmemcpy(g_dind_buf, dcopy, sizeof(dcopy));
+                            blk_write(st->dev, tcopy[i0], 1, g_dind_buf);
+                        }
+                    }
+                }
+                for (i = first_full; i < CRISPFS_PTRS_BLK; i++) {
+                    if (tcopy[i]) {
+                        free_dind_tree(st, tcopy[i]);
+                        tcopy[i] = 0;
+                        tdirty = 1;
+                    }
+                }
+                if (tdirty) {
+                    kmemcpy(g_tind_buf, tcopy, sizeof(tcopy));
+                    blk_write(st->dev, in.tindirect, 1, g_tind_buf);
+                }
+            }
+        }
+        if (new_size > 0 && (new_size & 511U) != 0) {
+            uint32_t last = keep - 1U;
+            uint32_t pblk = inode_get_block(st, &in, last, false);
+            if (pblk && blk_read(st->dev, pblk, 1, g_sec_buf) == 0) {
+                kmemset(g_sec_buf + (new_size & 511U), 0, 512U - (new_size & 511U));
+                blk_write(st->dev, pblk, 1, g_sec_buf);
+            }
         }
     }
     in.size = new_size;
     in.mtime = via_get_seconds();
-    return write_inode(st, ino, &in);
+    if (write_inode(st, ino, &in) != 0)
+        return -1;
+    sb_flush(st);
+    return 0;
 }
 
 static int crispfs_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t *out_ino)
@@ -729,6 +1369,8 @@ static int crispfs_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint
         dir_add_entry(st, ino, "..", parent_ino, 2);
     }
 
+    sb_flush(st);
+
     if (dir_add_entry(st, parent_ino, leaf, ino, S_ISDIR(mode) ? 2 : 1) != 0)
         return -1;
 
@@ -748,14 +1390,19 @@ static int dir_remove_entry(crisp_state_t *st, uint32_t parent_ino, const char *
         uint32_t pblk = inode_get_block(st, &dir, b, false);
         if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
             continue;
-        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
-            if (ents[i].ino != 0 && kstrcmp(ents[i].name, leaf) == 0) {
+        uint32_t off = 0;
+        while (off < 512U) {
+            uint16_t rec_len = 0;
+            int vr = dirent_valid(g_sec_buf, off, &rec_len);
+            if (vr <= 0)
+                break;
+            if (dir_rd16(g_sec_buf + off + 2) != 0 && dirent_name_eq(g_sec_buf, off, leaf)) {
                 if (out_ino)
-                    *out_ino = ents[i].ino;
-                ents[i].ino = 0;
+                    *out_ino = dir_rd16(g_sec_buf + off + 2);
+                dir_wr16(g_sec_buf + off + 2, 0);
                 return blk_write(st->dev, pblk, 1, g_sec_buf);
             }
+            off += rec_len;
         }
     }
     return -1;
@@ -783,6 +1430,7 @@ static int crispfs_unlink(vfs_mount_t *mnt, const char *rel)
         return -1;
     crispfs_truncate(mnt, target_ino, 0);
     free_inode(st, target_ino);
+    sb_flush(st);
     return 0;
 }
 
@@ -796,13 +1444,17 @@ static int dir_is_empty(crisp_state_t *st, uint32_t dir_ino)
         uint32_t pblk = inode_get_block(st, &dir, b, false);
         if (!pblk || blk_read(st->dev, pblk, 1, g_sec_buf) != 0)
             continue;
-        crisp_dirent_t *ents = (crisp_dirent_t *)g_sec_buf;
-        for (int i = 0; i < CRISPFS_DIRENTS_BLK; i++) {
-            if (ents[i].ino == 0)
-                continue;
-            if (kstrcmp(ents[i].name, ".") == 0 || kstrcmp(ents[i].name, "..") == 0)
-                continue;
-            return 0;
+        uint32_t off = 0;
+        while (off < 512U) {
+            uint16_t rec_len = 0;
+            int vr = dirent_valid(g_sec_buf, off, &rec_len);
+            if (vr <= 0)
+                break;
+            if (dir_rd16(g_sec_buf + off + 2) != 0 &&
+                !dirent_name_eq(g_sec_buf, off, ".") &&
+                !dirent_name_eq(g_sec_buf, off, ".."))
+                return 0;
+            off += rec_len;
         }
     }
     return 1;
@@ -827,6 +1479,7 @@ static int crispfs_rmdir(vfs_mount_t *mnt, const char *rel)
         return -1;
     crispfs_truncate(mnt, target_ino, 0);
     free_inode(st, target_ino);
+    sb_flush(st);
     return 0;
 }
 
@@ -866,6 +1519,7 @@ static int crispfs_rename(vfs_mount_t *mnt, const char *old_rel, const char *new
         return -1;
     if (dir_remove_entry(st, old_parent, old_leaf, NULL) != 0)
         return -1;
+    sb_flush(st);
     return 0;
 }
 
@@ -1070,6 +1724,23 @@ static int op_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
     return r;
 }
 
+static int crispfs_sync(vfs_mount_t *mnt)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    if (!st)
+        return 0;
+    return sb_flush(st);
+}
+
+static int op_sync(vfs_mount_t *mnt)
+{
+    int r;
+    preempt_disable();
+    r = crispfs_sync(mnt);
+    preempt_enable();
+    return r;
+}
+
 const fs_ops_t crispfs_ops = {
     .name     = "crispfs",
     .mount    = op_mount,
@@ -1088,4 +1759,5 @@ const fs_ops_t crispfs_ops = {
     .symlink  = op_symlink,
     .readlink = op_readlink,
     .statfs   = op_statfs,
+    .sync     = op_sync,
 };

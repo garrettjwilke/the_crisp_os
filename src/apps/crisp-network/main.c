@@ -26,14 +26,14 @@ static void path_join(char *out, size_t cap, const char *rel)
 
 static void ensure_dirs(void)
 {
-    char dir[128];
+    char dir[512];
     path_join(dir, sizeof(dir), "network");
     crisp_config_mkdirs(dir);
 }
 
 static void write_active_wifi(const char *ssid, const char *key)
 {
-    char path[128], body[192];
+    char path[512], body[192];
     path_join(path, sizeof(path), "network/wifi");
     snprintf(body, sizeof(body),
              "# BlueSCSI Wi-Fi (active network)\nssid=%s\nkey=%s\nauto=%s\n",
@@ -44,7 +44,7 @@ static void write_active_wifi(const char *ssid, const char *key)
 
 static void save_networks(void)
 {
-    char path[128];
+    char path[512];
     path_join(path, sizeof(path), "network/networks");
     FILE *fp = fopen(path, "w");
     if (!fp)
@@ -73,7 +73,7 @@ static int find_ssid(const char *ssid)
 
 static void import_legacy_wifi(void)
 {
-    char path[128], ssid[64], key[64], autov[16];
+    char path[512], ssid[64], key[64], autov[16];
     path_join(path, sizeof(path), "network/wifi");
     if (crisp_config_get(path, "ssid", ssid, sizeof(ssid)) != 0 || !ssid[0])
         return;
@@ -90,7 +90,7 @@ static void import_legacy_wifi(void)
 
 static void load_networks(void)
 {
-    char path[128], tmp[16];
+    char path[512], tmp[16];
     memset(g_nets, 0, sizeof(g_nets));
     g_nnets = 0;
     g_active = -1;
@@ -326,7 +326,7 @@ static void write_iface_kv(const char *method, const char *address,
                            const char *netmask, const char *gateway,
                            const char *dns, int auto_up)
 {
-    char path[128], body[256];
+    char path[512], body[256];
     path_join(path, sizeof(path), "network/interfaces");
     snprintf(body, sizeof(body),
              "# the crisp network interface config\n"
@@ -343,7 +343,7 @@ static void write_iface_kv(const char *method, const char *address,
 
 static void menu_iface(void)
 {
-    char path[128];
+    char path[512];
     char method[16], address[32], netmask[32], gateway[32], dns[32], autov[16];
     path_join(path, sizeof(path), "network/interfaces");
     strcpy(method, "dhcp");

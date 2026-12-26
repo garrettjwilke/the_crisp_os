@@ -458,8 +458,13 @@ int vfs_close(int fd)
         g_fds[fd].refs--;
         return 0;
     }
-    g_fds[fd].used = false;
-    g_fds[fd].refs = 0;
+    {
+        vfs_mount_t *mnt = g_fds[fd].mnt;
+        g_fds[fd].used = false;
+        g_fds[fd].refs = 0;
+        if (mnt && mnt->ops && mnt->ops->sync)
+            mnt->ops->sync(mnt);
+    }
     return 0;
 }
 

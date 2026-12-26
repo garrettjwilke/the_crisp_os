@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  13
+#define CRISP_API_VERSION  14
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -178,6 +178,8 @@
 #define API_UI_BUSY_BEGIN       163
 #define API_UI_BUSY_END         164
 #define API_UI_BUSY_UPDATE      165
+#define API_UI_WIN_GET_SCROLL   166
+#define API_UI_WIN_SET_SCROLL   167
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0

@@ -282,6 +282,10 @@ $(OBJROOT)/src/api/asm_str.o: src/api/asm_str.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/asm_fast.o: src/api/asm_fast.S | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
 $(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c $(wildcard src/api/include/*.h) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -306,7 +310,7 @@ $(OBJROOT)/src/api/xdg_libc.o: src/api/xdg_libc.c src/api/include/crisp_xdg.h | 
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gui.h | $(OBJROOT)
+$(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gui.h src/api/include/crisp_config.h src/api/include/crisp_xdg.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
@@ -318,12 +322,39 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
+EPUBREADER_CORE := \
+	ports/nugbook/src/bookio.c \
+	ports/nugbook/src/inflate.c \
+	ports/nugbook/src/zipread.c \
+	ports/nugbook/src/epub.c \
+	ports/nugbook/src/layout.c \
+	ports/nugbook/src/epubtrim.c
+
 .SECONDEXPANSION:
+$(OBJROOT)/bin/epubReader: src/apps/epubReader/main.c src/apps/epubReader/help.md $(EPUBREADER_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/epubReader $(OBJROOT)/ports/nugbook
+	@set -e; \
+	objs=""; \
+	$(CC) $(APP_CFLAGS) -Iports/nugbook/src -c src/apps/epubReader/main.c -o $(OBJROOT)/src/apps/epubReader/main.o; \
+	objs="$$objs $(OBJROOT)/src/apps/epubReader/main.o"; \
+	for s in $(EPUBREADER_CORE); do \
+		o=$(OBJROOT)/ports/nugbook/$$(basename $$s .c).o; \
+		$(CC) $(APP_CFLAGS) -O2 -fomit-frame-pointer -Wno-error -Iports/nugbook/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/apps/epubReader/epubReader.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/epubReader/epubReader.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/epubReader/epubReader.elf $@ --flags 1 --stack 32768
+
 $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
 	@set -e; \
@@ -339,7 +370,7 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard sr
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor epubReader,$*),32768,8192)
 
 # ---- Third-party ports (ports/<name>/) ----
 
@@ -412,15 +443,19 @@ $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68
 		--dsk $(DISK_DSK) \
 		--hda $(DISK_HDA)
 
-# Dedicated home disk: created ONLY if missing so OS rebuilds never wipe user data!
+# Dedicated home disk: keep user data unless the volume is still CRSPFS01.
 $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
-	@if [ ! -f "$(HOME_HDA)" ]; then \
-		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 16384 --inodes 1024 --empty; \
+	@magic=""; \
+	if [ -f "$(HOME_HDA)" ]; then magic=$$(dd if="$(HOME_HDA)" bs=8 count=1 2>/dev/null); fi; \
+	if [ ! -f "$(HOME_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
+		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty; \
 	fi
 
-# Optional apps disk (SCSI ID 1 -> /apps). Created only if missing.
+# Optional apps disk (SCSI ID 1 -> /apps). Recreate when missing or still CRSPFS01.
 $(APPS_HDA): scripts/mkcrispfs.py | $(BUILD)
-	@if [ ! -f "$(APPS_HDA)" ]; then \
+	@magic=""; \
+	if [ -f "$(APPS_HDA)" ]; then magic=$$(dd if="$(APPS_HDA)" bs=8 count=1 2>/dev/null); fi; \
+	if [ ! -f "$(APPS_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
 		python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty; \
 	fi
 

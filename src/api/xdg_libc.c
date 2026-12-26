@@ -30,7 +30,7 @@ int crisp_xdg_home(char *out, size_t cap)
 
 int crisp_xdg_config(char *out, size_t cap)
 {
-    char home[96];
+    char home[512];
     const char *v = getenv("XDG_CONFIG_HOME");
     if (!out || cap == 0)
         return -1;
@@ -45,7 +45,7 @@ int crisp_xdg_config(char *out, size_t cap)
 
 int crisp_xdg_data(char *out, size_t cap)
 {
-    char home[96];
+    char home[512];
     const char *v = getenv("XDG_DATA_HOME");
     if (!out || cap == 0)
         return -1;
@@ -60,7 +60,7 @@ int crisp_xdg_data(char *out, size_t cap)
 
 int crisp_xdg_cache(char *out, size_t cap)
 {
-    char home[96];
+    char home[512];
     const char *v = getenv("XDG_CACHE_HOME");
     if (!out || cap == 0)
         return -1;
@@ -75,7 +75,7 @@ int crisp_xdg_cache(char *out, size_t cap)
 
 int crisp_xdg_bin(char *out, size_t cap)
 {
-    char home[96];
+    char home[512];
     if (!out || cap == 0)
         return -1;
     crisp_xdg_home(home, sizeof(home));
@@ -136,6 +136,8 @@ int mime_type_for_path(const char *path, char *out, size_t cap)
         snprintf(out, cap, "text/x-shellscript");
     else if (strcmp(ext, ".conf") == 0)
         snprintf(out, cap, "text/plain");
+    else if (strcmp(ext, ".epub") == 0)
+        snprintf(out, cap, "application/epub+zip");
     else
         snprintf(out, cap, "application/octet-stream");
     return 0;
@@ -144,7 +146,7 @@ int mime_type_for_path(const char *path, char *out, size_t cap)
 static int lookup_assoc(const char *file, const char *mime, char *out, size_t cap)
 {
     FILE *fp;
-    char line[128];
+    char line[512];
     size_t mlen;
     if (!file || !mime || !out)
         return -1;
@@ -181,7 +183,7 @@ static int lookup_assoc(const char *file, const char *mime, char *out, size_t ca
 
 int mime_default_app(const char *mime, char *out, size_t cap)
 {
-    char user[128];
+    char user[512];
     if (!mime || !out || cap == 0)
         return -1;
     out[0] = '\0';
@@ -196,7 +198,7 @@ int mime_default_app(const char *mime, char *out, size_t cap)
 int crisp_open_file(const char *path)
 {
     char mime[48];
-    char app[96];
+    char app[512];
     char *argv[3];
 
     if (!path)

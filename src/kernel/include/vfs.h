@@ -9,8 +9,8 @@
 #include <stdbool.h>
 #include "blk.h"
 
-#define VFS_MAX_PATH     128
-#define VFS_MAX_NAME     28
+#define VFS_MAX_PATH     512
+#define VFS_MAX_NAME     256
 #define VFS_MAX_MOUNTS   6
 #define VFS_MAX_FDS      48
 
@@ -87,6 +87,7 @@ typedef struct fs_ops {
     int (*symlink)(struct vfs_mount *mnt, const char *target, const char *rel_path);
     int (*readlink)(struct vfs_mount *mnt, const char *rel_path, char *buf, uint32_t cap);
     int (*statfs)(struct vfs_mount *mnt, vfs_statfs_t *out);
+    int (*sync)(struct vfs_mount *mnt);
 } fs_ops_t;
 
 typedef struct vfs_mount {

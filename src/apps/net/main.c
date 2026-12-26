@@ -12,7 +12,7 @@ static void cfg_paths(char *iface, char *wifi, size_t cap)
 
 static void ensure_defaults(void)
 {
-    char iface[128], wifi[128], dir[128];
+    char iface[512], wifi[512], dir[512];
     cfg_paths(iface, wifi, sizeof(iface));
     crisp_config_path("network", dir, sizeof(dir));
     crisp_config_mkdirs(dir);
@@ -66,7 +66,7 @@ static int wifi_auto_join(void)
     net_info(&inf);
     if (!inf.wifi)
         return 0;
-    char wifi[128], ssid[64], key[64], autov[16];
+    char wifi[512], ssid[64], key[64], autov[16];
     crisp_config_path("network/wifi", wifi, sizeof(wifi));
     if (crisp_config_get(wifi, "auto", autov, sizeof(autov)) == 0 &&
         strcmp(autov, "join") != 0)
@@ -94,7 +94,7 @@ static int net_up(int auto_only)
         return auto_only ? 0 : 1;
     }
 
-    char iface[128], method[16], autov[16];
+    char iface[512], method[16], autov[16];
     char address[32], netmask[32], gateway[32], dns[32];
     crisp_config_path("network/interfaces", iface, sizeof(iface));
     crisp_config_get(iface, "auto", autov, sizeof(autov));
@@ -175,7 +175,7 @@ static int wifi_join_cmd(int argc, char **argv)
     ensure_defaults();
     const char *ssid = argv[3];
     const char *key = (argc >= 5) ? argv[4] : "";
-    char wifi[128], body[192];
+    char wifi[512], body[192];
     crisp_config_path("network/wifi", wifi, sizeof(wifi));
     snprintf(body, sizeof(body),
              "# BlueSCSI Wi-Fi\nssid=%s\nkey=%s\nauto=join\n", ssid, key);

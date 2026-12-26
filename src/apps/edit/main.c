@@ -28,7 +28,7 @@ static int   g_cx = 0, g_cy = 0;
 static int   g_row_off = 0;
 static int   g_rows = 24, g_cols = 64;
 static int   g_dirty = 0;
-static char  g_filename[128];
+static char  g_filename[512];
 static char  g_status[64];
 
 static void load_file(const char *path)

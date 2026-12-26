@@ -179,6 +179,61 @@ static void free_heap_blk(heap_blk_t *b)
     }
 }
 
+static uint32_t usable_size(void *ptr)
+{
+    uintptr_t p = (uintptr_t)ptr;
+
+    if (p >= (uintptr_t)g_slab64 && p < (uintptr_t)(g_slab64 + SLAB64_COUNT)) {
+        for (int i = 0; i < SLAB64_COUNT; i++) {
+            if (g_slab64[i].used && g_slab64[i].data == (uint8_t *)ptr)
+                return 64U;
+        }
+        return 0;
+    }
+    if (p >= (uintptr_t)g_slab128 && p < (uintptr_t)(g_slab128 + SLAB128_COUNT)) {
+        for (int i = 0; i < SLAB128_COUNT; i++) {
+            if (g_slab128[i].used && g_slab128[i].data == (uint8_t *)ptr)
+                return 128U;
+        }
+        return 0;
+    }
+
+    heap_blk_t *b = ((heap_blk_t *)ptr) - 1;
+    if (b->magic != BLK_MAGIC || !b->used || b->size < 4U)
+        return 0;
+    return b->size - 4U;
+}
+
+void *krealloc_pid(void *ptr, uint32_t size, uint16_t pid)
+{
+    uint32_t old;
+    void *np;
+
+    if (!ptr)
+        return kmalloc_pid(size, pid);
+    if (size == 0) {
+        kfree(ptr);
+        return NULL;
+    }
+
+    {
+        uint16_t sr = irq_save();
+        old = usable_size(ptr);
+        irq_restore(sr);
+    }
+    if (old == 0)
+        return NULL;
+    if (size <= old)
+        return ptr;
+
+    np = kmalloc_pid(size, pid);
+    if (!np)
+        return NULL;
+    kmemcpy(np, ptr, old);
+    kfree(ptr);
+    return np;
+}
+
 void kfree(void *ptr)
 {
     if (!ptr)

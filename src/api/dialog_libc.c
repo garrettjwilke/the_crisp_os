@@ -5,7 +5,54 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "crisp_gui.h"
+#include "crisp_config.h"
+#include "crisp_xdg.h"
+
+#define DLG_MAX_ENTS 64
+#define DLG_SB_W     14
+
+static int g_show_hidden = -1;
+static char dlg_names[DLG_MAX_ENTS][256];
+static char dlg_labels[DLG_MAX_ENTS][258];
+static uint16_t dlg_modes[DLG_MAX_ENTS];
+static const char *dlg_items[DLG_MAX_ENTS];
+
+int ui_name_is_hidden(const char *name)
+{
+    return name && name[0] == '.' && name[1] != '\0' &&
+           !(name[1] == '.' && name[2] == '\0');
+}
+
+static void hidden_load(void)
+{
+    char path[512];
+    char val[8];
+
+    if (g_show_hidden >= 0)
+        return;
+    g_show_hidden = 0;
+    if (crisp_config_path("ui", path, sizeof(path)) == 0 &&
+        crisp_config_get(path, "show_hidden", val, sizeof(val)) == 0)
+        g_show_hidden = (val[0] == '1') ? 1 : 0;
+}
+
+int ui_show_hidden_files(void)
+{
+    hidden_load();
+    return g_show_hidden;
+}
+
+void ui_set_show_hidden_files(int show)
+{
+    char path[512];
+
+    hidden_load();
+    g_show_hidden = show ? 1 : 0;
+    if (crisp_config_path("ui", path, sizeof(path)) == 0)
+        crisp_config_set(path, "show_hidden", g_show_hidden ? "1" : "0");
+}
 
 static void dlg_center(ui_win_desc_t *d, int w, int h)
 {
@@ -44,7 +91,7 @@ static void dlg_btns(const gfx_rect_t *c, gfx_rect_t *ok, gfx_rect_t *cancel, in
 }
 
 static void file_layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *tf_r,
-                        gfx_rect_t *ok, gfx_rect_t *cancel)
+                        gfx_rect_t *hid_r, gfx_rect_t *ok, gfx_rect_t *cancel)
 {
     gfx_rect_t rem = *c;
     gfx_rect_t row;
@@ -52,9 +99,75 @@ static void file_layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *tf_
     dlg_inset(&rem, 2);
     row = gfx_rect_split_bottom(&rem, 18, 6);
     *ok = gfx_rect_split_right(&row, 64, 6);
-    *cancel = gfx_rect_split_right(&row, 64, 0);
+    *cancel = gfx_rect_split_right(&row, 64, 8);
+    *hid_r = row;
     *tf_r = gfx_rect_split_bottom(&rem, 18, 6);
     *list_r = rem;
+}
+
+static int dlg_line_end(const char *s, int max_w)
+{
+    char tmp[160];
+    int n = 0;
+    int last_space = -1;
+
+    if (!s || !s[0] || max_w < 8)
+        return s && s[0] ? 1 : 0;
+    while (s[n] && s[n] != '\n' && n < (int)sizeof(tmp) - 1) {
+        if (s[n] == ' ')
+            last_space = n;
+        n++;
+        memcpy(tmp, s, (size_t)n);
+        tmp[n] = '\0';
+        if (gfx_measure_text(tmp) > max_w) {
+            if (last_space > 0)
+                return last_space;
+            return n > 1 ? n - 1 : 1;
+        }
+    }
+    return n > 0 ? n : 1;
+}
+
+static int dlg_msg_lines(const char *msg, int max_w)
+{
+    const char *p = msg ? msg : "";
+    int lines = 0;
+
+    if (!p[0])
+        return 1;
+    while (*p) {
+        int n = dlg_line_end(p, max_w);
+        lines++;
+        p += n;
+        if (*p == '\n' || *p == ' ')
+            p++;
+    }
+    return lines > 0 ? lines : 1;
+}
+
+static void dlg_draw_msg(const gfx_rect_t *r, const char *msg)
+{
+    const char *p = msg ? msg : "";
+    int y = r->y + 4;
+    int fh = gfx_font_height();
+    char line[160];
+
+    if (fh < 8)
+        fh = 9;
+    if (!p[0])
+        return;
+    while (*p && y + fh <= r->y + r->h) {
+        int n = dlg_line_end(p, r->w);
+        if (n >= (int)sizeof(line))
+            n = (int)sizeof(line) - 1;
+        memcpy(line, p, (size_t)n);
+        line[n] = '\0';
+        gfx_draw_text(r->x, y, line);
+        y += fh + 1;
+        p += n;
+        if (*p == '\n' || *p == ' ')
+            p++;
+    }
 }
 
 static int dlg_run(const char *title, const char *msg, int confirm)
@@ -63,16 +176,37 @@ static int dlg_run(const char *title, const char *msg, int confirm)
     ui_event_t ev;
     int win;
     int result = 0;
+    int dw, dh, inner, lines, fh;
+    gfx_rect_t wa;
     ui_button_t okb = { "OK", UI_W_DEFAULT, 0, 0 };
     ui_button_t cab = { "Cancel", UI_W_CANCEL, 0, 0 };
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_MODAL;
     d.title = title ? title : "Alert";
-    dlg_center(&d, 260, 120);
+    ui_get_work_area(&wa);
+    dw = 340;
+    if (wa.w > 0 && dw > wa.w - 16)
+        dw = wa.w - 16;
+    if (dw < 220)
+        dw = 220;
+    fh = gfx_font_height();
+    if (fh < 8)
+        fh = 9;
+    inner = dw - 28;
+    if (inner < 120)
+        inner = 120;
+    lines = dlg_msg_lines(msg, inner);
+    dh = 64 + lines * (fh + 1);
+    if (dh < 110)
+        dh = 110;
+    if (wa.h > 0 && dh > wa.h - 16)
+        dh = wa.h - 16;
+    dlg_center(&d, dw, dh);
     win = ui_win_create(&d);
     if (win < 0)
         return 0;
+    ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
     crisp_beep();
 
     for (;;) {
@@ -114,7 +248,7 @@ static int dlg_run(const char *title, const char *msg, int confirm)
                     dlg_btns(&c, &ok, &cancel, confirm);
                     dlg_inset(&rem, 2);
                     gfx_rect_split_bottom(&rem, 18, 6);
-                    gfx_draw_text(rem.x, rem.y + 4, msg ? msg : "");
+                    dlg_draw_msg(&rem, msg);
                     ui_w_button_draw(&ok, &okb);
                     if (confirm)
                         ui_w_button_draw(&cancel, &cab);
@@ -138,55 +272,251 @@ int ui_confirm(const char *title, const char *msg)
     return dlg_run(title, msg, 1);
 }
 
+static void dlg_join(char *out, int cap, const char *dir, const char *name)
+{
+    if (!dir || !dir[0] || strcmp(dir, "/") == 0)
+        snprintf(out, (size_t)cap, "/%s", name);
+    else
+        snprintf(out, (size_t)cap, "%s/%s", dir, name);
+}
+
+static void dlg_parent(char *dir)
+{
+    char *slash;
+    if (!dir || !dir[0] || strcmp(dir, "/") == 0)
+        return;
+    slash = strrchr(dir, '/');
+    if (!slash || slash == dir) {
+        strcpy(dir, "/");
+        return;
+    }
+    *slash = '\0';
+}
+
+static void dlg_home_dir(char *dir, int cap)
+{
+    struct stat st;
+
+    crisp_xdg_home(dir, (size_t)cap);
+    if (!dir[0] || stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        strncpy(dir, "/", (size_t)cap - 1);
+        dir[cap - 1] = '\0';
+    }
+}
+
+static int dlg_is_dot(const char *name)
+{
+    return name && name[0] == '.' &&
+           (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
+}
+
+static uint16_t dlg_entry_mode(const char *dir, const char *name, uint16_t mode)
+{
+    char full[512];
+    struct stat st;
+
+    if ((mode & S_IFMT) != 0)
+        return mode;
+    dlg_join(full, (int)sizeof(full), dir, name);
+    if (stat(full, &st) == 0)
+        return st.st_mode;
+    return mode;
+}
+
+static void dlg_sort_ents(int start, int n)
+{
+    int i, j;
+
+    for (i = start + 1; i < n; i++) {
+        char name[256];
+        uint16_t mode = dlg_modes[i];
+        int dir_i = S_ISDIR(mode) ? 1 : 0;
+
+        strncpy(name, dlg_names[i], sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+        j = i;
+        while (j > start) {
+            int dir_j = S_ISDIR(dlg_modes[j - 1]) ? 1 : 0;
+            int cmp;
+            if (dir_j != dir_i)
+                cmp = dir_j ? -1 : 1;
+            else
+                cmp = strcmp(dlg_names[j - 1], name);
+            if (cmp <= 0)
+                break;
+            strcpy(dlg_names[j], dlg_names[j - 1]);
+            dlg_modes[j] = dlg_modes[j - 1];
+            j--;
+        }
+        strcpy(dlg_names[j], name);
+        dlg_modes[j] = mode;
+    }
+}
+
+static int dlg_load_dir(const char *dir)
+{
+    DIR *dp;
+    struct dirent *de;
+    int n = 0;
+    int start = 0;
+    int show_hidden = ui_show_hidden_files();
+
+    if (strcmp(dir, "/") != 0) {
+        strcpy(dlg_names[n], "..");
+        strcpy(dlg_labels[n], "..");
+        dlg_modes[n] = S_IFDIR;
+        dlg_items[n] = dlg_labels[n];
+        n++;
+        start = 1;
+    }
+    dp = opendir(dir[0] ? dir : "/");
+    if (dp) {
+        while (n < DLG_MAX_ENTS && (de = readdir(dp)) != 0) {
+            if (dlg_is_dot(de->d_name))
+                continue;
+            if (!show_hidden && ui_name_is_hidden(de->d_name))
+                continue;
+            strncpy(dlg_names[n], de->d_name, 255);
+            dlg_names[n][255] = '\0';
+            dlg_modes[n] = dlg_entry_mode(dir, dlg_names[n], de->d_mode);
+            n++;
+        }
+        closedir(dp);
+    }
+    dlg_sort_ents(start, n);
+    for (int i = start; i < n; i++) {
+        if (S_ISDIR(dlg_modes[i]))
+            snprintf(dlg_labels[i], sizeof(dlg_labels[i]), "%s/", dlg_names[i]);
+        else {
+            strncpy(dlg_labels[i], dlg_names[i], sizeof(dlg_labels[i]) - 1);
+            dlg_labels[i][sizeof(dlg_labels[i]) - 1] = '\0';
+        }
+        dlg_items[i] = dlg_labels[i];
+    }
+    return n;
+}
+
+static void dlg_reset_list(ui_list_t *list, int n)
+{
+    list->items = dlg_items;
+    list->count = (int16_t)n;
+    list->selected = n > 0 ? 0 : -1;
+    list->sb.content = n;
+    list->sb.pos = 0;
+}
+
+static void dlg_clear_field(ui_textfield_t *tf, char *path)
+{
+    path[0] = '\0';
+    tf->len = 0;
+    tf->cursor = 0;
+    tf->sel = 0;
+}
+
+static void dlg_fill_field(ui_textfield_t *tf, char *path, int cap, const char *name)
+{
+    strncpy(path, name, (size_t)cap - 1);
+    path[cap - 1] = '\0';
+    tf->len = (uint16_t)strlen(path);
+    tf->cursor = tf->len;
+    tf->sel = tf->cursor;
+}
+
+static void dlg_enter_dir(char *dir, ui_list_t *list, ui_textfield_t *tf,
+                          char *path, const char *name)
+{
+    if (strcmp(name, "..") == 0)
+        dlg_parent(dir);
+    else
+        dlg_join(dir, 512, dir, name);
+    dlg_reset_list(list, dlg_load_dir(dir));
+    dlg_clear_field(tf, path);
+}
+
+static int dlg_full_path(char *full, int cap, const char *dir, const char *path)
+{
+    size_t n;
+
+    if (!path || !path[0])
+        return -1;
+    if (path[0] == '/')
+        snprintf(full, (size_t)cap, "%s", path);
+    else
+        dlg_join(full, cap, dir, path);
+    n = strlen(full);
+    while (n > 1 && full[n - 1] == '/') {
+        full[n - 1] = '\0';
+        n--;
+    }
+    return 0;
+}
+
+static int dlg_accept_or_enter(char *dir, ui_list_t *list, ui_textfield_t *tf,
+                               char *path, int cap, int save)
+{
+    char full[512];
+    struct stat st;
+    const char *use = path;
+
+    if ((!use || !use[0]) && list->selected >= 0 && list->selected < list->count)
+        use = dlg_names[list->selected];
+    if (!use || !use[0])
+        return 0;
+    if (dlg_full_path(full, (int)sizeof(full), dir, use) != 0)
+        return 0;
+    if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+        strncpy(dir, full, 511);
+        dir[511] = '\0';
+        dlg_reset_list(list, dlg_load_dir(dir));
+        dlg_clear_field(tf, path);
+        return 0;
+    }
+    if (!save && stat(full, &st) != 0)
+        return 0;
+    strncpy(path, full, (size_t)cap - 1);
+    path[cap - 1] = '\0';
+    return 1;
+}
+
 static int file_dialog(char *path, int cap, int save)
 {
     ui_win_desc_t d;
     ui_event_t ev;
     int win;
     int result = -1;
-    char dir[96];
-    char names[24][32];
-    const char *items[24];
-    int n = 0;
+    char dir[512];
     ui_list_t list;
     ui_textfield_t tf;
+    ui_checkbox_t hid;
     ui_button_t okb = { save ? "Save" : "Open", UI_W_DEFAULT, 0, 0 };
     ui_button_t cab = { "Cancel", UI_W_CANCEL, 0, 0 };
-    DIR *dp;
-    struct dirent *de;
+    struct stat st;
     if (!path || cap < 2)
         return -1;
-    if (path[0]) {
+
+    dlg_home_dir(dir, (int)sizeof(dir));
+    if (path[0] == '/') {
         strncpy(dir, path, sizeof(dir) - 1);
         dir[sizeof(dir) - 1] = '\0';
-    } else {
-        strncpy(dir, "/", sizeof(dir) - 1);
-        dir[sizeof(dir) - 1] = '\0';
-        path[0] = '\0';
-    }
-
-    dp = opendir(dir[0] ? dir : "/");
-    if (dp) {
-        while (n < 24 && (de = readdir(dp)) != 0) {
-            if (de->d_name[0] == '.' && (de->d_name[1] == '\0' ||
-                (de->d_name[1] == '.' && de->d_name[2] == '\0')))
-                continue;
-            strncpy(names[n], de->d_name, 31);
-            names[n][31] = '\0';
-            items[n] = names[n];
-            n++;
+        if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+            path[0] = '\0';
+        } else {
+            char *slash = strrchr(dir, '/');
+            if (slash && slash != dir) {
+                *slash = '\0';
+                memmove(path, slash + 1, strlen(slash + 1) + 1);
+            } else if (slash == dir) {
+                memmove(path, dir + 1, strlen(dir + 1) + 1);
+                strcpy(dir, "/");
+            }
         }
-        closedir(dp);
     }
 
     memset(&list, 0, sizeof(list));
-    list.items = items;
-    list.count = (int16_t)n;
-    list.selected = 0;
     list.row_h = 14;
     list.sb.step = 1;
     list.sb.viewport = 6;
-    list.sb.content = n;
+    dlg_reset_list(&list, dlg_load_dir(dir));
 
     memset(&tf, 0, sizeof(tf));
     tf.buf = path;
@@ -198,48 +528,88 @@ static int file_dialog(char *path, int cap, int save)
     tf.caret_on = 1;
     tf.placeholder = save ? "Save as..." : "Open file...";
 
+    memset(&hid, 0, sizeof(hid));
+    hid.label = "Show hidden files";
+    hid.checked = ui_show_hidden_files() ? 1 : 0;
+
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_MODAL;
     d.title = save ? "Save File" : "Open File";
-    dlg_center(&d, 300, 220);
+    dlg_center(&d, 320, 240);
     win = ui_win_create(&d);
     if (win < 0)
         return -1;
+    ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
 
     for (;;) {
-        gfx_rect_t c, list_r, tf_r, ok, cancel;
+        gfx_rect_t c, list_r, tf_r, hid_r, ok, cancel;
         if (ui_wait_event(&ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
         if (ui_win_content(win, &c) != 0)
             continue;
-        file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+        file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
 
         if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
             if (ev.key == UI_KEY_ESC)
                 break;
             if (ev.key == UI_KEY_ENTER) {
-                result = path[0] ? 0 : -1;
-                break;
+                if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
+                    result = 0;
+                    break;
+                }
+                ui_win_invalidate(win, 0);
+                continue;
             }
         }
         if (ev.win == (uint16_t)win &&
             (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
-             ev.type == UI_EV_MOUSE_UP || ev.type == UI_EV_KEY)) {
-            if (ui_w_list_event(&list_r, &list, &ev) && list.selected >= 0 &&
-                list.selected < n) {
-                strncpy(path, names[list.selected], (size_t)cap - 1);
-                path[cap - 1] = '\0';
-                tf.len = (uint16_t)strlen(path);
-                tf.cursor = tf.len;
-                tf.sel = tf.cursor;
+             ev.type == UI_EV_MOUSE_UP || ev.type == UI_EV_KEY ||
+             ev.type == UI_EV_DOUBLE_CLICK)) {
+            int lr = ui_w_list_event(&list_r, &list, &ev);
+            if (lr) {
+                int on_sb = (ev.type == UI_EV_MOUSE_DOWN ||
+                             ev.type == UI_EV_DOUBLE_CLICK) &&
+                            ev.x >= list_r.x + list_r.w - DLG_SB_W;
+                int row_ev = !on_sb &&
+                             (ev.type == UI_EV_MOUSE_DOWN ||
+                              ev.type == UI_EV_DOUBLE_CLICK ||
+                              ev.type == UI_EV_KEY);
+                if (row_ev && list.selected >= 0 && list.selected < list.count) {
+                    if (lr == 2) {
+                        if (strcmp(dlg_names[list.selected], "..") == 0 ||
+                            S_ISDIR(dlg_modes[list.selected])) {
+                            dlg_enter_dir(dir, &list, &tf, path,
+                                          dlg_names[list.selected]);
+                        } else if (!save) {
+                            dlg_join(path, cap, dir, dlg_names[list.selected]);
+                            result = 0;
+                            break;
+                        } else {
+                            dlg_fill_field(&tf, path, cap, dlg_names[list.selected]);
+                        }
+                    } else if (strcmp(dlg_names[list.selected], "..") != 0) {
+                        dlg_fill_field(&tf, path, cap, dlg_names[list.selected]);
+                    } else {
+                        dlg_clear_field(&tf, path);
+                    }
+                }
+                ui_win_invalidate(win, 0);
+            } else if (ui_w_checkbox_event(&hid_r, &hid, &ev)) {
+                if (ev.type == UI_EV_MOUSE_UP) {
+                    ui_set_show_hidden_files(hid.checked);
+                    dlg_reset_list(&list, dlg_load_dir(dir));
+                }
                 ui_win_invalidate(win, 0);
             } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
                 ui_win_invalidate(win, &tf_r);
             } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
-                result = path[0] ? 0 : -1;
-                break;
+                if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
+                    result = 0;
+                    break;
+                }
+                ui_win_invalidate(win, 0);
             } else if (ui_w_button_event(&cancel, &cab, &ev) == 2) {
                 break;
             }
@@ -247,9 +617,10 @@ static int file_dialog(char *path, int cap, int save)
         if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
             if (ui_win_content(win, &c) == 0) {
                 do {
-                    file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+                    file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
                     ui_w_list_draw(&list_r, &list);
                     ui_w_textfield_draw(&tf_r, &tf);
+                    ui_w_checkbox_draw(&hid_r, &hid);
                     ui_w_button_draw(&ok, &okb);
                     ui_w_button_draw(&cancel, &cab);
                 } while (ui_win_more_draw(win));
@@ -356,7 +727,7 @@ int ui_save_file_in_dir(const char *title, const char *dir,
         return -1;
 
     for (;;) {
-        gfx_rect_t c, list_r, tf_r, ok, cancel;
+        gfx_rect_t c, list_r, tf_r, hid_r, ok, cancel;
         int try_save = 0;
 
         if (ui_wait_event(&ev) <= 0)
@@ -365,7 +736,7 @@ int ui_save_file_in_dir(const char *title, const char *dir,
             break;
         if (ui_win_content(win, &c) != 0)
             continue;
-        file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+        file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
 
         if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
             if (ev.key == UI_KEY_ESC)
@@ -412,7 +783,7 @@ int ui_save_file_in_dir(const char *title, const char *dir,
         if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
             if (ui_win_content(win, &c) == 0) {
                 do {
-                    file_layout(&c, &list_r, &tf_r, &ok, &cancel);
+                    file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
                     ui_w_list_draw(&list_r, &list);
                     ui_w_textfield_draw(&tf_r, &tf);
                     ui_w_button_draw(&ok, &okb);
@@ -429,11 +800,15 @@ int ui_save_file_in_dir(const char *title, const char *dir,
 int ui_progress_dialog(const char *title)
 {
     ui_win_desc_t d;
+    int win;
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_MODAL;
     d.title = title ? title : "Progress";
     dlg_center(&d, 240, 90);
-    return ui_win_create(&d);
+    win = ui_win_create(&d);
+    if (win > 0)
+        ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
+    return win;
 }
 
 int ui_progress_set(int win, int32_t value, int32_t max)
@@ -468,6 +843,200 @@ void ui_progress_close(int win)
         ui_win_destroy(win);
 }
 
+static void sys_prog_copy(char *dst, int cap, const char *src)
+{
+    int i = 0;
+    if (!dst || cap <= 0)
+        return;
+    if (!src)
+        src = "";
+    while (src[i] && i < cap - 1) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void sys_prog_layout(const gfx_rect_t *c, gfx_rect_t *note, gfx_rect_t *stage,
+                            gfx_rect_t *bar, gfx_rect_t *cancel)
+{
+    gfx_rect_t rem = *c;
+    gfx_rect_t row;
+
+    dlg_inset(&rem, 8);
+    row = gfx_rect_split_bottom(&rem, 18, 8);
+    *cancel = gfx_rect_split_right(&row, 64, 0);
+    *note = gfx_rect_split_top(&rem, 12, 4);
+    *stage = gfx_rect_split_top(&rem, 12, 8);
+    *bar = rem;
+    if (bar->h > 16)
+        bar->h = 16;
+}
+
+static void sys_prog_draw(ui_sys_progress_t *p)
+{
+    gfx_rect_t c, note, stage, bar, cancel;
+    ui_progress_t pb;
+
+    if (!p || p->win <= 0)
+        return;
+    ui_win_invalidate(p->win, 0);
+    if (ui_win_begin_draw(p->win) != 0)
+        return;
+    if (ui_win_content(p->win, &c) == 0) {
+        do {
+            sys_prog_layout(&c, &note, &stage, &bar, &cancel);
+            gfx_draw_text(note.x, note.y, p->note);
+            gfx_draw_text(stage.x, stage.y, p->stage);
+            pb.value = p->value;
+            pb.max = p->max > 0 ? p->max : 1;
+            pb.label = 0;
+            pb.flags = 0;
+            pb.pad = 0;
+            ui_w_progress_draw(&bar, &pb);
+            ui_w_button_draw(&cancel, &p->cancel_btn);
+        } while (ui_win_more_draw(p->win));
+    }
+    ui_win_end_draw();
+}
+
+int ui_sys_progress_poll(ui_sys_progress_t *p);
+
+static void sys_prog_restore(ui_sys_progress_t *p)
+{
+    int i;
+    if (!p)
+        return;
+    for (i = p->hidden_n - 1; i >= 0; i--) {
+        if (p->hidden[i] > 0)
+            ui_win_minimize(p->hidden[i], 0);
+    }
+    p->hidden_n = 0;
+}
+
+static void sys_prog_pump(ui_sys_progress_t *p)
+{
+    ui_event_t ev;
+    int i;
+
+    for (i = 0; i < 6; i++) {
+        if (p && p->win > 0)
+            ui_sys_progress_poll(p);
+        else {
+            while (ui_poll_event(&ev) > 0) {
+            }
+        }
+        ui_wait_event_timeout(&ev, 20);
+        if (p && p->win > 0)
+            ui_sys_progress_poll(p);
+        else {
+            while (ui_poll_event(&ev) > 0) {
+            }
+        }
+    }
+}
+
+int ui_sys_progress_begin(ui_sys_progress_t *p, const char *title, const char *note)
+{
+    ui_win_desc_t d;
+    int ids[UI_SYS_PROGRESS_HIDDEN_MAX];
+    int n, i;
+
+    if (!p)
+        return -1;
+    memset(p, 0, sizeof(*p));
+    sys_prog_copy(p->title, (int)sizeof(p->title), title ? title : "Working");
+    sys_prog_copy(p->note, (int)sizeof(p->note),
+                  note ? note : "This may take several minutes.");
+    sys_prog_copy(p->stage, (int)sizeof(p->stage), "Starting...");
+    p->max = 1;
+    p->cancel_btn.label = "Cancel";
+    p->cancel_btn.flags = UI_W_CANCEL;
+
+    n = ui_win_order(ids, UI_SYS_PROGRESS_HIDDEN_MAX);
+    if (n < 0)
+        n = 0;
+    for (i = 0; i < n; i++) {
+        if (ui_win_minimize(ids[i], 1) == 0)
+            p->hidden[p->hidden_n++] = ids[i];
+    }
+    sys_prog_pump(p);
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_SYS_MODAL;
+    d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_BORDER | UI_WF_DOUBLE_BORDER |
+              UI_WF_SHADOW | UI_WF_MODAL | UI_WF_SYS_CRITICAL | UI_WF_CONFINED;
+    d.title = p->title;
+    dlg_center(&d, 360, 128);
+    p->win = ui_win_create(&d);
+    if (p->win < 0) {
+        sys_prog_restore(p);
+        return -1;
+    }
+    ui_win_set_overflow(p->win, UI_OVERFLOW_CLIP);
+    sys_prog_draw(p);
+    sys_prog_pump(p);
+    sys_prog_draw(p);
+    return 0;
+}
+
+int ui_sys_progress_set(ui_sys_progress_t *p, const char *stage, int32_t value, int32_t max)
+{
+    if (!p || p->win <= 0)
+        return -1;
+    if (stage)
+        sys_prog_copy(p->stage, (int)sizeof(p->stage), stage);
+    p->value = value;
+    p->max = max > 0 ? max : 1;
+    sys_prog_draw(p);
+    return ui_sys_progress_poll(p);
+}
+
+int ui_sys_progress_poll(ui_sys_progress_t *p)
+{
+    ui_event_t ev;
+    gfx_rect_t c, note, stage, bar, cancel;
+
+    if (!p || p->win <= 0)
+        return 1;
+    if (p->cancelled)
+        return 1;
+
+    while (ui_poll_event(&ev) > 0) {
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)p->win)
+            p->cancelled = 1;
+        if (ev.type == UI_EV_KEY && (ev.key == UI_KEY_ESC))
+            p->cancelled = 1;
+        if ((ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_UP) &&
+            ev.win == (uint16_t)p->win && ui_win_content(p->win, &c) == 0) {
+            sys_prog_layout(&c, &note, &stage, &bar, &cancel);
+            if (ui_w_button_event(&cancel, &p->cancel_btn, &ev) == 2)
+                p->cancelled = 1;
+            else
+                sys_prog_draw(p);
+        }
+        if (ev.type == UI_EV_REDRAW && ev.win == (uint16_t)p->win)
+            sys_prog_draw(p);
+        if (p->cancelled) {
+            sys_prog_copy(p->stage, (int)sizeof(p->stage), "Cancelling...");
+            sys_prog_draw(p);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void ui_sys_progress_end(ui_sys_progress_t *p)
+{
+    if (!p)
+        return;
+    if (p->win > 0) {
+        ui_win_destroy(p->win);
+        p->win = 0;
+    }
+    sys_prog_restore(p);
+}
+
 int ui_prompt(const char *title, const char *label, char *buf, int cap)
 {
     ui_win_desc_t d;
@@ -488,6 +1057,7 @@ int ui_prompt(const char *title, const char *label, char *buf, int cap)
     win = ui_win_create(&d);
     if (win < 0)
         return -1;
+    ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
 
     memset(&tf, 0, sizeof(tf));
     tf.buf = buf;

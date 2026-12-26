@@ -159,6 +159,8 @@ int      ui_busy_update(const char *msg);
 int      ui_busy_end(void);
 int      ui_win_set_overflow(int win, int mode);
 int      ui_win_set_content_size(int win, int w, int h);
+int      ui_win_get_scroll(int win, int *x, int *y);
+int      ui_win_set_scroll(int win, int x, int y);
 int      ui_clip_set(int mime, const void *data, uint16_t len);
 int      ui_clip_get(int mime, void *out, uint16_t cap);
 int      ui_clip_has(int mime);
@@ -192,10 +194,35 @@ int      ui_open_file(char *path, int cap);
 int      ui_save_file(char *path, int cap);
 int      ui_save_file_in_dir(const char *title, const char *dir,
                              const char *ext, char *name_buf, int cap);
+int      ui_show_hidden_files(void);
+void     ui_set_show_hidden_files(int show);
+int      ui_name_is_hidden(const char *name);
 int      ui_prompt(const char *title, const char *label, char *buf, int cap);
 int      ui_progress_dialog(const char *title);
 int      ui_progress_set(int win, int32_t value, int32_t max);
 void     ui_progress_close(int win);
+
+#define UI_SYS_PROGRESS_HIDDEN_MAX 8
+
+/* System-critical progress: hide leftover windows, dither the screen, block
+ * other apps, and offer Cancel. poll() returns 1 if the user cancelled. */
+typedef struct {
+    int win;
+    int cancelled;
+    int hidden_n;
+    int hidden[UI_SYS_PROGRESS_HIDDEN_MAX];
+    int32_t value;
+    int32_t max;
+    char title[32];
+    char note[80];
+    char stage[96];
+    ui_button_t cancel_btn;
+} ui_sys_progress_t;
+
+int  ui_sys_progress_begin(ui_sys_progress_t *p, const char *title, const char *note);
+int  ui_sys_progress_set(ui_sys_progress_t *p, const char *stage, int32_t value, int32_t max);
+int  ui_sys_progress_poll(ui_sys_progress_t *p);
+void ui_sys_progress_end(ui_sys_progress_t *p);
 
 /* Inline Tab / Shift-Tab focus traversal helper */
 static inline int ui_focus_handle_key(ui_focus_t *f, const ui_event_t *ev)

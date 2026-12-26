@@ -9,13 +9,13 @@ struct dirent {
     uint16_t d_mode;
     uint32_t d_size;
     uint32_t d_mtime;
-    char     d_name[28];
+    char     d_name[256];
 };
 
-#define DIR_BATCH_MAX 32
+#define DIR_BATCH_MAX 16
 
 typedef struct {
-    char          path[128];
+    char          path[512];
     uint32_t      index;
     uint32_t      buf_pos;
     uint32_t      buf_len;

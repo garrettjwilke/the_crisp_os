@@ -8,3 +8,4 @@ build/
 *.map
 .DS_Store
 ignore/
+*__pycache*

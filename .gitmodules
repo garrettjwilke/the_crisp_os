@@ -1,3 +1,6 @@
 [submodule "ports/kilo/upstream"]
 	path = ports/kilo/upstream
 	url = https://github.com/garrettjwilke/kilo.git
+[submodule "ports/nugbook"]
+	path = ports/nugbook
+	url = https://github.com/garrettjwilke/nugbook.git

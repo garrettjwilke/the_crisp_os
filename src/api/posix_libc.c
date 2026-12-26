@@ -76,6 +76,18 @@ char *strcat(char *dst, const char *src)
     return dst;
 }
 
+void *memchr(const void *s, int c, size_t n)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    unsigned char ch = (unsigned char)c;
+    while (n--) {
+        if (*p == ch)
+            return (void *)p;
+        p++;
+    }
+    return NULL;
+}
+
 char *strchr(const char *s, int c)
 {
     char ch = (char)c;
@@ -132,13 +144,7 @@ void *calloc(size_t nmemb, size_t size)
 
 void *realloc(void *ptr, size_t size)
 {
-    if (!ptr) return malloc(size);
-    if (size == 0) { free(ptr); return NULL; }
-    void *np = malloc(size);
-    if (!np) return NULL;
-    memcpy(np, ptr, size);
-    free(ptr);
-    return np;
+    return (void *)(uintptr_t)sys_call2(SYS_REALLOC, (uint32_t)(uintptr_t)ptr, (uint32_t)size);
 }
 
 void free(void *ptr)
@@ -209,7 +215,7 @@ long strtol(const char *s, char **endptr, int base)
 
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 
-static char g_getenv_bufs[4][96];
+static char g_getenv_bufs[4][512];
 static int  g_getenv_slot;
 
 char *getenv(const char *name)
@@ -257,6 +263,40 @@ int close(int fd) { return sys_call1(SYS_CLOSE, (uint32_t)fd); }
 off_t lseek(int fd, off_t offset, int whence)
 {
     return (off_t)sys_call3(SYS_LSEEK, (uint32_t)fd, (uint32_t)offset, (uint32_t)whence);
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+    off_t cur = lseek(fd, 0, SEEK_CUR);
+    ssize_t n;
+    if (cur < 0)
+        return -1;
+    if (lseek(fd, offset, SEEK_SET) < 0)
+        return -1;
+    n = read(fd, buf, count);
+    lseek(fd, cur, SEEK_SET);
+    return n;
+}
+
+int fstat(int fd, struct stat *st)
+{
+    off_t cur, end;
+    if (!st)
+        return -1;
+    cur = lseek(fd, 0, SEEK_CUR);
+    if (cur < 0)
+        return -1;
+    end = lseek(fd, 0, SEEK_END);
+    if (end < 0) {
+        lseek(fd, cur, SEEK_SET);
+        return -1;
+    }
+    lseek(fd, cur, SEEK_SET);
+    memset(st, 0, sizeof(*st));
+    st->st_mode = S_IFREG | 0644U;
+    st->st_nlink = 1;
+    st->st_size = (uint32_t)end;
+    return 0;
 }
 
 int pipe(int fds[2])
@@ -394,7 +434,7 @@ int crisp_spawnp(const char *file, int argc, char **argv, int wait)
     const char *path_env = getenv("PATH");
     if (!path_env) path_env = "/bin";
 
-    char full[128];
+    char full[512];
     const char *p = path_env;
     while (*p) {
         const char *sep = strchr(p, ':');

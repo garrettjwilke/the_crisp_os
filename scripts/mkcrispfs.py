@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """the crisp filesystem (crispfs) — host image creator (mkcrispfs.py).
 
-Formats a clean big-endian crispfs (CRSPFS01) partition image pre-populated
+Formats a clean big-endian crispfs (CRSPFS02) partition image pre-populated
 with the Unix directory hierarchy (/, /bin, /dev, /etc, /home, /mnt, /tmp)
 and initial system files.
 """
@@ -38,7 +38,7 @@ class CrispFSBuilder:
         root_ino = self._alloc_inode()
         assert root_ino == 1
         self.inodes = {}
-        self.inodes[1] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[1] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0, 'tindirect': 0}
         self._dir_add(1, '.', 1, 2)
         self._dir_add(1, '..', 1, 2)
 
@@ -71,37 +71,116 @@ class CrispFSBuilder:
                 in_d['direct'][lblk] = self._alloc_block()
             return in_d['direct'][lblk]
         lblk -= 10
-        assert lblk < 128
-        if in_d['indirect'] == 0:
-            in_d['indirect'] = self._alloc_block()
-        iblk = in_d['indirect']
-        off = iblk * BLOCK_SIZE + lblk * 4
+        if lblk < 128:
+            if in_d['indirect'] == 0:
+                in_d['indirect'] = self._alloc_block()
+            iblk = in_d['indirect']
+            off = iblk * BLOCK_SIZE + lblk * 4
+            ptr = struct.unpack_from('>I', self.img, off)[0]
+            if ptr == 0:
+                ptr = self._alloc_block()
+                struct.pack_into('>I', self.img, off, ptr)
+            return ptr
+        lblk -= 128
+        if lblk < 128 * 128:
+            if in_d['dindirect'] == 0:
+                in_d['dindirect'] = self._alloc_block()
+            i1 = lblk // 128
+            i2 = lblk % 128
+            dblk = in_d['dindirect']
+            doff = dblk * BLOCK_SIZE + i1 * 4
+            iblk = struct.unpack_from('>I', self.img, doff)[0]
+            if iblk == 0:
+                iblk = self._alloc_block()
+                struct.pack_into('>I', self.img, doff, iblk)
+            off = iblk * BLOCK_SIZE + i2 * 4
+            ptr = struct.unpack_from('>I', self.img, off)[0]
+            if ptr == 0:
+                ptr = self._alloc_block()
+                struct.pack_into('>I', self.img, off, ptr)
+            return ptr
+        lblk -= 128 * 128
+        if lblk >= 128 * 128 * 128:
+            raise RuntimeError('file too large for crispfs')
+        if in_d.get('tindirect', 0) == 0:
+            in_d['tindirect'] = self._alloc_block()
+        i0 = lblk // (128 * 128)
+        rem = lblk % (128 * 128)
+        i1 = rem // 128
+        i2 = rem % 128
+        tblk = in_d['tindirect']
+        toff = tblk * BLOCK_SIZE + i0 * 4
+        dblk = struct.unpack_from('>I', self.img, toff)[0]
+        if dblk == 0:
+            dblk = self._alloc_block()
+            struct.pack_into('>I', self.img, toff, dblk)
+        doff = dblk * BLOCK_SIZE + i1 * 4
+        iblk = struct.unpack_from('>I', self.img, doff)[0]
+        if iblk == 0:
+            iblk = self._alloc_block()
+            struct.pack_into('>I', self.img, doff, iblk)
+        off = iblk * BLOCK_SIZE + i2 * 4
         ptr = struct.unpack_from('>I', self.img, off)[0]
         if ptr == 0:
             ptr = self._alloc_block()
             struct.pack_into('>I', self.img, off, ptr)
         return ptr
 
+    def _dirent_need(self, name_len):
+        n = 6 + name_len
+        return (n + 1) & ~1
+
+    def _dir_write(self, base, off, rec_len, ino, ftype, name_bytes):
+        nlen = len(name_bytes)
+        self.img[base + off:base + off + rec_len] = b'\0' * rec_len
+        struct.pack_into('>HHBB', self.img, base + off, rec_len, ino, ftype, nlen)
+        if nlen:
+            self.img[base + off + 6:base + off + 6 + nlen] = name_bytes
+
     def _dir_add(self, dir_ino, name, child_ino, ftype):
         in_d = self.inodes[dir_ino]
+        nb = name.encode('ascii')
+        if not nb or len(nb) > 255:
+            raise RuntimeError('invalid directory name')
+        need = self._dirent_need(len(nb))
         nblks = (in_d['size'] + 511) // 512
-        for b in range(nblks + 1):
+        for b in range(nblks):
             pblk = self._inode_get_block(dir_ino, b)
-            if b == nblks:
-                in_d['size'] = (b + 1) * 512
             base = pblk * BLOCK_SIZE
-            for i in range(16):
-                eoff = base + i * 32
-                if struct.unpack_from('>H', self.img, eoff)[0] == 0:
-                    nb = name.encode('ascii')[:27]
-                    struct.pack_into('>HBB28s', self.img, eoff,
-                                     child_ino, ftype, len(nb), nb.ljust(28, b'\0'))
+            off = 0
+            while off < BLOCK_SIZE:
+                rec_len = struct.unpack_from('>H', self.img, base + off)[0]
+                if rec_len == 0:
+                    remain = BLOCK_SIZE - off
+                    if remain >= need:
+                        used = need if remain - need >= 8 else remain
+                        self._dir_write(base, off, used, child_ino, ftype, nb)
+                        if used < remain:
+                            self._dir_write(base, off + used, remain - used, 0, 0, b'')
+                        return
+                    break
+                if rec_len < 8 or (rec_len & 1) or off + rec_len > BLOCK_SIZE:
+                    break
+                slot_ino = struct.unpack_from('>H', self.img, base + off + 2)[0]
+                if slot_ino == 0 and rec_len >= need:
+                    leftover = rec_len - need
+                    used = need if leftover >= 8 else rec_len
+                    self._dir_write(base, off, used, child_ino, ftype, nb)
+                    if used < rec_len:
+                        self._dir_write(base, off + used, leftover, 0, 0, b'')
                     return
-        raise RuntimeError('directory full')
+                off += rec_len
+        pblk = self._inode_get_block(dir_ino, nblks)
+        in_d['size'] = (nblks + 1) * BLOCK_SIZE
+        base = pblk * BLOCK_SIZE
+        used = need if BLOCK_SIZE - need >= 8 else BLOCK_SIZE
+        self._dir_write(base, 0, used, child_ino, ftype, nb)
+        if used < BLOCK_SIZE:
+            self._dir_write(base, used, BLOCK_SIZE - used, 0, 0, b'')
 
     def mkdir(self, parent_ino, name):
         ino = self._alloc_inode()
-        self.inodes[ino] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[ino] = {'mode': S_IFDIR | 0o755, 'links': 2, 'size': 0, 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0, 'tindirect': 0}
         self._dir_add(ino, '.', ino, 2)
         self._dir_add(ino, '..', parent_ino, 2)
         self._dir_add(parent_ino, name, ino, 2)
@@ -111,7 +190,7 @@ class CrispFSBuilder:
         if isinstance(data, str):
             data = data.encode('ascii')
         ino = self._alloc_inode()
-        self.inodes[ino] = {'mode': S_IFREG | 0o644, 'links': 1, 'size': len(data), 'direct': [0] * 10, 'indirect': 0}
+        self.inodes[ino] = {'mode': S_IFREG | 0o644, 'links': 1, 'size': len(data), 'direct': [0] * 10, 'indirect': 0, 'dindirect': 0, 'tindirect': 0}
         for lblk in range((len(data) + 511) // 512):
             pblk = self._inode_get_block(ino, lblk)
             chunk = data[lblk * 512:(lblk + 1) * 512]
@@ -124,7 +203,7 @@ class CrispFSBuilder:
         free_blocks = self.total_blocks - len(self.used_blocks)
         free_inodes = self.inode_count - len(self.used_inodes)
         struct.pack_into('>8sIIIIIIII', self.img, 0,
-                         b'CRSPFS01',
+                         b'CRSPFS02',
                          self.total_blocks,
                          self.inode_count,
                          self.inode_bm_blk,
@@ -139,10 +218,10 @@ class CrispFSBuilder:
             idx = ino - 1
             blk = self.inode_tbl_blk + (idx // 8)
             off = blk * BLOCK_SIZE + (idx % 8) * 64
-            struct.pack_into('>HHHHII10III', self.img, off,
-                             d['mode'], d['links'], 0, 0,
+            struct.pack_into('>HHIII10III', self.img, off,
+                             d['mode'], d['links'], d.get('tindirect', 0),
                              d['size'], 0,
-                             *d['direct'], d['indirect'], 0)
+                             *d['direct'], d['indirect'], d.get('dindirect', 0))
         return bytes(self.img)
 
 
@@ -236,7 +315,8 @@ def main():
                 '# /etc/mime.conf - system MIME associations\n'
                 'text/plain=/bin/editor\n'
                 'text/x-shellscript=/bin/sh\n'
-                'application/x-crisp-exec=/bin/sh\n')
+                'application/x-crisp-exec=/bin/sh\n'
+                'application/epub+zip=/bin/epubReader\n')
     fs.add_file(etc, 'motd',
                 'Welcome to the crisp OS!\n'
                 'A tiny, bespoke Unix-like OS for 68k Macintosh.\n')

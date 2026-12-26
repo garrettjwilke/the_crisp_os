@@ -33,7 +33,7 @@ static void list_commands(void)
         return;
     }
 
-    char names[64][28];
+    char names[64][256];
     int count = 0;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL && count < 64) {
@@ -52,7 +52,7 @@ static void list_commands(void)
     for (int i = 0; i < count; i++) {
         for (int j = i + 1; j < count; j++) {
             if (strcmp(names[i], names[j]) > 0) {
-                char tmp[28];
+                char tmp[256];
                 strcpy(tmp, names[i]);
                 strcpy(names[i], names[j]);
                 strcpy(names[j], tmp);
@@ -82,7 +82,7 @@ static void list_commands(void)
 
 static int show_page(const char *cmd)
 {
-    char path[96];
+    char path[512];
     snprintf(path, sizeof(path), "/etc/help/%s.md", cmd);
     FILE *fp = fopen(path, "r");
     if (!fp) {

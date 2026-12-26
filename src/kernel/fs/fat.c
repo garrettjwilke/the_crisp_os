@@ -41,6 +41,9 @@ static fat_icache_t g_icache[FAT_ICACHE_SIZE];
 static uint8_t      g_fat_sec[512];
 static uint8_t      g_dir_sec[512];
 
+static uint32_t fat_alloc_clus(fat_state_t *f);
+static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val);
+
 static uint16_t le16(const uint8_t *p)
 {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -136,51 +139,153 @@ typedef struct {
     uint8_t  attr;
 } fat_entry_t;
 
+static uint8_t fat_lfn_checksum(const uint8_t *sfn)
+{
+    uint8_t sum = 0;
+    for (int i = 0; i < 11; i++)
+        sum = (uint8_t)(((sum & 1U) ? 0x80U : 0U) + (sum >> 1) + sfn[i]);
+    return sum;
+}
+
+static void fat_lfn_put(char *dst, int seq, const uint8_t *e)
+{
+    static const uint8_t off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    int base = (seq - 1) * 13;
+    for (int i = 0; i < 13; i++) {
+        uint16_t ch = (uint16_t)e[off[i]] | ((uint16_t)e[off[i] + 1] << 8);
+        int pos = base + i;
+        if (pos >= VFS_MAX_NAME - 1)
+            break;
+        if (ch == 0x0000U || ch == 0xFFFFU) {
+            dst[pos] = '\0';
+            return;
+        }
+        dst[pos] = (ch < 128U) ? (char)ch : '?';
+    }
+}
+
+static int fat_dir_lba(fat_state_t *f, uint32_t dir_clus, uint32_t slot, uint32_t *lba_out, int *idx_out)
+{
+    uint32_t sec = slot / 16U;
+    int idx = (int)(slot % 16U);
+    bool fixed_root = (!f->is_fat32 && dir_clus == 0);
+    if (fixed_root) {
+        if (sec >= f->root_secs)
+            return -1;
+        *lba_out = f->root_lba + sec;
+        *idx_out = idx;
+        return 0;
+    }
+    uint32_t cur = dir_clus;
+    uint32_t skip = sec / f->sec_per_clus;
+    uint32_t sec_idx = sec % f->sec_per_clus;
+    while (skip--) {
+        cur = fat_next_clus(f, cur);
+        if (cur < 2 || cur >= 0x0FFFFFF8U)
+            return -1;
+    }
+    if (cur < 2 || cur >= 0x0FFFFFF8U)
+        return -1;
+    *lba_out = clus_to_lba(f, cur) + sec_idx;
+    *idx_out = idx;
+    return 0;
+}
+
+static int fat_dir_grow(fat_state_t *f, uint32_t dir_clus)
+{
+    uint32_t cur;
+    uint32_t nc;
+    if (!f->is_fat32 && dir_clus == 0)
+        return -1;
+    cur = dir_clus;
+    for (;;) {
+        uint32_t nxt = fat_next_clus(f, cur);
+        if (nxt < 2 || nxt >= 0x0FFFFFF8U)
+            break;
+        cur = nxt;
+    }
+    nc = fat_alloc_clus(f);
+    if (!nc)
+        return -1;
+    return fat_set_entry(f, cur, nc);
+}
+
 /* Iterate directory entries; if target_name != NULL, match by name; else match by index */
-static int fat_scan_dir(const fat_state_t *f, uint32_t dir_clus,
+static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
                         const char *target_name, uint32_t target_idx,
                         char *out_name, fat_entry_t *out_ent)
 {
     uint32_t seen = 0;
-    bool fixed_root = (!f->is_fat32 && dir_clus == 0);
-    uint32_t cur_clus = dir_clus;
-    uint32_t sec_idx = 0;
+    uint32_t slot = 0;
+    char lfn[VFS_MAX_NAME];
+    uint8_t lfn_sum = 0;
+    int lfn_expect = 0;
+    int lfn_ok = 0;
+
+    kmemset(lfn, 0, sizeof(lfn));
 
     for (;;) {
         uint32_t lba;
-        if (fixed_root) {
-            if (sec_idx >= f->root_secs)
-                return -1;
-            lba = f->root_lba + sec_idx++;
-        } else {
-            if (cur_clus < 2 || cur_clus >= 0x0FFFFFF8U)
-                return -1;
-            lba = clus_to_lba(f, cur_clus) + sec_idx++;
-            if (sec_idx >= f->sec_per_clus) {
-                sec_idx = 0;
-                cur_clus = fat_next_clus(f, cur_clus);
-            }
-        }
-
+        int idx;
+        const uint8_t *e;
+        if (fat_dir_lba(f, dir_clus, slot, &lba, &idx) != 0)
+            return -1;
         if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
             return -1;
+        e = g_dir_sec + idx * 32;
+        slot++;
 
-        for (int i = 0; i < 16; i++) {
-            const uint8_t *e = g_dir_sec + i * 32;
-            if (e[0] == 0x00)
-                return -1; /* end of directory */
-            if (e[0] == 0xE5)
-                continue;  /* deleted */
-            uint8_t attr = e[11];
-            if (attr == 0x0F || (attr & 0x08))
-                continue;  /* LFN or volume label */
-
-            char name[16];
-            format_83_name(e, name);
-            if (name[0] == '\0')
+        if (e[0] == 0x00)
+            return -1;
+        if (e[0] == 0xE5) {
+            lfn_ok = 0;
+            lfn_expect = 0;
+            continue;
+        }
+        if (e[11] == 0x0F) {
+            int seq = e[0] & 0x1F;
+            if (seq < 1 || seq > 20) {
+                lfn_ok = 0;
+                lfn_expect = 0;
                 continue;
+            }
+            if (e[0] & 0x40) {
+                kmemset(lfn, 0, sizeof(lfn));
+                lfn_sum = e[13];
+                lfn_expect = seq;
+                lfn_ok = 1;
+            }
+            if (!lfn_ok || seq != lfn_expect || e[13] != lfn_sum) {
+                lfn_ok = 0;
+                lfn_expect = 0;
+                continue;
+            }
+            fat_lfn_put(lfn, seq, e);
+            lfn_expect = seq - 1;
+            continue;
+        }
+        if (e[11] & 0x08) {
+            lfn_ok = 0;
+            lfn_expect = 0;
+            continue;
+        }
 
-            bool match = target_name ? str_ieq(name, target_name) : (seen == target_idx);
+        char name[VFS_MAX_NAME];
+        if (lfn_ok && lfn_expect == 0 && lfn[0] && fat_lfn_checksum(e) == lfn_sum)
+            kstrncpy(name, lfn, VFS_MAX_NAME - 1);
+        else
+            format_83_name(e, name);
+        name[VFS_MAX_NAME - 1] = '\0';
+        lfn_ok = 0;
+        lfn_expect = 0;
+        if (name[0] == '\0')
+            continue;
+
+        {
+            char shortn[16];
+            format_83_name(e, shortn);
+            bool match = target_name ? (str_ieq(name, target_name) || str_ieq(shortn, target_name))
+                                     : (seen == target_idx);
             if (match) {
                 if (out_name)
                     kstrcpy(out_name, name);
@@ -189,16 +294,16 @@ static int fat_scan_dir(const fat_state_t *f, uint32_t dir_clus,
                     uint32_t lo = (uint32_t)le16(e + 26);
                     out_ent->first_clus = (hi << 16) | lo;
                     out_ent->size = le32(e + 28);
-                    out_ent->attr = attr;
+                    out_ent->attr = e[11];
                 }
                 return 0;
             }
-            seen++;
         }
+        seen++;
     }
 }
 
-static int fat_resolve(const fat_state_t *f, const char *rel, fat_entry_t *out)
+static int fat_resolve(fat_state_t *f, const char *rel, fat_entry_t *out)
 {
     uint32_t cur_clus = f->is_fat32 ? f->root_clus : 0U;
     out->first_clus = cur_clus;
@@ -212,7 +317,7 @@ static int fat_resolve(const fat_state_t *f, const char *rel, fat_entry_t *out)
         return 0;
 
     while (*p) {
-        char comp[32];
+        char comp[VFS_MAX_NAME];
         size_t len = 0;
         while (*p && *p != '/' && len < sizeof(comp) - 1)
             comp[len++] = *p++;
@@ -332,7 +437,7 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
     if (fat_resolve(f, rel, &dir) != 0 || !(dir.attr & 0x10))
         return -1;
 
-    char name[16];
+    char name[VFS_MAX_NAME];
     fat_entry_t ent;
     if (fat_scan_dir(f, dir.first_clus, NULL, index, name, &ent) != 0)
         return -1;
@@ -499,53 +604,277 @@ static int name_to_83(const char *name, uint8_t out[11])
     return out[0] != ' ' ? 0 : -1;
 }
 
-static int fat_find_dirent_slot(fat_state_t *f, uint32_t dir_clus,
-                                const char *name, uint32_t *lba_out, int *idx_out,
-                                int want_free)
+typedef struct {
+    uint32_t lba;
+    int      idx;
+} fat_slot_t;
+
+static int fat_short_taken(fat_state_t *f, uint32_t dir_clus, const uint8_t sfn[11])
 {
-    bool fixed_root = (!f->is_fat32 && dir_clus == 0);
-    uint32_t cur_clus = dir_clus;
-    uint32_t sec_idx = 0;
-    uint8_t want[11];
-    if (name && name_to_83(name, want) != 0)
+    uint32_t slot = 0;
+    for (;;) {
+        uint32_t lba;
+        int idx;
+        const uint8_t *e;
+        if (fat_dir_lba(f, dir_clus, slot, &lba, &idx) != 0)
+            return 0;
+        if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+            return 0;
+        e = g_dir_sec + idx * 32;
+        slot++;
+        if (e[0] == 0x00)
+            return 0;
+        if (e[0] == 0xE5 || e[11] == 0x0F)
+            continue;
+        if (kmemcmp(e, sfn, 11) == 0)
+            return 1;
+    }
+}
+
+static int fat_make_short(fat_state_t *f, uint32_t dir_clus, const char *name, uint8_t out[11])
+{
+    uint8_t base[11];
+    if (name_to_83(name, base) != 0)
         return -1;
+    if (!fat_short_taken(f, dir_clus, base)) {
+        int plain = 1;
+        const char *p = name;
+        while (*p) {
+            char c = *p++;
+            if (c == ' ' || c == '+' || c == ',' || c == ';' || c == '=' || c == '[' || c == ']')
+                plain = 0;
+        }
+        if (plain && kstrlen(name) <= 12)
+            {
+                /* Keep the generated 8.3 alias even when the visible name needs LFN. */
+            }
+        kmemcpy(out, base, 11);
+        if (!fat_short_taken(f, dir_clus, out))
+            return 0;
+    }
+    for (int n = 1; n < 100; n++) {
+        char tmp[16];
+        int t = 0;
+        uint8_t cand[11];
+        kmemset(cand, ' ', 11);
+        for (int i = 0; i < 8 && base[i] != ' '; i++)
+            tmp[t++] = (char)base[i];
+        tmp[t] = '\0';
+        {
+            char gen[20];
+            int glen;
+            kstrcpy(gen, tmp);
+            glen = (int)kstrlen(gen);
+            if (n >= 10 && glen > 6)
+                glen = 6;
+            else if (glen > 7)
+                glen = 7;
+            gen[glen++] = '~';
+            if (n >= 10) {
+                gen[glen++] = (char)('0' + n / 10);
+                gen[glen++] = (char)('0' + n % 10);
+            } else {
+                gen[glen++] = (char)('0' + n);
+            }
+            gen[glen] = '\0';
+            name_to_83(gen, cand);
+            for (int i = 0; i < 3; i++)
+                cand[8 + i] = base[8 + i];
+        }
+        if (!fat_short_taken(f, dir_clus, cand)) {
+            kmemcpy(out, cand, 11);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int fat_find_named(fat_state_t *f, uint32_t dir_clus, const char *name,
+                          fat_slot_t *lfn_slots, int *lfn_n, fat_slot_t *short_slot,
+                          fat_entry_t *out_ent)
+{
+    uint32_t slot = 0;
+    char lfn[VFS_MAX_NAME];
+    uint8_t lfn_sum = 0;
+    int lfn_ok = 0;
+    int nlf = 0;
+    fat_slot_t pending[20];
+
+    kmemset(lfn, 0, sizeof(lfn));
+    if (lfn_n)
+        *lfn_n = 0;
 
     for (;;) {
         uint32_t lba;
-        if (fixed_root) {
-            if (sec_idx >= f->root_secs)
-                return -1;
-            lba = f->root_lba + sec_idx++;
-        } else {
-            if (cur_clus < 2 || cur_clus >= 0x0FFFFFF8U)
-                return -1;
-            lba = clus_to_lba(f, cur_clus) + sec_idx++;
-            if (sec_idx >= f->sec_per_clus) {
-                sec_idx = 0;
-                cur_clus = fat_next_clus(f, cur_clus);
+        int idx;
+        const uint8_t *e;
+        fat_slot_t here;
+        if (fat_dir_lba(f, dir_clus, slot, &lba, &idx) != 0)
+            return -1;
+        if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+            return -1;
+        e = g_dir_sec + idx * 32;
+        here.lba = lba;
+        here.idx = idx;
+        slot++;
+        if (e[0] == 0x00)
+            return -1;
+        if (e[0] == 0xE5) {
+            lfn_ok = 0;
+            nlf = 0;
+            continue;
+        }
+        if (e[11] == 0x0F) {
+            int seq = e[0] & 0x1F;
+            if ((e[0] & 0x40) || !lfn_ok) {
+                kmemset(lfn, 0, sizeof(lfn));
+                lfn_sum = e[13];
+                lfn_ok = 1;
+                nlf = 0;
             }
+            if (nlf < 20)
+                pending[nlf++] = here;
+            if (seq >= 1 && seq <= 20)
+                fat_lfn_put(lfn, seq, e);
+            continue;
+        }
+        if (e[11] & 0x08) {
+            lfn_ok = 0;
+            nlf = 0;
+            continue;
+        }
+        {
+            char vis[VFS_MAX_NAME];
+            char shortn[16];
+            if (lfn_ok && lfn[0] && fat_lfn_checksum(e) == lfn_sum)
+                kstrncpy(vis, lfn, VFS_MAX_NAME - 1);
+            else
+                format_83_name(e, vis);
+            vis[VFS_MAX_NAME - 1] = '\0';
+            format_83_name(e, shortn);
+            if (str_ieq(vis, name) || str_ieq(shortn, name)) {
+                if (short_slot)
+                    *short_slot = here;
+                if (lfn_slots && lfn_n && lfn_ok && fat_lfn_checksum(e) == lfn_sum) {
+                    for (int i = 0; i < nlf; i++)
+                        lfn_slots[i] = pending[i];
+                    *lfn_n = nlf;
+                }
+                if (out_ent) {
+                    uint32_t hi = f->is_fat32 ? (uint32_t)le16(e + 20) : 0U;
+                    uint32_t lo = (uint32_t)le16(e + 26);
+                    out_ent->first_clus = (hi << 16) | lo;
+                    out_ent->size = le32(e + 28);
+                    out_ent->attr = e[11];
+                }
+                return 0;
+            }
+        }
+        lfn_ok = 0;
+        nlf = 0;
+    }
+}
+
+static int fat_find_free_run(fat_state_t *f, uint32_t dir_clus, int need, fat_slot_t *slots)
+{
+    uint32_t slot = 0;
+    int run = 0;
+    fat_slot_t pending[21];
+    if (need < 1 || need > 21)
+        return -1;
+    for (;;) {
+        uint32_t lba;
+        int idx;
+        const uint8_t *e;
+        if (fat_dir_lba(f, dir_clus, slot, &lba, &idx) != 0) {
+            if (fat_dir_grow(f, dir_clus) != 0)
+                return -1;
+            continue;
         }
         if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
             return -1;
-        for (int i = 0; i < 16; i++) {
-            uint8_t *e = g_dir_sec + i * 32;
-            if (want_free) {
-                if (e[0] == 0x00 || e[0] == 0xE5) {
-                    *lba_out = lba;
-                    *idx_out = i;
-                    return 0;
-                }
-            } else if (e[0] != 0x00 && e[0] != 0xE5 && e[11] != 0x0F) {
-                if (kmemcmp(e, want, 11) == 0) {
-                    *lba_out = lba;
-                    *idx_out = i;
-                    return 0;
+        e = g_dir_sec + idx * 32;
+        if (e[0] == 0x00 || e[0] == 0xE5) {
+            pending[run].lba = lba;
+            pending[run].idx = idx;
+            run++;
+            if (run >= need) {
+                for (int i = 0; i < need; i++)
+                    slots[i] = pending[i];
+                return 0;
+            }
+        } else {
+            run = 0;
+        }
+        slot++;
+        if (slot > 65535U)
+            return -1;
+    }
+}
+
+static void fat_lfn_store_char(uint8_t *e, int i, char c)
+{
+    static const uint8_t off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    e[off[i]] = (uint8_t)c;
+    e[off[i] + 1] = 0;
+}
+
+static int fat_write_lfn_name(fat_state_t *f, const fat_slot_t *slots, int nlf,
+                              const char *name, const uint8_t sfn[11],
+                              uint8_t attr, uint32_t clus)
+{
+    int nlen = (int)kstrlen(name);
+    uint8_t sum = fat_lfn_checksum(sfn);
+    int total = nlf + 1;
+    for (int s = 0; s < total; s++) {
+        if (blk_read(f->dev, slots[s].lba, 1, g_dir_sec) != 0)
+            return -1;
+        uint8_t *e = g_dir_sec + slots[s].idx * 32;
+        kmemset(e, 0, 32);
+        if (s < nlf) {
+            int seq = nlf - s;
+            int base = (seq - 1) * 13;
+            e[0] = (uint8_t)seq;
+            if (s == 0)
+                e[0] |= 0x40;
+            e[11] = 0x0F;
+            e[13] = sum;
+            for (int i = 0; i < 13; i++) {
+                int pos = base + i;
+                if (pos < nlen)
+                    fat_lfn_store_char(e, i, name[pos]);
+                else if (pos == nlen)
+                    fat_lfn_store_char(e, i, 0);
+                else {
+                    static const uint8_t off[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+                    e[off[i]] = 0xFF;
+                    e[off[i] + 1] = 0xFF;
                 }
             }
-            if (e[0] == 0x00 && !want_free)
-                return -1;
+        } else {
+            kmemcpy(e, sfn, 11);
+            e[11] = attr;
+            if (f->is_fat32)
+                put_le16(e + 20, (uint16_t)(clus >> 16));
+            put_le16(e + 26, (uint16_t)clus);
+            put_le32(e + 28, 0);
         }
+        if (blk_write(f->dev, slots[s].lba, 1, g_dir_sec) != 0)
+            return -1;
     }
+    return 0;
+}
+
+static int fat_delete_slots(fat_state_t *f, const fat_slot_t *slots, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (blk_read(f->dev, slots[i].lba, 1, g_dir_sec) != 0)
+            return -1;
+        g_dir_sec[slots[i].idx * 32] = 0xE5;
+        if (blk_write(f->dev, slots[i].lba, 1, g_dir_sec) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 static int fat_update_size(fat_state_t *f, uint32_t first_clus, uint32_t size)
@@ -646,12 +975,12 @@ static int fat_split_parent(fat_state_t *f, const char *rel, uint32_t *dir_clus,
     fat_entry_t parent;
     if (!slash) {
         *dir_clus = f->is_fat32 ? f->root_clus : 0U;
-        kstrncpy(leaf, copy, 27);
-        leaf[27] = '\0';
+        kstrncpy(leaf, copy, VFS_MAX_NAME - 1);
+        leaf[VFS_MAX_NAME - 1] = '\0';
         return leaf[0] ? 0 : -1;
     }
-    kstrncpy(leaf, slash + 1, 27);
-    leaf[27] = '\0';
+    kstrncpy(leaf, slash + 1, VFS_MAX_NAME - 1);
+    leaf[VFS_MAX_NAME - 1] = '\0';
     if (slash == copy) {
         *dir_clus = f->is_fat32 ? f->root_clus : 0U;
         return 0;
@@ -667,42 +996,54 @@ static int fat_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
     uint32_t dir_clus = 0;
-    char leaf[28];
+    char leaf[VFS_MAX_NAME];
+    uint8_t sfn[11];
+    fat_slot_t slots[21];
+    int nlen;
+    int nlf;
+    uint32_t clus = 0;
+    uint8_t attr;
     if (fat_split_parent(f, rel, &dir_clus, leaf) != 0)
         return -1;
-    fat_entry_t existing;
-    char parent_path[VFS_MAX_PATH];
-    (void)parent_path;
-    uint32_t lba = 0;
-    int idx = 0;
-    if (fat_find_dirent_slot(f, dir_clus, leaf, &lba, &idx, 0) == 0)
+    if (fat_find_named(f, dir_clus, leaf, NULL, NULL, NULL, NULL) == 0)
         return -1;
-    if (fat_find_dirent_slot(f, dir_clus, NULL, &lba, &idx, 1) != 0)
+    if (fat_make_short(f, dir_clus, leaf, sfn) != 0)
         return -1;
-    if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+    nlen = (int)kstrlen(leaf);
+    nlf = (nlen + 12) / 13;
+    if (nlf < 1)
+        nlf = 1;
+    if (fat_find_free_run(f, dir_clus, nlf + 1, slots) != 0)
         return -1;
-    uint8_t *e = g_dir_sec + idx * 32;
-    kmemset(e, 0, 32);
-    if (name_to_83(leaf, e) != 0)
-        return -1;
-    uint32_t clus = 0;
     if (mode & S_IFDIR) {
         clus = fat_alloc_clus(f);
         if (!clus)
             return -1;
-        e[11] = 0x10;
+        attr = 0x10;
     } else {
-        e[11] = 0x20;
+        attr = 0x20;
     }
-    if (f->is_fat32)
-        put_le16(e + 20, (uint16_t)(clus >> 16));
-    put_le16(e + 26, (uint16_t)clus);
-    put_le32(e + 28, 0);
-    if (blk_write(f->dev, lba, 1, g_dir_sec) != 0)
+    if (fat_write_lfn_name(f, slots, nlf, leaf, sfn, attr, clus) != 0)
         return -1;
     if (out_ino)
         *out_ino = icache_put(clus, 0, mode);
-    (void)existing;
+    return 0;
+}
+
+static int fat_unlink_name(fat_state_t *f, uint32_t dir_clus, const char *leaf, int free_data)
+{
+    fat_slot_t lfn_slots[20];
+    fat_slot_t short_slot;
+    fat_entry_t ent;
+    int nlf = 0;
+    if (fat_find_named(f, dir_clus, leaf, lfn_slots, &nlf, &short_slot, &ent) != 0)
+        return -1;
+    if (fat_delete_slots(f, lfn_slots, nlf) != 0)
+        return -1;
+    if (fat_delete_slots(f, &short_slot, 1) != 0)
+        return -1;
+    if (free_data && ent.first_clus >= 2)
+        fat_free_chain(f, ent.first_clus);
     return 0;
 }
 
@@ -710,24 +1051,48 @@ static int fat_unlink(vfs_mount_t *mnt, const char *rel)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
     uint32_t dir_clus = 0;
-    char leaf[28];
+    char leaf[VFS_MAX_NAME];
     if (fat_split_parent(f, rel, &dir_clus, leaf) != 0)
         return -1;
-    uint32_t lba = 0;
-    int idx = 0;
-    if (fat_find_dirent_slot(f, dir_clus, leaf, &lba, &idx, 0) != 0)
+    return fat_unlink_name(f, dir_clus, leaf, 1);
+}
+
+static int fat_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+    uint32_t old_dir = 0, new_dir = 0;
+    char old_leaf[VFS_MAX_NAME], new_leaf[VFS_MAX_NAME];
+    fat_entry_t ent;
+    uint8_t sfn[11];
+    fat_slot_t slots[21];
+    int nlen, nlf;
+    if (fat_split_parent(f, old_rel, &old_dir, old_leaf) != 0)
         return -1;
-    if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+    if (fat_split_parent(f, new_rel, &new_dir, new_leaf) != 0)
         return -1;
-    uint8_t *e = g_dir_sec + idx * 32;
-    uint32_t hi = f->is_fat32 ? (uint32_t)le16(e + 20) : 0U;
-    uint32_t clus = (hi << 16) | (uint32_t)le16(e + 26);
-    e[0] = 0xE5;
-    if (blk_write(f->dev, lba, 1, g_dir_sec) != 0)
+    if (fat_find_named(f, old_dir, old_leaf, NULL, NULL, NULL, &ent) != 0)
         return -1;
-    if (clus >= 2)
-        fat_free_chain(f, clus);
-    return 0;
+    if (fat_find_named(f, new_dir, new_leaf, NULL, NULL, NULL, NULL) == 0) {
+        if (fat_unlink_name(f, new_dir, new_leaf, 1) != 0)
+            return -1;
+    }
+    if (fat_make_short(f, new_dir, new_leaf, sfn) != 0)
+        return -1;
+    nlen = (int)kstrlen(new_leaf);
+    nlf = (nlen + 12) / 13;
+    if (nlf < 1)
+        nlf = 1;
+    if (fat_find_free_run(f, new_dir, nlf + 1, slots) != 0)
+        return -1;
+    if (fat_write_lfn_name(f, slots, nlf, new_leaf, sfn, ent.attr, ent.first_clus) != 0)
+        return -1;
+    /* Restore original size on the new short entry. */
+    if (blk_read(f->dev, slots[nlf].lba, 1, g_dir_sec) != 0)
+        return -1;
+    put_le32(g_dir_sec + slots[nlf].idx * 32 + 28, ent.size);
+    if (blk_write(f->dev, slots[nlf].lba, 1, g_dir_sec) != 0)
+        return -1;
+    return fat_unlink_name(f, old_dir, old_leaf, 0);
 }
 
 static int fat_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
@@ -752,8 +1117,8 @@ const fs_ops_t fat_ops = {
     .create   = fat_create,
     .truncate = fat_truncate,
     .unlink   = fat_unlink,
-    .rename   = NULL,
-    .rmdir    = NULL,
+    .rename   = fat_rename,
+    .rmdir    = fat_unlink,
     .chmod    = NULL,
     .symlink  = NULL,
     .readlink = NULL,
