@@ -105,6 +105,10 @@ int      ui_capture_release(void);
 int      ui_timer_set(int win, uint16_t id, uint32_t ms);
 int      ui_timer_cancel(int win, uint16_t id);
 int      ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags);
+void     ui_draw_glyph(int x, int y, const gfx_icon_t *ic, int inverted);
+void     ui_draw_icon_button(const gfx_rect_t *r, const gfx_icon_t *ic, uint32_t flags);
+void     ui_draw_icon_label_button(const gfx_rect_t *r, const gfx_icon_t *ic,
+                                   const char *label, uint32_t flags);
 int      ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb);
 int      ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev);
 int      ui_w_focus_ring(const gfx_rect_t *r);
@@ -328,5 +332,27 @@ void     crisp_lock_acquire(volatile uint8_t *lock);
 void     crisp_lock_release(volatile uint8_t *lock);
 
 int      mouse_get(mouse_state_t *out);
+
+/* Delayed hover tooltip helper (uses ui_timer_set so rapid mouse sweeps
+ * across buttons/controls do not spam window creation or redraws). */
+#define UI_TOOLTIP_DELAY_MS    450
+#define UI_TOOLTIP_TIMER_ID    0x7F01
+
+typedef struct {
+    int        owner_win;
+    int        tip_win;
+    int        pending_id;
+    int        shown_id;
+    uint16_t   timer_id;
+    uint16_t   delay_ms;
+    gfx_rect_t anchor;
+    char       text[64];
+} ui_tooltip_t;
+
+void     ui_tooltip_init(ui_tooltip_t *tt, int owner_win);
+void     ui_tooltip_hover(ui_tooltip_t *tt, int target_id,
+                          const char *text, const gfx_rect_t *anchor);
+void     ui_tooltip_hide(ui_tooltip_t *tt);
+int      ui_tooltip_handle_event(ui_tooltip_t *tt, const ui_event_t *ev);
 
 #endif /* _CRISP_GUI_H */

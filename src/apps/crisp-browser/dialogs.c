@@ -355,6 +355,8 @@ static void st_draw(void)
                 st_draw_cb(x, y, pane_r.w, "Open new tabs in background", g_br.st_draft.open_tabs_bg);
                 y += 20;
                 st_draw_cb(x, y, pane_r.w, "Simple fast mono rendering", g_br.st_draft.simple_render);
+                y += 20;
+                st_draw_cb(x, y, pane_r.w, "Show web page alt-text on hover", g_br.st_show_alt_text);
                 y += 24;
                 gfx_draw_bold(x, y, "Scroll lines per step:");
                 y += 16;
@@ -432,6 +434,7 @@ void settings_open(void)
     }
 
     g_br.st_draft = g_br.prefs;
+    g_br.st_show_alt_text = g_br.show_alt_text;
     g_br.st_page = 0;
     g_br.st_msg[0] = '\0';
     memset(&g_br.st_sb, 0, sizeof(g_br.st_sb));
@@ -443,7 +446,7 @@ void settings_open(void)
     ui_get_work_area(&wa);
     memset(&wd, 0, sizeof(wd));
     wd.w = 360;
-    wd.h = 228;
+    wd.h = 248;
     wd.x = (int16_t)(wa.x + (wa.w - wd.w) / 2);
     wd.y = (int16_t)(wa.y + (wa.h - wd.h) / 2);
     wd.title = "the crisp browser settings";
@@ -504,6 +507,9 @@ int settings_handle_event(const ui_event_t *ev)
         }
         if (gfx_rect_contains(&save_r, ev->x, ev->y)) {
             g_br.prefs = g_br.st_draft;
+            g_br.show_alt_text = g_br.st_show_alt_text ? 1 : 0;
+            if (!g_br.show_alt_text)
+                ui_tooltip_hide(&g_br.tip);
             prefs_save(&g_br.prefs);
             settings_close();
             render_draw_all();
@@ -535,7 +541,9 @@ int settings_handle_event(const ui_event_t *ev)
                 g_br.st_draft.open_tabs_bg = !g_br.st_draft.open_tabs_bg;
             else if (ev->x >= x && ev->y >= y + 60 && ev->y < y + 78)
                 g_br.st_draft.simple_render = !g_br.st_draft.simple_render;
-            else if (ev->y >= y + 100 && ev->y < y + 118) {
+            else if (ev->x >= x && ev->y >= y + 80 && ev->y < y + 98)
+                g_br.st_show_alt_text = !g_br.st_show_alt_text;
+            else if (ev->y >= y + 120 && ev->y < y + 138) {
                 for (i = 0; i < 4; i++) {
                     if (ev->x >= x + i * 52 && ev->x < x + i * 52 + 48)
                         g_br.st_draft.scroll_lines = g_sc_opts[i];

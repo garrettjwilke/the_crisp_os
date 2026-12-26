@@ -168,7 +168,8 @@ FONTS_DIR   := $(VARIANT_DIR)/fonts
 CURSOR_SRCS := $(wildcard assets/cursors/*.png assets/cursors/manifest.json)
 PAT_SRCS    := $(wildcard assets/patterns/*.png assets/patterns/manifest.json)
 ICON_SRCS   := $(wildcard assets/icons/*.png)
-GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h
+GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h
+UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
@@ -230,6 +231,9 @@ $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_patterns.c: scripts/png2crisp.py $(PAT_
 
 $(GEN_DIR)/gen_icons.h $(GEN_DIR)/gen_icons.c: scripts/png2crisp.py $(ICON_SRCS) | $(VARIANT_DIR)
 	python3 scripts/png2crisp.py icons --src-dir assets/icons --out-dir $(GEN_DIR) --format c
+
+$(GEN_DIR)/crisp_ui_icons.h: scripts/mkuiicons.py $(UI_ICON_SRCS) | $(VARIANT_DIR)
+	python3 scripts/mkuiicons.py assets/ui-icons $@ CRISP_UI_ICONS_H
 
 $(OBJROOT)/gen/gen_cursors.o: $(GEN_DIR)/gen_cursors.c $(GEN_DIR)/gen_cursors.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -301,6 +305,10 @@ $(OBJROOT)/src/api/gui_libc.o: src/api/gui_libc.c src/api/include/crisp_gui.h sr
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/icon_libc.o: src/api/icon_libc.c src/api/include/crisp_gui.h src/kernel/include/crisp_api.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
 $(OBJROOT)/src/api/posix_ext.o: src/api/posix_ext.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -321,7 +329,7 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----

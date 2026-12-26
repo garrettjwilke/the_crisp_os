@@ -92,14 +92,14 @@ static const ui_menu_t g_menus[] = {
     { "View",      g_view_items, 2 }
 };
 
-static const char *const g_tb_labels_idle[5] = { "SB", "<", ">", "R", "Home" };
-static const char *const g_tb_labels_busy[5] = { "SB", "<", ">", "X", "Home" };
-
 /* ---- Status & title helpers ---- */
 
 void browser_set_status(const char *msg)
 {
-    snprintf(g_br.status_buf, sizeof(g_br.status_buf), "%s", msg ? msg : "");
+    const char *m = msg ? msg : "";
+    if (strcmp(g_br.status_buf, m) == 0)
+        return;
+    snprintf(g_br.status_buf, sizeof(g_br.status_buf), "%s", m);
     g_br.ui_status.text = g_br.status_buf;
     if (g_br.win > 0)
         render_draw_status();
@@ -144,7 +144,7 @@ static void sync_tab_labels(void)
     g_br.ui_tabs.labels = g_br.tab_labels;
     g_br.ui_tabs.count = (int16_t)g_br.ntabs;
     g_br.ui_tabs.selected = (int16_t)g_br.cur_tab;
-    g_br.ui_tabs.flags = (g_br.ntabs > 1) ? UI_W_CLOSABLE : 0;
+    g_br.ui_tabs.flags = UI_W_CLOSABLE;
 }
 
 static void sync_menu_checks(void)
@@ -350,8 +350,7 @@ static void load_inline_images(void)
             I->state = IMG_FAILED;
         }
 
-        ui_win_invalidate(g_br.win, NULL);
-        render_draw_all();
+        render_draw_viewport();
     }
 }
 
@@ -474,7 +473,6 @@ static void display_response(const char *req_url, const char *final_url,
     snprintf(g_br.status_buf, sizeof(g_br.status_buf), "%s", status_msg);
     g_br.ui_status.text = g_br.status_buf;
 
-    ui_win_invalidate(g_br.win, NULL);
     render_draw_all();
     load_inline_images();
 }
@@ -501,13 +499,14 @@ void browser_reflow_page(void)
 static void set_loading(int on)
 {
     g_br.loading = on;
-    g_br.ui_toolbar.labels = on ? g_tb_labels_busy : g_tb_labels_idle;
     if (on) {
         g_br.stop_flag = 0;
         ui_busy_begin("Loading...", UI_BUSY_CURSOR_ONLY);
     } else {
         ui_busy_end();
     }
+    if (g_br.win > 0)
+        render_draw_toolbar();
 }
 
 void browser_navigate(const char *raw, int push, int use_cache)
@@ -740,6 +739,21 @@ void browser_close_tab(int idx)
 
 /* ---- Menu / command dispatch ---- */
 
+static void clear_text_focus(void)
+{
+    if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls) {
+        g_br.page.ctrls[g_br.focus_ctrl].nf.tf.flags &= (uint16_t)~UI_W_FOCUSED;
+        g_br.page.ctrls[g_br.focus_ctrl].nf.tf.caret_on = 0;
+    }
+    g_br.focus_addr = 0;
+    g_br.addr_tf.flags &= (uint16_t)~UI_W_FOCUSED;
+    g_br.addr_tf.caret_on = 0;
+    g_br.focus_search = 0;
+    g_br.sb_search_tf.flags &= (uint16_t)~UI_W_FOCUSED;
+    g_br.sb_search_tf.caret_on = 0;
+    g_br.focus_ctrl = -1;
+}
+
 static void handle_cmd(int cmd)
 {
     struct browser_tab *T = &g_br.tabs[g_br.cur_tab];
@@ -767,6 +781,7 @@ static void handle_cmd(int cmd)
                 browser_set_status(msg);
                 browser_rebuild_sidebar();
                 render_draw_sidebar();
+                render_draw_toolbar();
             } else {
                 browser_set_status("Could not save site offline.");
             }
@@ -782,11 +797,14 @@ static void handle_cmd(int cmd)
         g_br.running = 0;
         break;
     case CMD_FOCUS_ADDR:
+        clear_text_focus();
+        g_br.open_dropdown = -1;
         g_br.focus_addr = 1;
-        g_br.focus_ctrl = -1;
-        g_br.focus_search = 0;
+        g_br.addr_tf.flags |= UI_W_FOCUSED;
+        g_br.addr_tf.caret_on = 1;
         g_br.addr_tf.sel = 0;
         g_br.addr_tf.cursor = g_br.addr_tf.len;
+        g_br.addr_tf.scroll_x = 0;
         render_draw_addr();
         break;
     case CMD_COPY_URL:
@@ -922,6 +940,15 @@ static void handle_main_event(const ui_event_t *ev)
 {
     int r;
 
+    /* Global Ctrl+L / Cmd+L shortcut: focus and select-all URL bar */
+    if (ev->type == UI_EV_KEY &&
+        (ev->key == 0x0c ||
+         ((ev->mods & (UI_MOD_CTRL | UI_MOD_CMD)) &&
+          (ev->key == 'l' || ev->key == 'L')))) {
+        handle_cmd(CMD_FOCUS_ADDR);
+        return;
+    }
+
     if (ev->type == UI_EV_CLOSE) {
         g_br.running = 0;
         return;
@@ -1004,6 +1031,27 @@ static void handle_main_event(const ui_event_t *ev)
                 render_scroll_to((int)g_br.vscroll.pos);
             return;
         }
+        if (ev->buttons & 1) {
+            if (g_br.focus_addr && ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, ev) > 0) {
+                render_draw_addr();
+                return;
+            }
+            if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls) {
+                gfx_rect_t cr;
+                if (render_ctrl_rect(g_br.focus_ctrl, &cr) &&
+                    ui_w_textfield_event(&cr, &g_br.page.ctrls[g_br.focus_ctrl].nf.tf, ev) > 0) {
+                    render_draw_viewport();
+                    return;
+                }
+            }
+            if (g_br.focus_search && g_br.prefs.bm_open && g_br.prefs.sb_mode == SB_SAVED) {
+                gfx_rect_t sr = gfx_rect_inset(&g_br.lay.sb_search_r, 3, 2);
+                if (ui_w_textfield_event(&sr, &g_br.sb_search_tf, ev) > 0) {
+                    render_draw_sidebar();
+                    return;
+                }
+            }
+        }
         render_update_cursor(ev->x, ev->y);
         return;
     }
@@ -1020,14 +1068,19 @@ static void handle_main_event(const ui_event_t *ev)
             ui_scrollbar_event(&g_br.lay.vscroll_r, &g_br.vscroll, ev);
             return;
         }
-        r = ui_w_toolbar_event(&g_br.lay.tb_btns_r, &g_br.ui_toolbar, ev);
-        if (r >= 2) {
-            int btn = r - 2;
-            if (btn == 0) handle_cmd(CMD_BM_TOGGLE);
-            else if (btn == 1) handle_cmd(CMD_BACK);
-            else if (btn == 2) handle_cmd(CMD_FWD);
-            else if (btn == 3) handle_cmd(g_br.loading ? CMD_STOP : CMD_RELOAD);
-            else if (btn == 4) handle_cmd(CMD_HOME);
+        if (g_br.tb_held >= 0) {
+            int btn = g_br.tb_held;
+            int hit = render_tb_hit(ev->x, ev->y);
+            g_br.tb_held = -1;
+            render_draw_toolbar();
+            if (hit == btn && render_tb_enabled(btn)) {
+                if (btn == TB_SIDEBAR) handle_cmd(CMD_BM_TOGGLE);
+                else if (btn == TB_BACK) handle_cmd(CMD_BACK);
+                else if (btn == TB_FWD) handle_cmd(CMD_FWD);
+                else if (btn == TB_RELOAD) handle_cmd(g_br.loading ? CMD_STOP : CMD_RELOAD);
+                else if (btn == TB_HOME) handle_cmd(CMD_HOME);
+                else if (btn == TB_SAVE_SITE) handle_cmd(CMD_SAVE_SITE);
+            }
             return;
         }
         return;
@@ -1045,31 +1098,48 @@ static void handle_main_event(const ui_event_t *ev)
 
     /* Toolbar press */
     if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.tb_btns_r, ev->x, ev->y)) {
-        if (ui_w_toolbar_event(&g_br.lay.tb_btns_r, &g_br.ui_toolbar, ev) > 0)
-            render_draw_all();
+        int hit = render_tb_hit(ev->x, ev->y);
+        if (hit >= 0 && render_tb_enabled(hit)) {
+            g_br.tb_held = hit;
+            render_draw_toolbar();
+        }
         return;
     }
 
     /* Address bar */
     if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.addr_r, ev->x, ev->y)) {
-        g_br.focus_addr = 1;
-        g_br.focus_ctrl = -1;
-        g_br.focus_search = 0;
+        int was_focused = g_br.focus_addr;
+        int had_ctrl = (g_br.focus_ctrl >= 0);
+        clear_text_focus();
         g_br.open_dropdown = -1;
-        ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, ev);
+        g_br.focus_addr = 1;
+        g_br.addr_tf.flags |= UI_W_FOCUSED;
+        g_br.addr_tf.caret_on = 1;
+        if (!was_focused) {
+            /* Browser exception: first single-click selects all URL text */
+            g_br.addr_tf.sel = 0;
+            g_br.addr_tf.cursor = g_br.addr_tf.len;
+            g_br.addr_tf.scroll_x = 0;
+        } else {
+            /* Already focused: standard OS single/double/triple-click selection */
+            ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, ev);
+        }
         render_draw_addr();
+        if (had_ctrl)
+            render_draw_viewport();
         return;
     }
     if (g_br.focus_addr && ev->type == UI_EV_KEY) {
         if (ev->key == UI_KEY_ESC) {
-            g_br.focus_addr = 0;
+            clear_text_focus();
             set_addr_text(g_br.cur_url);
             render_draw_addr();
             return;
         }
+        g_br.addr_tf.flags |= UI_W_FOCUSED;
         r = ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, ev);
         if (r == 2) {
-            g_br.focus_addr = 0;
+            clear_text_focus();
             render_draw_addr();
             browser_navigate(g_br.addr_buf, 1, 0);
             return;
@@ -1108,19 +1178,21 @@ static void handle_main_event(const ui_event_t *ev)
         if (g_br.prefs.sb_mode == SB_SAVED) {
             gfx_rect_t sr = gfx_rect_inset(&g_br.lay.sb_search_r, 3, 2);
             if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.sb_search_r, ev->x, ev->y)) {
+                clear_text_focus();
                 g_br.focus_search = 1;
-                g_br.focus_addr = 0;
-                g_br.focus_ctrl = -1;
+                g_br.sb_search_tf.flags |= UI_W_FOCUSED;
+                g_br.sb_search_tf.caret_on = 1;
                 ui_w_textfield_event(&sr, &g_br.sb_search_tf, ev);
                 render_draw_sidebar();
                 return;
             }
             if (g_br.focus_search && ev->type == UI_EV_KEY) {
                 if (ev->key == UI_KEY_ESC) {
-                    g_br.focus_search = 0;
+                    clear_text_focus();
                     render_draw_sidebar();
                     return;
                 }
+                g_br.sb_search_tf.flags |= UI_W_FOCUSED;
                 if (ui_w_textfield_event(&sr, &g_br.sb_search_tf, ev) > 0) {
                     browser_rebuild_sidebar();
                     render_draw_sidebar();
@@ -1151,11 +1223,12 @@ static void handle_main_event(const ui_event_t *ev)
         struct html_ctrl *C = &g_br.page.ctrls[g_br.focus_ctrl];
         gfx_rect_t cr;
         if (ev->key == UI_KEY_ESC) {
-            g_br.focus_ctrl = -1;
+            clear_text_focus();
             render_draw_viewport();
             return;
         }
         if (render_ctrl_rect(g_br.focus_ctrl, &cr)) {
+            C->nf.tf.flags |= UI_W_FOCUSED;
             r = ui_w_textfield_event(&cr, &C->nf.tf, ev);
             if (r == 2) {
                 browser_submit_form(C->form_idx, -1);
@@ -1171,9 +1244,11 @@ static void handle_main_event(const ui_event_t *ev)
     /* Viewport mouse click */
     if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.view_r, ev->x, ev->y)) {
         int ci, lk, im;
+        int had_addr = g_br.focus_addr;
 
-        g_br.focus_addr = 0;
-        g_br.focus_search = 0;
+        clear_text_focus();
+        if (had_addr)
+            render_draw_addr();
 
         /* Handle open dropdown popup click first */
         if (g_br.open_dropdown >= 0 && g_br.open_dropdown < g_br.page.nctrls) {
@@ -1205,10 +1280,11 @@ static void handle_main_event(const ui_event_t *ev)
         ci = render_hit_ctrl(ev->x, ev->y);
         if (ci >= 0) {
             struct html_ctrl *C = &g_br.page.ctrls[ci];
-            g_br.focus_ctrl = -1;
             if (C->type == CTRL_TEXT || C->type == CTRL_PASSWORD || C->type == CTRL_TEXTAREA) {
                 gfx_rect_t cr;
                 g_br.focus_ctrl = ci;
+                C->nf.tf.flags |= UI_W_FOCUSED;
+                C->nf.tf.caret_on = 1;
                 if (render_ctrl_rect(ci, &cr))
                     ui_w_textfield_event(&cr, &C->nf.tf, ev);
                 render_draw_viewport();
@@ -1335,13 +1411,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    ui_win_set_icon(g_br.win, crisp_app_icon("crisp-browser"));
     ui_win_set_menu(g_br.win, g_menus, 5, 0);
     ui_win_set_overflow(g_br.win, UI_OVERFLOW_CLIP);
+    ui_tooltip_init(&g_br.tip, g_br.win);
 
     /* Init chrome widgets */
-    g_br.ui_toolbar.labels = g_tb_labels_idle;
-    g_br.ui_toolbar.count = 5;
-    g_br.ui_toolbar.pressed = -1;
+    g_br.tb_held = -1;
 
     g_br.addr_tf.buf = g_br.addr_buf;
     g_br.addr_tf.cap = sizeof(g_br.addr_buf);
@@ -1416,6 +1492,8 @@ int main(int argc, char **argv)
             continue;
         if (pic_handle_event(&ev))
             continue;
+        if (ui_tooltip_handle_event(&g_br.tip, &ev))
+            continue;
         if (ev.win == g_br.win || ev.win == 0)
             handle_main_event(&ev);
     }
@@ -1439,6 +1517,7 @@ int main(int argc, char **argv)
     prefs_save(&g_br.prefs);
     cache_stage_clear_all();
 
+    ui_tooltip_hide(&g_br.tip);
     settings_close();
     pic_close_all();
     html_free(&g_br.page);

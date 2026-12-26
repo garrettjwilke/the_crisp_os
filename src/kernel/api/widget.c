@@ -5,8 +5,71 @@
  * Uses semantic Geneva 9 / Geneva 9 Bold typography and 1-bit classic Mac chrome.
  */
 #include "gui.h"
+#include "crisp.h"
 #include "ui_theme.h"
 #include "kstring.h"
+
+/* OS-wide multi-click tracker for text fields and text views */
+static const void *g_txt_click_obj;
+static uint32_t    g_txt_click_tick;
+static int16_t     g_txt_click_x;
+static int16_t     g_txt_click_y;
+static uint8_t     g_txt_click_count;
+
+static int txt_next_click_count(const void *obj, int16_t x, int16_t y)
+{
+    uint32_t now = via_get_ticks();
+    int dx = (int)x - (int)g_txt_click_x;
+    int dy = (int)y - (int)g_txt_click_y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    if (g_txt_click_obj == obj &&
+        (now - g_txt_click_tick) <= 30U &&
+        dx <= 6 && dy <= 6) {
+        g_txt_click_count = (g_txt_click_count >= 3) ? 1 : (uint8_t)(g_txt_click_count + 1);
+    } else {
+        g_txt_click_count = 1;
+    }
+    g_txt_click_obj = obj;
+    g_txt_click_tick = now;
+    g_txt_click_x = x;
+    g_txt_click_y = y;
+    return (int)g_txt_click_count;
+}
+
+static int txt_char_class(char c)
+{
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '_')
+        return 1; /* word */
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        return 0; /* whitespace */
+    return 2;     /* punctuation / symbol */
+}
+
+static void txt_select_word(const char *buf, uint16_t len, uint16_t pos,
+                            uint16_t *sel_out, uint16_t *cur_out)
+{
+    uint16_t a, b;
+    int cls;
+
+    if (!buf || len == 0) {
+        *sel_out = 0;
+        *cur_out = 0;
+        return;
+    }
+    if (pos >= len)
+        pos = (uint16_t)(len - 1);
+    cls = txt_char_class(buf[pos]);
+    a = pos;
+    while (a > 0 && txt_char_class(buf[a - 1]) == cls)
+        a--;
+    b = (uint16_t)(pos + 1);
+    while (b < len && txt_char_class(buf[b]) == cls)
+        b++;
+    *sel_out = a;
+    *cur_out = b;
+}
 #include "font.h"
 
 static int pt_in(const gfx_rect_t *r, int x, int y)
@@ -294,6 +357,7 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
         int rel_x = (int)ev->x - (r->x + 4) + (int)tf->scroll_x;
         int acc = 0;
         uint16_t pos = tf->len;
+        int clicks = txt_next_click_count(tf, ev->x, ev->y);
         for (i = 0; i < tf->len; i++) {
             int cw = measure_body(tf->buf + i, 1, GFX_TEXT_NORMAL);
             if (rel_x < acc + (cw >> 1)) {
@@ -302,8 +366,16 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
             }
             acc += cw;
         }
-        tf->cursor = pos;
-        tf->sel = pos;
+        if (clicks == 1) {
+            tf->cursor = pos;
+            tf->sel = pos;
+        } else if (clicks == 2) {
+            txt_select_word(tf->buf, tf->len, pos, &tf->sel, &tf->cursor);
+        } else {
+            tf->sel = 0;
+            tf->cursor = tf->len;
+        }
+        tf->flags |= UI_W_FOCUSED;
         tf->caret_on = 1;
         tf_ensure_visible(r, tf);
         return 1;
@@ -1247,9 +1319,20 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
 
     if (ev->type == UI_EV_MOUSE_DOWN && pt_in(&box, ev->x, ev->y)) {
         int idx = tv_index_at(tv, inner.w, ev->x, ev->y, inner.x, inner.y);
-        tv->cursor = (uint16_t)idx;
-        tv->sel = tv->cursor;
-        tv->dragging = 1;
+        int clicks = txt_next_click_count(tv, ev->x, ev->y);
+        if (clicks == 1) {
+            tv->cursor = (uint16_t)idx;
+            tv->sel = tv->cursor;
+            tv->dragging = 1;
+        } else if (clicks == 2) {
+            txt_select_word(tv->buf, tv->len, (uint16_t)idx, &tv->sel, &tv->cursor);
+            tv->dragging = 0;
+        } else {
+            tv->sel = 0;
+            tv->cursor = tv->len;
+            tv->dragging = 0;
+        }
+        tv->flags |= UI_W_FOCUSED;
         tv->caret_on = 1;
         tv_ensure_caret(tv, inner.w, inner.h);
         return 1;

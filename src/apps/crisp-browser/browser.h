@@ -35,6 +35,19 @@ enum {
     SB_SAVED     = 2
 };
 
+enum {
+    TB_SIDEBAR = 0,
+    TB_BACK,
+    TB_FWD,
+    TB_RELOAD,
+    TB_HOME,
+    TB_SAVE_SITE,
+    TB_COUNT
+};
+
+#define TB_BTN_W   22
+#define TB_BTN_GAP 2
+
 struct browser_tab {
     char url[ADDR_MAX];
     char title[64];
@@ -55,6 +68,7 @@ struct browser_layout {
     gfx_rect_t body_r;
     gfx_rect_t sb_r;
     gfx_rect_t sb_tabs_r;
+    gfx_rect_t sb_label_r;
     gfx_rect_t sb_action_r;
     gfx_rect_t sb_search_r;
     gfx_rect_t sb_list_r;
@@ -98,7 +112,7 @@ struct browser_state {
     char tab_label_buf[SURF_TAB_MAX][28];
 
     /* Chrome widgets */
-    ui_toolbar_t ui_toolbar;
+    int tb_held;    /* pressed toolbar button index, or -1 */
     char addr_buf[ADDR_MAX];
     ui_textfield_t addr_tf;
     ui_scrollbar_t vscroll;
@@ -136,8 +150,11 @@ struct browser_state {
     int  ctx_img_idx;
     int  ctx_sb_idx;
 
-    /* Current cursor */
+    /* Current cursor & hover tooltip (web page alt-text only, off by default) */
     int cur_cursor;
+    int show_alt_text;
+    int st_show_alt_text;
+    ui_tooltip_t tip;
 
     /* Computed layout */
     struct browser_layout lay;
@@ -160,10 +177,14 @@ void render_sync_scrollbar(void);
 void render_draw_all(void);
 void render_draw_viewport(void);
 void render_draw_rows(int r0, int r1);
+void render_draw_line_range(int l0, int l1);
+void render_draw_toolbar(void);
 void render_draw_status(void);
 void render_draw_addr(void);
 void render_draw_sidebar(void);
 void render_scroll_to(int new_top);
+int  render_tb_enabled(int idx);
+int  render_tb_hit(int mx, int my);
 int  render_hit_link(int mx, int my);
 int  render_hit_img(int mx, int my);
 int  render_hit_ctrl(int mx, int my);

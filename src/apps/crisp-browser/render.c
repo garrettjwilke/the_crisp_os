@@ -6,6 +6,7 @@
  * Atkinson-dithered 1bpp images, and native ui_w_* widgets for chrome & HTML forms.
  */
 #include "browser.h"
+#include "crisp_ui_icons.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,7 +58,7 @@ void render_compute_layout(void)
     ui_metrics_t m;
     gfx_rect_t rem;
     int sbw = 14;
-    int tb_w = 172;
+    int tb_w = TB_COUNT * TB_BTN_W + (TB_COUNT - 1) * TB_BTN_GAP + 8;
 
     if (ui_get_metrics(&m) == 0 && m.scrollbar_w > 0)
         sbw = (int)m.scrollbar_w;
@@ -90,6 +91,7 @@ void render_compute_layout(void)
     /* Split body into optional left sidebar + split divider + viewport + vscroll */
     memset(&g_br.lay.sb_r, 0, sizeof(g_br.lay.sb_r));
     memset(&g_br.lay.sb_tabs_r, 0, sizeof(g_br.lay.sb_tabs_r));
+    memset(&g_br.lay.sb_label_r, 0, sizeof(g_br.lay.sb_label_r));
     memset(&g_br.lay.sb_action_r, 0, sizeof(g_br.lay.sb_action_r));
     memset(&g_br.lay.sb_search_r, 0, sizeof(g_br.lay.sb_search_r));
     memset(&g_br.lay.sb_list_r, 0, sizeof(g_br.lay.sb_list_r));
@@ -112,6 +114,7 @@ void render_compute_layout(void)
 
         sb_rem = g_br.lay.sb_r;
         g_br.lay.sb_tabs_r = gfx_rect_split_top(&sb_rem, 22, 0);
+        g_br.lay.sb_label_r = gfx_rect_split_top(&sb_rem, 16, 0);
         if (g_br.prefs.sb_mode == SB_SESSIONS)
             g_br.lay.sb_action_r = gfx_rect_split_top(&sb_rem, SB_SESS_BAR_H, 0);
         else if (g_br.prefs.sb_mode == SB_SAVED)
@@ -472,9 +475,13 @@ static void draw_rich_line(int li, int y)
                     ts |= GFX_TEXT_INVERT;
             }
 
-            mw = gfx_measure_text_ex(s + start, rlen, fid, ts);
-            if (mw < rlen * g_br.fw)
+            if (fid != UI_FONT_MONO || (ts & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC))) {
+                mw = gfx_measure_text_ex(s + start, rlen, fid, ts);
+                if (mw < rlen * g_br.fw)
+                    mw = rlen * g_br.fw;
+            } else {
                 mw = rlen * g_br.fw;
+            }
 
             if (cf & HTML_FMT_CODE) {
                 gfx_rect_t bg = { (int16_t)(px - 1), (int16_t)y,
@@ -554,17 +561,100 @@ void render_draw_rows(int r0, int r1)
 
 /* ---- Chrome drawing ---- */
 
+static void tb_btn_rect(int idx, gfx_rect_t *out)
+{
+    out->x = (int16_t)(g_br.lay.tb_btns_r.x + 4 + idx * (TB_BTN_W + TB_BTN_GAP));
+    out->y = (int16_t)(g_br.lay.tb_btns_r.y + 3);
+    out->w = TB_BTN_W;
+    out->h = (int16_t)(g_br.lay.tb_btns_r.h - 6);
+}
+
+int render_tb_enabled(int idx)
+{
+    const struct browser_tab *T = &g_br.tabs[g_br.cur_tab];
+    if (idx == TB_BACK)
+        return (T->hist_i > 0);
+    if (idx == TB_FWD)
+        return (T->hist_i >= 0 && T->hist_i + 1 < T->hist_n);
+    if (idx == TB_SAVE_SITE)
+        return (g_br.raw_doc && g_br.raw_doc_len > 0 && g_br.cur_url[0] != '\0');
+    return 1;
+}
+
+int render_tb_hit(int mx, int my)
+{
+    int i;
+    gfx_rect_t br;
+    for (i = 0; i < TB_COUNT; i++) {
+        tb_btn_rect(i, &br);
+        if (gfx_rect_contains(&br, mx, my))
+            return i;
+    }
+    return -1;
+}
+
+static void draw_toolbar_inner(void)
+{
+    int i;
+    gfx_fill_rect(&g_br.lay.toolbar_r, GFX_PAT_WHITE);
+    gfx_hline(g_br.lay.toolbar_r.x,
+              g_br.lay.toolbar_r.y + g_br.lay.toolbar_r.h - 1,
+              g_br.lay.toolbar_r.w);
+
+    for (i = 0; i < TB_COUNT; i++) {
+        gfx_rect_t br;
+        const gfx_icon_t *ic = NULL;
+        uint32_t flags = 0;
+        int en = render_tb_enabled(i);
+
+        tb_btn_rect(i, &br);
+        if (!en)
+            flags |= UI_BUTTON_DISABLED;
+        if (g_br.tb_held == i && en)
+            flags |= UI_BUTTON_PRESSED;
+
+        if (i == TB_SIDEBAR) {
+            ic = &crisp_icon_layout_glyph;
+            if (g_br.prefs.bm_open)
+                flags |= UI_BUTTON_TOGGLE | UI_BUTTON_ON;
+        } else if (i == TB_BACK) {
+            ic = &crisp_icon_arrow_left;
+        } else if (i == TB_FWD) {
+            ic = &crisp_icon_arrow_right;
+        } else if (i == TB_RELOAD) {
+            ic = g_br.loading ? &crisp_icon_close : &crisp_icon_reload;
+        } else if (i == TB_HOME) {
+            ic = &crisp_icon_home;
+        } else if (i == TB_SAVE_SITE) {
+            ic = &crisp_icon_save;
+            if (en && cache_find_url(&g_br.cache, g_br.cur_url) >= 0)
+                flags |= UI_BUTTON_TOGGLE | UI_BUTTON_ON;
+        }
+
+        ui_draw_icon_button(&br, ic, flags);
+    }
+
+    g_br.addr_tf.flags = g_br.focus_addr ? UI_W_FOCUSED : 0;
+    g_br.addr_tf.caret_on = g_br.focus_addr ? 1 : 0;
+    ui_w_textfield_draw(&g_br.lay.addr_r, &g_br.addr_tf);
+}
+
 static void draw_sidebar_inner(void)
 {
-    static const char *const mode_labels[3] = { "BM", "Sess", "Saved" };
-    int i, bw;
+    static const gfx_icon_t *const mode_icons[3] = {
+        &crisp_icon_bookmark, &crisp_icon_files, &crisp_icon_database
+    };
+    static const char *const mode_titles[3] = {
+        "Bookmarks", "Sessions", "Saved Sites"
+    };
+    int i, bw, mode;
 
     if (!g_br.prefs.bm_open || gfx_rect_empty(&g_br.lay.sb_r))
         return;
 
     gfx_fill_rect(&g_br.lay.sb_r, GFX_PAT_WHITE);
 
-    /* Mode selector buttons */
+    /* Mode selector icon buttons */
     bw = g_br.lay.sb_tabs_r.w / 3;
     for (i = 0; i < 3; i++) {
         gfx_rect_t br = {
@@ -573,17 +663,37 @@ static void draw_sidebar_inner(void)
             (int16_t)(bw - 2),
             (int16_t)(g_br.lay.sb_tabs_r.h - 4)
         };
-        ui_draw_button(&br, mode_labels[i],
-                       (g_br.prefs.sb_mode == i) ? (UI_BUTTON_TOGGLE | UI_BUTTON_ON) : UI_BUTTON_TOGGLE);
+        ui_draw_icon_button(&br, mode_icons[i],
+                            (g_br.prefs.sb_mode == i) ? (UI_BUTTON_TOGGLE | UI_BUTTON_ON) : UI_BUTTON_TOGGLE);
     }
     gfx_hline(g_br.lay.sb_tabs_r.x, g_br.lay.sb_tabs_r.y + g_br.lay.sb_tabs_r.h - 1,
               g_br.lay.sb_tabs_r.w);
 
+    /* Active section header label */
+    mode = g_br.prefs.sb_mode;
+    if (mode < 0 || mode > 2) mode = 0;
+    if (!gfx_rect_empty(&g_br.lay.sb_label_r)) {
+        const char *title = mode_titles[mode];
+        int ty = g_br.lay.sb_label_r.y + (g_br.lay.sb_label_r.h - g_br.body_fh) / 2;
+        gfx_fill_rect(&g_br.lay.sb_label_r, GFX_PAT_WHITE);
+        gfx_draw_text_ex(g_br.lay.sb_label_r.x + 6, ty, title, (int)strlen(title),
+                         UI_FONT_BODY, GFX_TEXT_BOLD);
+        gfx_hline(g_br.lay.sb_label_r.x,
+                  g_br.lay.sb_label_r.y + g_br.lay.sb_label_r.h - 1,
+                  g_br.lay.sb_label_r.w);
+    }
+
     if (g_br.prefs.sb_mode == SB_SESSIONS && !gfx_rect_empty(&g_br.lay.sb_action_r)) {
         gfx_rect_t br = gfx_rect_inset(&g_br.lay.sb_action_r, 3, 2);
-        ui_w_button_draw(&br, &g_br.sb_save_btn);
+        ui_draw_icon_label_button(&br, &crisp_icon_save, "Save Session...", 0);
     } else if (g_br.prefs.sb_mode == SB_SAVED && !gfx_rect_empty(&g_br.lay.sb_search_r)) {
         gfx_rect_t sr = gfx_rect_inset(&g_br.lay.sb_search_r, 3, 2);
+        int iw = (int)crisp_icon_search.w + 4;
+        ui_draw_glyph(sr.x, sr.y + (sr.h - (int)crisp_icon_search.h) / 2, &crisp_icon_search, 0);
+        if (sr.w > iw + 24) {
+            sr.x = (int16_t)(sr.x + iw);
+            sr.w = (int16_t)(sr.w - iw);
+        }
         g_br.sb_search_tf.flags = g_br.focus_search ? UI_W_FOCUSED : 0;
         g_br.sb_search_tf.caret_on = g_br.focus_search ? 1 : 0;
         ui_w_textfield_draw(&sr, &g_br.sb_search_tf);
@@ -598,16 +708,8 @@ static void draw_all_inner(void)
     /* Tab bar */
     ui_w_tabs_draw(&g_br.lay.tab_r, &g_br.ui_tabs);
 
-    /* Toolbar background + buttons + address bar */
-    gfx_fill_rect(&g_br.lay.toolbar_r, GFX_PAT_LTGRAY);
-    gfx_hline(g_br.lay.toolbar_r.x,
-              g_br.lay.toolbar_r.y + g_br.lay.toolbar_r.h - 1,
-              g_br.lay.toolbar_r.w);
-    ui_w_toolbar_draw(&g_br.lay.tb_btns_r, &g_br.ui_toolbar);
-
-    g_br.addr_tf.flags = g_br.focus_addr ? UI_W_FOCUSED : 0;
-    g_br.addr_tf.caret_on = g_br.focus_addr ? 1 : 0;
-    ui_w_textfield_draw(&g_br.lay.addr_r, &g_br.addr_tf);
+    /* Toolbar buttons + address bar */
+    draw_toolbar_inner();
 
     /* Sidebar */
     draw_sidebar_inner();
@@ -624,68 +726,91 @@ static void draw_all_inner(void)
 void render_draw_all(void)
 {
     render_compute_layout();
-    ui_frame_begin();
     if (ui_win_begin_draw(g_br.win) == 0) {
         do {
             draw_all_inner();
         } while (ui_win_more_draw(g_br.win) > 0);
         ui_win_end_draw();
+    } else {
+        /* If redraw_live was stuck with dirty_on==0, mark dirty so the next
+         * UI_EV_REDRAW paints everything cleanly without wiping chrome. */
+        ui_win_invalidate(g_br.win, NULL);
     }
-    ui_frame_end();
 }
 
 void render_draw_viewport(void)
 {
     render_sync_scrollbar();
-    ui_frame_begin();
-    if (ui_win_begin_draw(g_br.win) == 0) {
-        do {
-            render_draw_rows(0, render_vis_rows());
-            ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
-        } while (ui_win_more_draw(g_br.win) > 0);
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        render_draw_rows(0, render_vis_rows());
+        ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
         ui_win_end_draw();
+    } else {
+        render_draw_all();
     }
-    ui_frame_end();
+}
+
+void render_draw_line_range(int l0, int l1)
+{
+    int vis = render_vis_rows();
+    int r0 = l0 - g_br.top_line;
+    int r1 = l1 - g_br.top_line;
+
+    if (r0 < 0) r0 = 0;
+    if (r1 > vis) r1 = vis;
+    if (r1 <= r0)
+        return;
+
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        render_draw_rows(r0, r1);
+        ui_win_end_draw();
+    } else {
+        render_draw_all();
+    }
+}
+
+void render_draw_toolbar(void)
+{
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        draw_toolbar_inner();
+        ui_win_end_draw();
+    } else {
+        render_draw_all();
+    }
 }
 
 void render_draw_status(void)
 {
-    ui_frame_begin();
-    if (ui_win_begin_draw(g_br.win) == 0) {
-        do {
-            ui_w_statusbar_draw(&g_br.lay.status_r, &g_br.ui_status);
-        } while (ui_win_more_draw(g_br.win) > 0);
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        ui_w_statusbar_draw(&g_br.lay.status_r, &g_br.ui_status);
         ui_win_end_draw();
+    } else {
+        render_draw_all();
     }
-    ui_frame_end();
 }
 
 void render_draw_addr(void)
 {
-    ui_frame_begin();
-    if (ui_win_begin_draw(g_br.win) == 0) {
-        do {
-            g_br.addr_tf.flags = g_br.focus_addr ? UI_W_FOCUSED : 0;
-            g_br.addr_tf.caret_on = g_br.focus_addr ? 1 : 0;
-            ui_w_textfield_draw(&g_br.lay.addr_r, &g_br.addr_tf);
-        } while (ui_win_more_draw(g_br.win) > 0);
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        g_br.addr_tf.flags = g_br.focus_addr ? UI_W_FOCUSED : 0;
+        g_br.addr_tf.caret_on = g_br.focus_addr ? 1 : 0;
+        ui_w_textfield_draw(&g_br.lay.addr_r, &g_br.addr_tf);
         ui_win_end_draw();
+    } else {
+        render_draw_all();
     }
-    ui_frame_end();
 }
 
 void render_draw_sidebar(void)
 {
     if (!g_br.prefs.bm_open)
         return;
-    ui_frame_begin();
-    if (ui_win_begin_draw(g_br.win) == 0) {
-        do {
-            draw_sidebar_inner();
-        } while (ui_win_more_draw(g_br.win) > 0);
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        draw_sidebar_inner();
         ui_win_end_draw();
+    } else {
+        render_draw_all();
     }
-    ui_frame_end();
 }
 
 /* Fast ASM strip-only scrolling using Crisp OS's ui_win_begin_scroll + gfx_scroll_rect */
@@ -707,25 +832,23 @@ void render_scroll_to(int new_top)
     g_br.open_dropdown = -1;
     render_sync_scrollbar();
 
-    ui_frame_begin();
-    if (abs(delta) < vis && ui_win_begin_scroll(g_br.win) == 0) {
-        gfx_rect_t sc = g_br.lay.view_r;
-        sc.h = (int16_t)(vis * g_br.fh);
-        gfx_scroll_rect(&sc, 0, -delta * g_br.fh);
-        if (delta > 0)
-            render_draw_rows(vis - delta, vis);
-        else
-            render_draw_rows(0, -delta);
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        if (abs(delta) < vis) {
+            gfx_rect_t sc = g_br.lay.view_r;
+            sc.h = (int16_t)(vis * g_br.fh);
+            gfx_scroll_rect(&sc, 0, -delta * g_br.fh);
+            if (delta > 0)
+                render_draw_rows(vis - delta, vis);
+            else
+                render_draw_rows(0, -delta);
+        } else {
+            render_draw_rows(0, vis);
+        }
         ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
         ui_win_end_draw();
-    } else if (ui_win_begin_draw(g_br.win) == 0) {
-        do {
-            render_draw_rows(0, vis);
-            ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
-        } while (ui_win_more_draw(g_br.win) > 0);
-        ui_win_end_draw();
+    } else {
+        render_draw_all();
     }
-    ui_frame_end();
 }
 
 /* ---- Hit testing & cursor ---- */
@@ -779,6 +902,34 @@ int render_hit_ctrl(int mx, int my)
     return -1;
 }
 
+static void update_page_alt_tooltip(int mx, int my, int lk, int im)
+{
+    int id = 0;
+    const char *text = NULL;
+    gfx_rect_t anchor = { 0, 0, 0, 0 };
+
+    if (!g_br.show_alt_text)
+        return;
+
+    if (im >= 0 && im < g_br.page.nimgs && g_br.page.imgs[im].alt[0]) {
+        id = 1000 + im;
+        text = g_br.page.imgs[im].alt;
+    } else if (lk >= 0 && lk < g_br.page.nlinks && g_br.page.links[lk].url[0]) {
+        id = 2000 + lk;
+        text = g_br.page.links[lk].url;
+    }
+
+    if (id != 0 && text) {
+        anchor.x = (int16_t)(mx - 4);
+        anchor.y = (int16_t)(my - 4);
+        anchor.w = 12;
+        anchor.h = 16;
+        ui_tooltip_hover(&g_br.tip, id, text, &anchor);
+    } else {
+        ui_tooltip_hover(&g_br.tip, 0, NULL, NULL);
+    }
+}
+
 void render_update_cursor(int mx, int my)
 {
     int want = UI_CURSOR_ARROW;
@@ -811,6 +962,9 @@ void render_update_cursor(int mx, int my)
     }
 
     if (lk != old_lk || im != old_im) {
+        int old_line = (old_lk >= 0 && old_lk < g_br.page.nlinks) ? g_br.page.links[old_lk].line : -1;
+        int new_line = (lk >= 0 && lk < g_br.page.nlinks) ? g_br.page.links[lk].line : -1;
+
         g_br.hover_link = lk;
         g_br.hover_img = im;
         if (lk >= 0)
@@ -819,11 +973,19 @@ void render_update_cursor(int mx, int my)
             browser_set_status(g_br.page.imgs[im].href);
         else if (!g_br.loading)
             browser_set_status(g_br.cur_url);
-        render_draw_viewport();
+
+        /* Redraw ONLY the 1-2 lines whose link hover changed */
+        if (old_line >= 0)
+            render_draw_line_range(old_line, old_line + 1);
+        if (new_line >= 0 && new_line != old_line)
+            render_draw_line_range(new_line, new_line + 1);
     }
 
-    if (want != g_br.cur_cursor) {
-        g_br.cur_cursor = want;
-        ui_set_cursor(want);
-    }
+    /* Crisp clears per-app cursor override on every UI_EV_MOUSE_MOVE
+     * (cursor_move_delivered), so always assert the desired shape here. */
+    g_br.cur_cursor = want;
+    ui_set_cursor(want);
+
+    if (g_br.show_alt_text)
+        update_page_alt_tooltip(mx, my, lk, im);
 }

@@ -175,6 +175,7 @@ void prefs_load(struct nugsurf_prefs *p)
     char line[128];
 
     prefs_init(p);
+    g_br.show_alt_text = 0;
     cfg_path("prefs", path, sizeof(path));
     fp = fopen(path, "r");
     if (!fp)
@@ -210,6 +211,7 @@ void prefs_load(struct nugsurf_prefs *p)
         else if (strcmp(line, "win_y") == 0) p->win_y = v;
         else if (strcmp(line, "win_w") == 0) p->win_w = v;
         else if (strcmp(line, "win_h") == 0) p->win_h = v;
+        else if (strcmp(line, "show_alt_text") == 0) g_br.show_alt_text = v ? 1 : 0;
     }
     fclose(fp);
     clamp_prefs(p);
@@ -245,14 +247,16 @@ int prefs_save(const struct nugsurf_prefs *p)
              "win_x=%d\n"
              "win_y=%d\n"
              "win_w=%d\n"
-             "win_h=%d\n",
+             "win_h=%d\n"
+             "show_alt_text=%d\n",
              p->scroll_lines, p->https_frogfind, p->underline_links,
              p->open_tabs_bg, p->simple_render, p->inline_imgs,
              p->img_placeholders, p->img_max_h, p->restore_tabs,
              p->save_tabs_on_quit, p->session_save_all, p->prompt_save_sess,
              p->prompt_restore_tabs, p->remember_win, p->remember_sb,
              p->bm_open, p->bm_w, p->sb_mode, p->maximized,
-             p->win_x, p->win_y, p->win_w, p->win_h);
+             p->win_x, p->win_y, p->win_w, p->win_h,
+             g_br.show_alt_text ? 1 : 0);
     return crisp_config_write(path, buf);
 }
 
