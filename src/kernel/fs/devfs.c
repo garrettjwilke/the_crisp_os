@@ -136,6 +136,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         out->ino = (uint32_t)(DEV_INO_PTS_BASE + index);
         out->mode = S_IFCHR | 0620U;
         out->size = 0;
+        out->mtime = 0;
         out->name[0] = (char)('0' + index);
         out->name[1] = '\0';
         return 0;
@@ -163,6 +164,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
         out->size = 0;
+        out->mtime = 0;
         kstrcpy(out->name, fixed[index].name);
         return 0;
     }
@@ -175,6 +177,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
     out->ino = (uint32_t)(DEV_INO_BLK_BASE + bi);
     out->mode = S_IFBLK | 0660U;
     out->size = b->num_sectors * 512U;
+    out->mtime = 0;
     kstrncpy(out->name, b->name, VFS_MAX_NAME - 1);
     out->name[VFS_MAX_NAME - 1] = '\0';
     return 0;

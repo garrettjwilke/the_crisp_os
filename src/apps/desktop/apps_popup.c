@@ -1,4 +1,4 @@
-/* All Apps & Dock Folder popup: Icons (32x32) or List (16x16) with nested folders */
+/* All Apps & Dock Folder popup: Icons (32x32) or List (16x16), per-folder sort */
 #include "desktop.h"
 #include <crisp_desktop.h>
 #include <crisp_xdg.h>
@@ -12,11 +12,13 @@
 #define APPS_MAX_ROWS      3
 #define APPS_CELL_W        64
 #define APPS_CELL_H        50
-#define APPS_LIST_W        176
+#define APPS_LIST_W        184
 #define APPS_LIST_ROW_H    20
-#define APPS_LIST_MAX_ROWS 8
+#define APPS_LIST_MAX_ROWS 11  /* Top bar (Open in Files) + 10 folder items */
+#define APPS_FOLDER_CAP    10
 #define APPS_PAD           6
-#define POPUP_MAX          32
+#define POPUP_MAX          48
+#define SORT_BTN_W         32
 
 enum {
     PI_APP = 0,
@@ -36,20 +38,25 @@ enum {
 };
 
 typedef struct {
-    char    name[28];
-    char    label[28];
-    char    path[120];
-    int16_t label_w;
-    uint8_t kind;
-    uint8_t icon_kind;
+    char     name[28];
+    char     label[28];
+    char     path[120];
+    uint32_t mtime;
+    int16_t  label_w;
+    uint8_t  kind;
+    uint8_t  icon_kind;
 } popup_item_t;
 
 static popup_item_t g_items[POPUP_MAX];
 static int g_nitems;
 static int g_dir_mode;
+static int g_sort_recent; /* 0 = A-Z top-down, 1 = Most Recent bottom-up (max 10) */
 static char g_root_dir[120];
 static char g_cur_dir[120];
 static int g_anchor_x;
+static int g_popup_x;
+static int g_popup_y;
+static int g_sort_hot;
 static int g_hot = -1;
 static int g_held = -1;
 static int g_last_cursor = -1;
@@ -75,6 +82,10 @@ void apps_popup_close(void)
     g_cur_dir[0] = '\0';
     g_hot = -1;
     g_held = -1;
+    if (g_sort_hot) {
+        g_sort_hot = 0;
+        ui_float_label_hide();
+    }
     if (g_last_cursor != UI_CURSOR_ARROW) {
         g_last_cursor = UI_CURSOR_ARROW;
         ui_set_cursor(UI_CURSOR_ARROW);
@@ -144,10 +155,21 @@ static void load_dir_items(void)
 {
     DIR *d;
     struct dirent *ent;
-    int start, i, j;
+    int start, i, j, count;
 
     g_nitems = 0;
-    if (strcmp(g_cur_dir, g_root_dir) != 0 && g_nitems < POPUP_MAX - 1) {
+    /* 1. Always put "Open in Files" at the top */
+    {
+        popup_item_t *it = &g_items[g_nitems++];
+        memset(it, 0, sizeof(*it));
+        strcpy(it->name, "Open in Files");
+        strncpy(it->path, g_cur_dir, sizeof(it->path) - 1);
+        it->kind = PI_OPEN_FILES;
+        it->icon_kind = IK_FILES;
+        prepare_label(it);
+    }
+    /* 2. ".." Up row when inside a nested folder */
+    if (strcmp(g_cur_dir, g_root_dir) != 0 && g_nitems < POPUP_MAX) {
         popup_item_t *it = &g_items[g_nitems++];
         memset(it, 0, sizeof(*it));
         strcpy(it->name, "..");
@@ -158,7 +180,7 @@ static void load_dir_items(void)
     start = g_nitems;
     d = opendir(g_cur_dir);
     if (d) {
-        while ((ent = readdir(d)) != NULL && g_nitems < POPUP_MAX - 1) {
+        while ((ent = readdir(d)) != NULL && g_nitems < POPUP_MAX) {
             popup_item_t *it;
             if (ent->d_name[0] == '.')
                 continue;
@@ -169,6 +191,7 @@ static void load_dir_items(void)
                 snprintf(it->path, sizeof(it->path), "/%s", ent->d_name);
             else
                 snprintf(it->path, sizeof(it->path), "%s/%s", g_cur_dir, ent->d_name);
+            it->mtime = ent->d_mtime;
             if (S_ISDIR(ent->d_mode)) {
                 it->kind = PI_DIR;
                 it->icon_kind = IK_FOLDER;
@@ -180,30 +203,57 @@ static void load_dir_items(void)
         }
         closedir(d);
     }
-    /* Sort: directories first, then alphabetical */
-    for (i = start + 1; i < g_nitems; i++) {
-        popup_item_t tmp = g_items[i];
-        int tmp_dir = (tmp.kind == PI_DIR);
-        for (j = i; j > start; j--) {
-            int prev_dir = (g_items[j - 1].kind == PI_DIR);
-            if (prev_dir > tmp_dir)
-                break;
-            if (prev_dir == tmp_dir && strcmp(g_items[j - 1].name, tmp.name) <= 0)
-                break;
-            g_items[j] = g_items[j - 1];
+
+    if (g_sort_recent) {
+        /* Sort newest first by mtime (tie-break alphabetical) */
+        for (i = start + 1; i < g_nitems; i++) {
+            popup_item_t tmp = g_items[i];
+            for (j = i; j > start; j--) {
+                if (g_items[j - 1].mtime > tmp.mtime)
+                    break;
+                if (g_items[j - 1].mtime == tmp.mtime &&
+                    strcmp(g_items[j - 1].name, tmp.name) <= 0)
+                    break;
+                g_items[j] = g_items[j - 1];
+            }
+            g_items[j] = tmp;
         }
-        g_items[j] = tmp;
+        /* Keep at most 10 most recent items (no scrollbar in recent mode) */
+        count = g_nitems - start;
+        if (count > APPS_FOLDER_CAP) {
+            count = APPS_FOLDER_CAP;
+            g_nitems = start + count;
+        }
+        /* Reverse so newest item is at the bottom (closest to dock/mouse) */
+        for (i = 0; i < count / 2; i++) {
+            popup_item_t tmp = g_items[start + i];
+            g_items[start + i] = g_items[start + count - 1 - i];
+            g_items[start + count - 1 - i] = tmp;
+        }
+    } else {
+        /* Alphabetical top-down: directories first, then files A-Z */
+        for (i = start + 1; i < g_nitems; i++) {
+            popup_item_t tmp = g_items[i];
+            int tmp_dir = (tmp.kind == PI_DIR);
+            for (j = i; j > start; j--) {
+                int prev_dir = (g_items[j - 1].kind == PI_DIR);
+                if (prev_dir > tmp_dir)
+                    break;
+                if (prev_dir == tmp_dir && strcmp(g_items[j - 1].name, tmp.name) <= 0)
+                    break;
+                g_items[j] = g_items[j - 1];
+            }
+            g_items[j] = tmp;
+        }
     }
-    /* Footer action: Open in Files */
-    if (g_nitems < POPUP_MAX) {
-        popup_item_t *it = &g_items[g_nitems++];
-        memset(it, 0, sizeof(*it));
-        strcpy(it->name, "Open in Files");
-        strncpy(it->path, g_cur_dir, sizeof(it->path) - 1);
-        it->kind = PI_OPEN_FILES;
-        it->icon_kind = IK_FILES;
-        prepare_label(it);
-    }
+}
+
+static void sort_btn_rect(int content_w, gfx_rect_t *r)
+{
+    r->w = SORT_BTN_W;
+    r->h = 16;
+    r->x = (int16_t)(content_w - APPS_PAD - SORT_BTN_W);
+    r->y = (int16_t)(APPS_PAD + 2);
 }
 
 static void cell_rect(int idx, gfx_rect_t *r)
@@ -212,14 +262,28 @@ static void cell_rect(int idx, gfx_rect_t *r)
         r->x = APPS_PAD;
         r->y = (int16_t)(APPS_PAD + idx * APPS_LIST_ROW_H);
         r->w = APPS_LIST_W - APPS_PAD * 2;
+        if (g_dir_mode && idx == 0)
+            r->w = (int16_t)(r->w - SORT_BTN_W - 4);
         r->h = APPS_LIST_ROW_H;
         return;
     }
     {
         int col = idx % APPS_COLS;
         int row = idx / APPS_COLS;
+        int top_off = g_dir_mode ? (APPS_LIST_ROW_H + 4) : 0;
+        if (g_dir_mode && idx == 0) {
+            r->x = APPS_PAD;
+            r->y = APPS_PAD;
+            r->w = (int16_t)(APPS_COLS * APPS_CELL_W - SORT_BTN_W - 4);
+            r->h = APPS_LIST_ROW_H;
+            return;
+        }
+        if (g_dir_mode) {
+            col = (idx - 1) % APPS_COLS;
+            row = (idx - 1) / APPS_COLS;
+        }
         r->x = (int16_t)(APPS_PAD + col * APPS_CELL_W);
-        r->y = (int16_t)(APPS_PAD + row * APPS_CELL_H);
+        r->y = (int16_t)(APPS_PAD + top_off + row * APPS_CELL_H);
         r->w = APPS_CELL_W;
         r->h = APPS_CELL_H;
     }
@@ -227,21 +291,14 @@ static void cell_rect(int idx, gfx_rect_t *r)
 
 static int hit_cell(int x, int y)
 {
-    int idx;
-    if (x < APPS_PAD || y < APPS_PAD)
-        return -1;
-    if (g_prefs.dock_apps_view) {
-        if (x >= APPS_LIST_W - APPS_PAD)
-            return -1;
-        idx = (y - APPS_PAD) / APPS_LIST_ROW_H;
-    } else {
-        int col = (x - APPS_PAD) / APPS_CELL_W;
-        int row = (y - APPS_PAD) / APPS_CELL_H;
-        if (col < 0 || col >= APPS_COLS || row < 0)
-            return -1;
-        idx = row * APPS_COLS + col;
+    int i;
+    gfx_rect_t r;
+    for (i = 0; i < g_nitems; i++) {
+        cell_rect(i, &r);
+        if (gfx_rect_contains(&r, x, y))
+            return i;
     }
-    return (idx >= 0 && idx < g_nitems) ? idx : -1;
+    return -1;
 }
 
 static void set_hot(int h)
@@ -272,23 +329,26 @@ static void popup_open_or_resize(void)
     int dx, dy, dw, dh;
 
     if (g_prefs.dock_apps_view) {
+        int max_vis = g_dir_mode ? (g_sort_recent ? (APPS_FOLDER_CAP + 2) : APPS_LIST_MAX_ROWS) : 8;
         rows = g_nitems > 0 ? g_nitems : 1;
-        vis_rows = rows > APPS_LIST_MAX_ROWS ? APPS_LIST_MAX_ROWS : rows;
-        need_sb = rows > vis_rows;
+        vis_rows = rows > max_vis ? max_vis : rows;
+        need_sb = (!g_dir_mode || !g_sort_recent) && (rows > vis_rows);
         cw = APPS_LIST_W;
         ch = rows * APPS_LIST_ROW_H + APPS_PAD * 2;
         w = cw + 2 + (need_sb ? (int)g_m.scrollbar_w : 0);
         h = vis_rows * APPS_LIST_ROW_H + APPS_PAD * 2 + 2;
     } else {
-        rows = (g_nitems + APPS_COLS - 1) / APPS_COLS;
+        int grid_n = g_dir_mode ? (g_nitems > 0 ? g_nitems - 1 : 0) : g_nitems;
+        int top_off = g_dir_mode ? (APPS_LIST_ROW_H + 4) : 0;
+        rows = (grid_n + APPS_COLS - 1) / APPS_COLS;
         if (rows < 1)
             rows = 1;
         vis_rows = rows > APPS_MAX_ROWS ? APPS_MAX_ROWS : rows;
-        need_sb = rows > vis_rows;
+        need_sb = (!g_dir_mode || !g_sort_recent) && (rows > vis_rows);
         cw = APPS_COLS * APPS_CELL_W + APPS_PAD * 2;
-        ch = rows * APPS_CELL_H + APPS_PAD * 2;
+        ch = top_off + rows * APPS_CELL_H + APPS_PAD * 2;
         w = cw + 2 + (need_sb ? (int)g_m.scrollbar_w : 0);
-        h = vis_rows * APPS_CELL_H + APPS_PAD * 2 + 2;
+        h = top_off + vis_rows * APPS_CELL_H + APPS_PAD * 2 + 2;
     }
 
     if (w > (int)g_fb.width - 8)
@@ -306,8 +366,14 @@ static void popup_open_or_resize(void)
     if (y < 4)
         y = 4;
 
+    g_popup_x = x;
+    g_popup_y = y;
     g_hot = -1;
     g_held = -1;
+    if (g_sort_hot) {
+        g_sort_hot = 0;
+        ui_float_label_hide();
+    }
     if (g_apps_win > 0) {
         gfx_rect_t geom = { (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h };
         ui_win_set_geom(g_apps_win, &geom);
@@ -370,13 +436,14 @@ void apps_popup_toggle_dir(const char *dir_path, int anchor_x)
     g_root_dir[sizeof(g_root_dir) - 1] = '\0';
     strncpy(g_cur_dir, dir_path, sizeof(g_cur_dir) - 1);
     g_cur_dir[sizeof(g_cur_dir) - 1] = '\0';
+    g_sort_recent = crisp_folder_sort_get(g_root_dir);
     load_dir_items();
     popup_open_or_resize();
 }
 
 void apps_popup_draw(void)
 {
-    gfx_rect_t c, r;
+    gfx_rect_t c, r, sb_r;
     int rows, total_h, i;
 
     if (g_apps_win <= 0)
@@ -392,10 +459,12 @@ void apps_popup_draw(void)
         rows = g_nitems > 0 ? g_nitems : 1;
         total_h = rows * APPS_LIST_ROW_H + APPS_PAD * 2;
     } else {
-        rows = (g_nitems + APPS_COLS - 1) / APPS_COLS;
+        int grid_n = g_dir_mode ? (g_nitems > 0 ? g_nitems - 1 : 0) : g_nitems;
+        int top_off = g_dir_mode ? (APPS_LIST_ROW_H + 4) : 0;
+        rows = (grid_n + APPS_COLS - 1) / APPS_COLS;
         if (rows < 1)
             rows = 1;
-        total_h = rows * APPS_CELL_H + APPS_PAD * 2;
+        total_h = top_off + rows * APPS_CELL_H + APPS_PAD * 2;
     }
     if (total_h < c.h)
         total_h = c.h;
@@ -412,7 +481,7 @@ void apps_popup_draw(void)
         for (i = 0; i < g_nitems; i++) {
             const gfx_icon_set_t *ic = item_icon(&g_items[i]);
             cell_rect(i, &r);
-            if (g_prefs.dock_apps_view) {
+            if (g_prefs.dock_apps_view || (g_dir_mode && i == 0)) {
                 gfx_draw_icon_size(r.x + 2, r.y + 2, ic, GFX_ICON_SMALL);
                 gfx_draw_text(r.x + 22, r.y + 4, g_items[i].name);
             } else {
@@ -422,6 +491,12 @@ void apps_popup_draw(void)
             }
             if (i == g_hot)
                 gfx_invert_rect(&r);
+        }
+        if (g_dir_mode) {
+            int cw = g_prefs.dock_apps_view ? APPS_LIST_W : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
+            sort_btn_rect(cw, &sb_r);
+            ui_draw_button(&sb_r, g_sort_recent ? "123" : "A-Z", 0);
+            gfx_hline(APPS_PAD, APPS_PAD + APPS_LIST_ROW_H + 1, cw - APPS_PAD * 2);
         }
     } while (ui_win_more_draw(g_apps_win));
     ui_win_end_draw();
@@ -503,6 +578,41 @@ void apps_popup_event(const ui_event_t *ev)
     }
     if (ev->win != (uint16_t)g_apps_win)
         return;
+
+    if (g_dir_mode) {
+        gfx_rect_t sb_r;
+        int cw = g_prefs.dock_apps_view ? APPS_LIST_W : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
+        sort_btn_rect(cw, &sb_r);
+        if (gfx_rect_contains(&sb_r, ev->x, ev->y)) {
+            if (ev->type == UI_EV_MOUSE_MOVE) {
+                set_hot(-1);
+                if (!g_sort_hot) {
+                    int cx = g_popup_x + 1 + sb_r.x + sb_r.w / 2;
+                    int by = g_popup_y - 3;
+                    g_sort_hot = 1;
+                    ui_float_label_show(cx, by, "Folder sort");
+                }
+                if (g_last_cursor != UI_CURSOR_HAND) {
+                    g_last_cursor = UI_CURSOR_HAND;
+                    ui_set_cursor(UI_CURSOR_HAND);
+                }
+            } else if (ev->type == UI_EV_MOUSE_UP) {
+                if (g_sort_hot) {
+                    g_sort_hot = 0;
+                    ui_float_label_hide();
+                }
+                g_sort_recent = !g_sort_recent;
+                crisp_folder_sort_set(g_root_dir, g_sort_recent);
+                load_dir_items();
+                popup_open_or_resize();
+            }
+            return;
+        }
+        if (g_sort_hot) {
+            g_sort_hot = 0;
+            ui_float_label_hide();
+        }
+    }
 
     hit = hit_cell(ev->x, ev->y);
     if (ev->type == UI_EV_MOUSE_MOVE) {

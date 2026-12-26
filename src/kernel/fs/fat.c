@@ -341,6 +341,7 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
     out->ino = icache_put(ent.first_clus, ent.size, mode);
     out->mode = mode;
     out->size = ent.size;
+    out->mtime = 0;
     kstrncpy(out->name, name, VFS_MAX_NAME - 1);
     out->name[VFS_MAX_NAME - 1] = '\0';
     return 0;

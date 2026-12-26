@@ -53,6 +53,7 @@ typedef struct {
     uint32_t ino;
     uint16_t mode;
     uint32_t size;
+    uint32_t mtime;
     char     name[VFS_MAX_NAME];
 } vfs_dirent_t;
 

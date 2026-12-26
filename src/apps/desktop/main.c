@@ -459,6 +459,8 @@ int main(int argc, char **argv)
     }
     dock_create();
     ui_hotkey_register(' ', UI_MOD_CMD);
+    ui_hotkey_register(' ', UI_MOD_CTRL);
+    ui_hotkey_register(' ', UI_MOD_CMD | UI_MOD_CTRL);
     ui_hotkey_register('q', UI_MOD_CMD);
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 250);

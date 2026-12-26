@@ -282,7 +282,7 @@ $(OBJROOT)/src/api/asm_str.o: src/api/asm_str.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c src/api/include/stdio.h | $(OBJROOT)
+$(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c $(wildcard src/api/include/*.h) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
@@ -312,7 +312,7 @@ $(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gu
 
 $(OBJROOT)/src/api/desktop_libc.o: src/api/desktop_libc.c src/api/include/crisp_desktop.h $(GEN_DIR)/gen_icons.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CC) $(APP_CFLAGS) $(if $(filter 1,$(DEBUG)),,-Os) -c $< -o $@
 
 $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/kernel/include/crisp_api.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -324,7 +324,7 @@ $(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OB
 # ---- Standalone OS apps (src/apps/<name>/) ----
 
 .SECONDEXPANSION:
-$(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
 	@set -e; \
 	objs=""; \

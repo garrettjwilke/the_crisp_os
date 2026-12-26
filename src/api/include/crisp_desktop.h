@@ -147,6 +147,8 @@ int  crisp_app_panel_read(uint16_t pid, char *app_out, int app_cap,
 
 int  crisp_dock_load(char pins[][CRISP_APP_PATH], int max);
 int  crisp_dock_save(char pins[][CRISP_APP_PATH], int n);
+int  crisp_folder_sort_get(const char *path);
+int  crisp_folder_sort_set(const char *path, int recent);
 
 int  crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int max);
 int  crisp_launch_uses_save(char names[][CRISP_APP_NAME], const uint16_t *counts, int n);

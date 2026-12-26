@@ -8,6 +8,7 @@ struct dirent {
     uint32_t d_ino;
     uint16_t d_mode;
     uint32_t d_size;
+    uint32_t d_mtime;
     char     d_name[28];
 };
 

@@ -875,6 +875,33 @@ int crisp_dock_save(char pins[][CRISP_APP_PATH], int n)
     return crisp_config_write(path, body);
 }
 
+int crisp_folder_sort_get(const char *folder_path)
+{
+    char cfg[128], val[16];
+    size_t len;
+
+    if (!folder_path || !folder_path[0])
+        return 0;
+    if (crisp_config_app_path("desktop", "folder_sorts", cfg, sizeof(cfg)) == 0 &&
+        crisp_config_get(cfg, folder_path, val, sizeof(val)) == 0 && val[0]) {
+        return atoi(val) ? 1 : 0;
+    }
+    len = strlen(folder_path);
+    if (len >= 10 && strcmp(folder_path + len - 10, "/Downloads") == 0)
+        return 1;
+    return 0;
+}
+
+int crisp_folder_sort_set(const char *folder_path, int recent)
+{
+    char cfg[128];
+    if (!folder_path || !folder_path[0])
+        return -1;
+    if (crisp_config_app_path("desktop", "folder_sorts", cfg, sizeof(cfg)) != 0)
+        return -1;
+    return crisp_config_set(cfg, folder_path, recent ? "1" : "0");
+}
+
 int crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int max)
 {
     char path[128];

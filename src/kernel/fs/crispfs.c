@@ -495,9 +495,11 @@ static int crispfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vf
                 if (read_inode(st, child_ino, &child) == 0) {
                     out->mode = child.mode;
                     out->size = child.size;
+                    out->mtime = child.mtime;
                 } else {
                     out->mode = S_IFREG | 0644U;
                     out->size = 0;
+                    out->mtime = 0;
                 }
                 return 0;
             }
@@ -540,9 +542,11 @@ static int crispfs_readdir_batch(vfs_mount_t *mnt, const char *rel, uint32_t sta
                 if (read_inode(st, ents[i].ino, &child) == 0) {
                     dst->mode = child.mode;
                     dst->size = child.size;
+                    dst->mtime = child.mtime;
                 } else {
                     dst->mode = (ents[i].type == 2) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
                     dst->size = 0;
+                    dst->mtime = 0;
                 }
             }
             seen++;
