@@ -110,7 +110,7 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
     if (!strcmp(name, "editor"))
         return &g_icon_editor;
     if (!strcmp(name, "epubReader"))
-        return &g_icon_file_txt;
+        return &g_icon_epub;
     if (!strcmp(name, "monitor"))
         return &g_icon_monitor;
     return &g_icon_app;
