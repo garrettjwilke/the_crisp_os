@@ -1309,6 +1309,8 @@ void dock_event(const ui_event_t *ev)
             } else if (g_ents[i].running && g_ents[i].pid) {
                 ui_app_focus(g_ents[i].pid);
             } else if (g_ents[i].avail) {
+                g_hot = HOT_NONE;
+                desk_redraw_now();
                 desk_launch_path(g_ents[i].path, g_ents[i].name);
             }
             dock_rebuild();

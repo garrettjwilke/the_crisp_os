@@ -95,6 +95,7 @@ void    proc_exit(int code);
 int     proc_kill(uint16_t pid);
 void    proc_reap_zombies(void);
 bool    proc_has_foreground(void);
+bool    proc_is_cpu_busy(void);
 void    proc_request_sigint(void);
 int     proc_waitpid(int pid, int *status, int options);
 int     proc_deliver_signal(uint16_t pid, int sig);

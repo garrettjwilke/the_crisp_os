@@ -662,3 +662,10 @@ int kbd_gui_poll(uint16_t *key, uint16_t *mods, int *up)
     g_gui_tail = (uint8_t)((g_gui_tail + 1U) % KBD_GUI_QDEPTH);
     return 1;
 }
+
+void kbd_gui_flush(void)
+{
+    uint16_t sr = irq_save();
+    g_gui_tail = g_gui_head;
+    irq_restore(sr);
+}

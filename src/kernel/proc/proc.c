@@ -33,6 +33,7 @@ static volatile uint16_t g_fg_pid = 0;
 static volatile bool     g_sigint_pending = false;
 
 bool proc_has_foreground(void) { return g_fg_pid != 0; }
+bool proc_is_cpu_busy(void) { return g_current != NULL && g_current->state == PROC_RUNNING && !g_cpu_halted; }
 void proc_request_sigint(void) { if (g_fg_pid != 0) g_sigint_pending = true; }
 
 void preempt_disable(void) { g_preempt_depth++; }

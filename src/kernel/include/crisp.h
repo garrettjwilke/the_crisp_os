@@ -238,5 +238,6 @@ char kbd_getc(void);
 uint16_t kbd_mods(void);
 int  kbd_gui_poll(uint16_t *key, uint16_t *mods, int *up);
 int  kbd_gui_pending(void);
+void kbd_gui_flush(void);
 
 #endif /* THE_CRISP_H */

@@ -945,6 +945,21 @@ int ui_outline_hide(void)
     return (int)api_call0(API_UI_OUTLINE_HIDE);
 }
 
+int ui_busy_begin(const char *msg, uint32_t flags)
+{
+    return (int)api_call2(API_UI_BUSY_BEGIN, (uint32_t)(uintptr_t)msg, flags);
+}
+
+int ui_busy_update(const char *msg)
+{
+    return (int)api_call1(API_UI_BUSY_UPDATE, (uint32_t)(uintptr_t)msg);
+}
+
+int ui_busy_end(void)
+{
+    return (int)api_call0(API_UI_BUSY_END);
+}
+
 int ui_dnd_begin_ex(const char *mime, const void *data, uint16_t len)
 {
     ui_dnd_ex_req_t req;

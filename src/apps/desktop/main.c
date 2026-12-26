@@ -424,6 +424,13 @@ static void draw_all(void)
     }
 }
 
+void desk_redraw_now(void)
+{
+    ui_frame_begin();
+    draw_all();
+    ui_frame_end();
+}
+
 int main(int argc, char **argv)
 {
     ui_win_desc_t d;

@@ -175,6 +175,9 @@
 #define API_UI_SET_THEME_FONTS  160
 #define API_UI_GET_THEME_FONTS  161
 #define API_GFX_GET_BUILTIN_PAT 162
+#define API_UI_BUSY_BEGIN       163
+#define API_UI_BUSY_END         164
+#define API_UI_BUSY_UPDATE      165
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -370,6 +373,11 @@
 #define UI_CURSOR_NODROP    7
 #define UI_CURSOR_RESIZE_D2 8
 #define UI_CURSOR_COUNT     9
+
+/* ui_busy_begin() flags */
+#define UI_BUSY_CRITICAL    0U        /* wait cursor + block/discard all input + dimmed box if msg != NULL */
+#define UI_BUSY_NO_DIM      (1U << 0) /* show wait box without dimming background */
+#define UI_BUSY_CURSOR_ONLY (1U << 1) /* wait cursor + block/discard input, no box */
 
 #define UI_OVERFLOW_SCROLL  0  /* default: WM scrollbars when content overflows */
 #define UI_OVERFLOW_RESIZE  1  /* grow the window to fit content */

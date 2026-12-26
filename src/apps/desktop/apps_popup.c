@@ -533,6 +533,7 @@ static void activate_item(int idx)
         strncpy(path, it->path, sizeof(path) - 1);
         path[sizeof(path) - 1] = '\0';
         apps_popup_close();
+        desk_redraw_now();
         crisp_open_file(path);
         return;
     }
@@ -541,6 +542,7 @@ static void activate_item(int idx)
         strncpy(path, it->path, sizeof(path) - 1);
         path[sizeof(path) - 1] = '\0';
         apps_popup_close();
+        desk_redraw_now();
         ui_app_launch_arg("/bin/files", path);
         crisp_launch_uses_bump("files");
         return;
@@ -548,19 +550,28 @@ static void activate_item(int idx)
 
     /* PI_APP */
     {
+        char path[120];
+        char name[28];
         ui_win_info_t wins[16];
         int n = ui_session_list(wins, 16);
         int i;
+
+        strncpy(path, it->path, sizeof(path) - 1);
+        path[sizeof(path) - 1] = '\0';
+        strncpy(name, it->name, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+
         for (i = 0; i < n; i++) {
-            if (wins[i].app[0] && strcmp(wins[i].app, it->name) == 0 && wins[i].pid) {
-                ui_app_focus(wins[i].pid);
+            if (wins[i].app[0] && strcmp(wins[i].app, name) == 0 && wins[i].pid) {
                 apps_popup_close();
+                ui_app_focus(wins[i].pid);
                 dock_rebuild();
                 return;
             }
         }
-        desk_launch_path(it->path, it->name);
         apps_popup_close();
+        desk_redraw_now();
+        desk_launch_path(path, name);
         dock_rebuild();
     }
 }

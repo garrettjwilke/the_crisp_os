@@ -155,6 +155,11 @@ int      ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_ev
 int      ui_w_pages_set(ui_pages_t *p, int idx);
 void     ui_sb_repeat_tick(void);
 int      ui_set_cursor(int shape);
+int      ui_busy_begin(const char *msg, uint32_t flags);
+int      ui_busy_update(const char *msg);
+int      ui_busy_end(void);
+int      ui_is_busy_blocking(void);
+void     ui_vbl_busy_tick(void);
 int      ui_win_set_overflow(int win, int mode);
 int      ui_win_set_content_size(int win, int w, int h);
 int      ui_clip_set(const ui_clip_req_t *req);
@@ -218,6 +223,7 @@ void     crisp_lock_release(volatile uint8_t *lock);
 
 void     mouse_init(bool use_adb);
 void     mouse_poll_tick(void);
+void     mouse_flush(void);
 void     mouse_adb_report(const uint8_t *data, int len);
 void     mouse_get(mouse_state_t *out);
 int16_t  mouse_x(void);
@@ -246,6 +252,8 @@ void     cursor_commit(void);
 void     cursor_move_delivered(void);
 int      cursor_set_shape(int shape);
 int      cursor_get_shape(void);
+void     cursor_set_busy(int on);
+void     cursor_set_auto_busy(int on);
 void     gfx_extent_begin(void);
 int      gfx_extent_end(gfx_rect_t *out);
 void     gfx_extent_enable(int on);

@@ -28,6 +28,8 @@ static int      g_wm_shape = UI_CURSOR_ARROW;
 static int      g_app_shape = UI_CURSOR_ARROW;
 static int      g_app_set;
 static int      g_wm_owned;
+static int      g_busy_override;
+static int      g_auto_busy_override;
 
 static void cursor_origin(int16_t *x, int16_t *y);
 
@@ -178,6 +180,8 @@ void cursor_init(void)
     g_app_shape = UI_CURSOR_ARROW;
     g_app_set = 0;
     g_wm_owned = 0;
+    g_busy_override = 0;
+    g_auto_busy_override = 0;
     kmemset(g_save, 0, sizeof(g_save));
     cursor_cache_all();
 }
@@ -396,13 +400,39 @@ void cursor_commit(void)
 {
     int shape;
 
-    if (g_wm_owned)
+    if (g_busy_override || g_auto_busy_override)
+        shape = UI_CURSOR_WAIT;
+    else if (g_wm_owned)
         shape = g_wm_shape;
     else if (g_app_set)
         shape = g_app_shape;
     else
         shape = g_wm_shape;
     cursor_set_shape(shape);
+}
+
+void cursor_set_busy(int on)
+{
+    int val = on ? 1 : 0;
+    if (g_busy_override == val)
+        return;
+    g_busy_override = val;
+    if (val)
+        cursor_set_shape(UI_CURSOR_WAIT);
+    else
+        cursor_commit();
+}
+
+void cursor_set_auto_busy(int on)
+{
+    int val = on ? 1 : 0;
+    if (g_auto_busy_override == val)
+        return;
+    g_auto_busy_override = val;
+    if (val)
+        cursor_set_shape(UI_CURSOR_WAIT);
+    else
+        cursor_commit();
 }
 
 int ui_set_cursor(int shape)

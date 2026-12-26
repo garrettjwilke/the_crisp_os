@@ -273,6 +273,19 @@ static int        g_redraw_queued;
 static int        g_redraw_live;
 static int        g_frame_depth;
 static int        g_sys_snap_ok;
+static uint16_t   g_busy_pid;
+static int        g_busy_depth;
+static uint32_t   g_busy_flags;
+static int        g_busy_box_shown;
+static int        g_busy_snap_owned;
+static gfx_rect_t g_busy_box_rect;
+static char       g_busy_msg[64];
+static uint16_t   g_launch_wait_pid;
+static volatile uint8_t g_launch_wait_phase;
+static volatile uint8_t g_launch_timed_out;
+static uint32_t   g_launch_deadline;
+static uint16_t   g_auto_busy_ticks;
+static uint8_t    g_auto_busy;
 static gfx_rect_t g_pieces[UI_PIECES_MAX];
 static int        g_piece_n;
 static int        g_piece_i;
@@ -670,6 +683,8 @@ static int find_critical_child(int parent_win)
 static int win_is_dimmed(int win)
 {
     int sys = top_sys_critical_win();
+    if (g_busy_box_shown && g_busy_snap_owned)
+        return 1;
     if (sys) {
         ui_win_t *sw = win_get(sys);
         ui_win_t *w = win_get(win);
@@ -1987,6 +2002,18 @@ void ui_kernel_init(void)
     g_redraw_live = 0;
     g_frame_depth = 0;
     g_sys_snap_ok = 0;
+    g_busy_pid = 0;
+    g_busy_depth = 0;
+    g_busy_flags = 0;
+    g_busy_box_shown = 0;
+    g_busy_snap_owned = 0;
+    g_busy_msg[0] = '\0';
+    g_launch_wait_pid = 0;
+    g_launch_wait_phase = 0;
+    g_launch_timed_out = 0;
+    g_launch_deadline = 0;
+    g_auto_busy_ticks = 0;
+    g_auto_busy = 0;
 }
 
 bool ui_gui_active(void)
@@ -2050,6 +2077,18 @@ int ui_init(void)
     g_redraw_live = 0;
     g_frame_depth = 0;
     g_sys_snap_ok = 0;
+    g_busy_pid = 0;
+    g_busy_depth = 0;
+    g_busy_flags = 0;
+    g_busy_box_shown = 0;
+    g_busy_snap_owned = 0;
+    g_busy_msg[0] = '\0';
+    g_launch_wait_pid = 0;
+    g_launch_wait_phase = 0;
+    g_launch_timed_out = 0;
+    g_launch_deadline = 0;
+    g_auto_busy_ticks = 0;
+    g_auto_busy = 0;
 
     fb_console_suspend();
     gfx_backbuffer_enable(cur->pid);
@@ -2208,6 +2247,25 @@ int ui_win_create(const ui_win_desc_t *desc)
             return -1;
     }
     ui_gui_lock();
+    if (g_launch_wait_phase == 1 && cur->pid == g_launch_wait_pid) {
+        if (g_busy_box_shown) {
+            g_busy_box_shown = 0;
+            if (g_busy_snap_owned) {
+                g_busy_snap_owned = 0;
+                if (gfx_back_restore_snapshot() == 0)
+                    gfx_present_all();
+                else {
+                    expose_screen_rect(&g_busy_box_rect);
+                    post_redraw();
+                }
+            } else {
+                expose_screen_rect(&g_busy_box_rect);
+                post_redraw();
+            }
+        }
+        g_launch_wait_phase = 2;
+        g_launch_deadline = via_get_ticks() + 120U;
+    }
     for (i = 0; i < UI_WIN_MAX; i++) {
         if (!g_wins[i].used) {
             w = &g_wins[i];
@@ -3201,6 +3259,16 @@ void ui_win_end_draw(void)
     if (!(ui_client_cur() && ui_client_cur()->redraw_live) && g_frame_depth == 0)
         gfx_flush_present();
     ui_gui_unlock();
+    if (g_launch_wait_phase == 2 && proc_current() &&
+        proc_current()->pid == g_launch_wait_pid) {
+        g_launch_wait_phase = 0;
+        g_launch_wait_pid = 0;
+        g_launch_timed_out = 0;
+        mouse_flush();
+        kbd_gui_flush();
+        g_last_buttons = mouse_buttons();
+        cursor_set_busy(g_busy_depth > 0);
+    }
 }
 
 int ui_win_order(int *ids, int max)
@@ -3318,40 +3386,342 @@ static int win_of_pid(uint16_t pid)
     return 0;
 }
 
+static void busy_cancel_interactions(void)
+{
+    if (g_menu_open)
+        menu_close();
+    if (g_drag_win || g_resize_win) {
+        drag_erase_outline();
+        g_drag_win = 0;
+        g_resize_win = 0;
+        g_resize_edges = 0;
+    }
+    g_capture_win = 0;
+    g_implicit_cap = 0;
+    g_armed_win = 0;
+    g_armed_btn = BTN_NONE;
+    gfx_float_label_hide();
+}
+
+static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_dim, int is_update)
+{
+    fb_info_t *fb = gfx_fb();
+    gfx_text_req_t req;
+    gfx_font_info_t fi;
+    int font_id = ui_theme_font_chrome();
+    int tw, fh, bw, bh, bx, by;
+    int dimmed_now = 0;
+
+    if (!msg || !msg[0] || !fb || !fb->width || !fb->height)
+        return;
+
+    kstrncpy(g_busy_msg, msg, sizeof(g_busy_msg) - 1);
+    g_busy_msg[sizeof(g_busy_msg) - 1] = '\0';
+
+    kmemset(&req, 0, sizeof(req));
+    req.font_id = (int16_t)font_id;
+    req.len = -1;
+    req.style = GFX_TEXT_NORMAL;
+    req.text = g_busy_msg;
+    tw = gfx_measure_text_ex(&req);
+    fh = (gfx_font_info(font_id, &fi) == 0 && fi.height > 0) ? (int)fi.height : 12;
+
+    bw = tw + 40;
+    if (bw < 180)
+        bw = 180;
+    if (is_update && g_busy_box_shown && bw < g_busy_box_rect.w - 2)
+        bw = g_busy_box_rect.w - 2;
+    if (bw > (int)fb->width - 32)
+        bw = (int)fb->width - 32;
+    bh = fh + 26;
+    bx = ((int)fb->width - bw) / 2;
+    by = ((int)fb->height - bh) / 2;
+
+    gfx_set_origin(0, 0);
+    gfx_reset_clip();
+
+    if (!is_update && want_dim && !g_sys_snap_ok && !g_busy_snap_owned) {
+        gfx_flush_present();
+        if (gfx_back_snapshot(snap_pid) == 0) {
+            g_busy_snap_owned = 1;
+            gfx_dim_rect(0, 0, (int)fb->width, (int)fb->height);
+            dimmed_now = 1;
+        }
+    }
+
+    /* 2px Classic Mac drop shadow + solid white double-bordered box */
+    gfx_fill_rect(bx + 2, by + bh, bw, 2, GFX_PAT_BLACK);
+    gfx_fill_rect(bx + bw, by + 2, 2, bh, GFX_PAT_BLACK);
+    gfx_fill_rect(bx, by, bw, bh, GFX_PAT_WHITE);
+    gfx_box(bx, by, bw, bh, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
+
+    req.x = (int16_t)(bx + (bw - tw) / 2);
+    req.y = (int16_t)(by + (bh - fh) / 2);
+    gfx_draw_text_ex(&req);
+
+    g_busy_box_rect.x = (int16_t)bx;
+    g_busy_box_rect.y = (int16_t)by;
+    g_busy_box_rect.w = (int16_t)(bw + 2);
+    g_busy_box_rect.h = (int16_t)(bh + 2);
+    g_busy_box_shown = 1;
+
+    if (dimmed_now)
+        gfx_present_all();
+    else
+        gfx_present_rect(bx, by, bw + 2, bh + 2);
+}
+
+static void busy_hide_box_locked(void)
+{
+    if (!g_busy_box_shown)
+        return;
+    g_busy_box_shown = 0;
+    if (g_busy_snap_owned) {
+        g_busy_snap_owned = 0;
+        if (gfx_back_restore_snapshot() == 0) {
+            gfx_present_all();
+            return;
+        }
+    }
+    expose_screen_rect(&g_busy_box_rect);
+    post_redraw();
+    gfx_flush_present();
+}
+
+static void launch_wait_abort_locked(void)
+{
+    if (g_launch_wait_phase == 0)
+        return;
+    g_launch_wait_phase = 0;
+    g_launch_wait_pid = 0;
+    g_launch_timed_out = 0;
+    if (g_busy_depth == 0)
+        busy_hide_box_locked();
+    mouse_flush();
+    kbd_gui_flush();
+    g_last_buttons = mouse_buttons();
+    cursor_set_busy(g_busy_depth > 0);
+}
+
+int ui_is_busy_blocking(void)
+{
+    return g_active && (g_busy_depth > 0 || g_launch_wait_phase > 0);
+}
+
+int ui_busy_begin(const char *msg, uint32_t flags)
+{
+    proc_t *cur = proc_current();
+    int show_box;
+
+    if (!g_active || !cur || !ui_client_attached(cur->pid))
+        return -1;
+
+    ui_gui_lock();
+    if (g_busy_depth > 0 && g_busy_pid != cur->pid) {
+        ui_gui_unlock();
+        return -1;
+    }
+
+    if (g_busy_depth == 0) {
+        busy_cancel_interactions();
+        g_busy_pid = cur->pid;
+        g_busy_flags = flags;
+        g_busy_depth = 1;
+        g_auto_busy_ticks = 0;
+        if (g_auto_busy) {
+            g_auto_busy = 0;
+            cursor_set_auto_busy(0);
+        }
+        cursor_set_busy(1);
+        mouse_flush();
+        kbd_gui_flush();
+    } else {
+        g_busy_depth++;
+    }
+
+    show_box = (msg && msg[0] && !(flags & UI_BUSY_CURSOR_ONLY));
+    if (show_box) {
+        busy_draw_box_locked(cur->pid, msg, !(flags & UI_BUSY_NO_DIM),
+                             g_busy_box_shown ? 1 : 0);
+    }
+    ui_gui_unlock();
+    return 0;
+}
+
+int ui_busy_update(const char *msg)
+{
+    proc_t *cur = proc_current();
+
+    if (!g_active || !cur || g_busy_depth <= 0 || g_busy_pid != cur->pid)
+        return -1;
+    if (!msg || !msg[0])
+        return 0;
+
+    ui_gui_lock();
+    if (!(g_busy_flags & UI_BUSY_CURSOR_ONLY)) {
+        busy_draw_box_locked(cur->pid, msg, !(g_busy_flags & UI_BUSY_NO_DIM),
+                             g_busy_box_shown ? 1 : 0);
+    }
+    ui_gui_unlock();
+    return 0;
+}
+
+int ui_busy_end(void)
+{
+    proc_t *cur = proc_current();
+
+    if (!g_active || !cur || g_busy_depth <= 0 || g_busy_pid != cur->pid)
+        return -1;
+
+    ui_gui_lock();
+    g_busy_depth--;
+    if (g_busy_depth == 0) {
+        g_busy_pid = 0;
+        g_busy_flags = 0;
+        g_busy_msg[0] = '\0';
+        if (g_launch_wait_phase == 0)
+            busy_hide_box_locked();
+        mouse_flush();
+        kbd_gui_flush();
+        g_last_buttons = mouse_buttons();
+        cursor_set_busy(g_launch_wait_phase > 0);
+    }
+    ui_gui_unlock();
+    return 0;
+}
+
+void ui_vbl_busy_tick(void)
+{
+    if (!g_active)
+        return;
+
+    /* Check app-launch safety deadline */
+    if (g_launch_wait_phase > 0 &&
+        (int32_t)(via_get_ticks() - g_launch_deadline) >= 0) {
+        if (g_launch_wait_phase == 2) {
+            g_launch_wait_phase = 0;
+            g_launch_wait_pid = 0;
+            g_launch_timed_out = 0;
+            cursor_set_busy(g_busy_depth > 0);
+        } else {
+            g_launch_timed_out = 1;
+        }
+    }
+
+    if (g_busy_depth > 0 || g_launch_wait_phase > 0) {
+        g_auto_busy_ticks = 0;
+        return;
+    }
+
+    if (g_drag_win || g_resize_win || g_menu_open || ui_dnd_active()) {
+        g_auto_busy_ticks = 0;
+        if (g_auto_busy) {
+            g_auto_busy = 0;
+            cursor_set_auto_busy(0);
+        }
+        return;
+    }
+
+    {
+        int active_busy = 0;
+        if (proc_is_cpu_busy()) {
+            proc_t *cur = proc_current();
+            if (cur) {
+                ui_client_t *cli = ui_client_pid(cur->pid);
+                if (cli && cli->attached && !cli->waiting)
+                    active_busy = 1;
+            }
+        }
+        if (active_busy) {
+            if (g_auto_busy_ticks < 600)
+                g_auto_busy_ticks++;
+            if (g_auto_busy_ticks >= 15 && !g_auto_busy) {
+                g_auto_busy = 1;
+                cursor_set_auto_busy(1);
+            }
+        } else {
+            g_auto_busy_ticks = 0;
+            if (g_auto_busy) {
+                g_auto_busy = 0;
+                cursor_set_auto_busy(0);
+            }
+        }
+    }
+}
+
 int ui_app_launch_arg(const char *path, const char *arg)
 {
     proc_t *cur = proc_current();
     char *argv[3];
+    char load_msg[64];
+    const char *bn;
     int pid;
     int i;
     int argc;
 
     if (!path || !cur || !g_active || !ui_client_attached(cur->pid))
         return -1;
-    {
-        const char *bn = kstrrchr(path, '/');
-        bn = bn ? (bn + 1) : path;
-        for (i = 0; i < PROC_MAX; i++) {
-            proc_t *p = proc_get(i);
-            if (p && p->state != PROC_UNUSED && p->state != PROC_ZOMBIE &&
-                kstrcmp(p->name, bn) == 0) {
-                if (arg && arg[0]) {
-                    int slot = ui_slot_of_pid(p->pid);
-                    ui_event_t ev;
-                    if (slot >= 0) {
-                        kstrncpy(g_open_arg[slot], arg, UI_OPEN_ARG_MAX - 1);
-                        g_open_arg[slot][UI_OPEN_ARG_MAX - 1] = '\0';
-                    }
-                    kmemset(&ev, 0, sizeof(ev));
-                    ev.type = UI_EV_OPEN;
-                    ev.win = (uint16_t)win_of_pid(p->pid);
-                    ev_push_client(ui_client_pid(p->pid), &ev);
+    bn = kstrrchr(path, '/');
+    bn = bn ? (bn + 1) : path;
+    for (i = 0; i < PROC_MAX; i++) {
+        proc_t *p = proc_get(i);
+        if (p && p->state != PROC_UNUSED && p->state != PROC_ZOMBIE &&
+            kstrcmp(p->name, bn) == 0) {
+            if (arg && arg[0]) {
+                int slot = ui_slot_of_pid(p->pid);
+                ui_event_t ev;
+                if (slot >= 0) {
+                    kstrncpy(g_open_arg[slot], arg, UI_OPEN_ARG_MAX - 1);
+                    g_open_arg[slot][UI_OPEN_ARG_MAX - 1] = '\0';
                 }
-                ui_app_focus(p->pid);
-                return (int)p->pid;
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_OPEN;
+                ev.win = (uint16_t)win_of_pid(p->pid);
+                ev_push_client(ui_client_pid(p->pid), &ev);
             }
+            ui_app_focus(p->pid);
+            return (int)p->pid;
         }
     }
+
+    /* Build "Loading <APP_NAME>..." and show system-critical loading dialog */
+    {
+        static const char prefix[] = "Loading ";
+        size_t pi = 0;
+        size_t bi = 0;
+        while (prefix[pi] && pi < sizeof(load_msg) - 5) {
+            load_msg[pi] = prefix[pi];
+            pi++;
+        }
+        while (bn[bi] && pi < sizeof(load_msg) - 4) {
+            load_msg[pi++] = bn[bi++];
+        }
+        load_msg[pi++] = '.';
+        load_msg[pi++] = '.';
+        load_msg[pi++] = '.';
+        load_msg[pi] = '\0';
+    }
+
+    ui_gui_lock();
+    if (g_launch_wait_phase > 0)
+        launch_wait_abort_locked();
+    busy_cancel_interactions();
+    g_launch_wait_phase = 1;
+    g_launch_wait_pid = 0;
+    g_launch_timed_out = 0;
+    g_launch_deadline = via_get_ticks() + 600U;
+    g_auto_busy_ticks = 0;
+    if (g_auto_busy) {
+        g_auto_busy = 0;
+        cursor_set_auto_busy(0);
+    }
+    cursor_set_busy(1);
+    mouse_flush();
+    kbd_gui_flush();
+    if (g_busy_depth == 0)
+        busy_draw_box_locked(g_owner ? g_owner : cur->pid, load_msg, 1, 0);
+    ui_gui_unlock();
+
     argv[0] = (char *)path;
     argc = 1;
     if (arg && arg[0]) {
@@ -3362,8 +3732,29 @@ int ui_app_launch_arg(const char *path, const char *arg)
         argv[1] = NULL;
     }
     pid = proc_spawn(path, argc, argv, false);
-    if (pid > 0)
+    if (pid > 0) {
+        int is_gui = 1;
         ui_raise_gui_prio((uint16_t)pid);
+        for (i = 0; i < PROC_MAX; i++) {
+            proc_t *p = proc_get(i);
+            if (p && p->state != PROC_UNUSED && p->pid == (uint16_t)pid) {
+                is_gui = (p->flags == 1);
+                break;
+            }
+        }
+        if (is_gui) {
+            g_launch_wait_pid = (uint16_t)pid;
+            g_launch_deadline = via_get_ticks() + 600U;
+        } else {
+            ui_gui_lock();
+            launch_wait_abort_locked();
+            ui_gui_unlock();
+        }
+    } else {
+        ui_gui_lock();
+        launch_wait_abort_locked();
+        ui_gui_unlock();
+    }
     return pid;
 }
 
@@ -3723,7 +4114,7 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
 void ui_post_key(uint16_t key)
 {
     ui_event_t ev;
-    if (!g_active)
+    if (!g_active || ui_is_busy_blocking())
         return;
 
     /* Global hotkeys run before menu accelerators and widget keys. */
@@ -3797,7 +4188,7 @@ void ui_post_key(uint16_t key)
 static void ui_post_key_up(uint16_t key)
 {
     ui_event_t ev;
-    if (!g_active)
+    if (!g_active || ui_is_busy_blocking())
         return;
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_KEY_UP;
@@ -4640,6 +5031,11 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (!g_active)
         return;
+    if (ui_is_busy_blocking()) {
+        if (btn_changed)
+            g_last_buttons = buttons;
+        return;
+    }
 
     if (g_menu_open && menu_handle_mouse(x, y, buttons, moved, btn_changed)) {
         if (btn_changed)
@@ -5051,6 +5447,8 @@ static void ui_pump_timers(void)
 {
     uint32_t now = via_get_ticks();
     int i;
+    if (g_launch_timed_out)
+        launch_wait_abort_locked();
     if (g_flash_win && (int32_t)(now - g_flash_until) >= 0) {
         int fw = g_flash_win;
         g_flash_win = 0;
@@ -5299,10 +5697,30 @@ void ui_proc_exit(uint16_t pid)
 
     if (g_owner != pid) {
         c = ui_client_pid(pid);
-        if (!c || !c->attached)
+        if (!c || !c->attached) {
+            if (g_launch_wait_phase > 0 && g_launch_wait_pid == pid) {
+                ui_gui_lock();
+                launch_wait_abort_locked();
+                ui_gui_unlock();
+            }
             return;
+        }
         ui_gui_drop_pid(pid);
         ui_gui_lock();
+        if (g_busy_depth > 0 && g_busy_pid == pid) {
+            g_busy_depth = 0;
+            g_busy_pid = 0;
+            g_busy_flags = 0;
+            g_busy_msg[0] = '\0';
+            if (g_launch_wait_phase == 0)
+                busy_hide_box_locked();
+            mouse_flush();
+            kbd_gui_flush();
+            g_last_buttons = mouse_buttons();
+            cursor_set_busy(g_launch_wait_phase > 0);
+        }
+        if (g_launch_wait_phase > 0 && g_launch_wait_pid == pid)
+            launch_wait_abort_locked();
         ui_drop_pid_windows(pid);
         kmemset(c, 0, sizeof(*c));
         post_redraw();
@@ -5312,6 +5730,18 @@ void ui_proc_exit(uint16_t pid)
     }
 
     ui_gui_drop_pid(pid);
+    g_busy_pid = 0;
+    g_busy_depth = 0;
+    g_busy_flags = 0;
+    g_busy_box_shown = 0;
+    g_busy_snap_owned = 0;
+    g_launch_wait_pid = 0;
+    g_launch_wait_phase = 0;
+    g_launch_timed_out = 0;
+    g_auto_busy_ticks = 0;
+    g_auto_busy = 0;
+    cursor_set_busy(0);
+    cursor_set_auto_busy(0);
     for (i = 0; i < UI_WIN_MAX; i++) {
         if (g_wins[i].used && g_wins[i].pid == pid) {
             menu_free_win(i + 1);

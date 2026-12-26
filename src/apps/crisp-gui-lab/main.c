@@ -173,6 +173,7 @@ static ui_button_t g_dlg_open = { "Open", 0, 0, 0 };
 static ui_button_t g_dlg_save = { "Save", 0, 0, 0 };
 static ui_button_t g_dlg_prog = { "Progress", 0, 0, 0 };
 static ui_button_t g_dlg_prompt = { "Prompt", 0, 0, 0 };
+static ui_button_t g_dlg_busy   = { "Critical Wait (3s)", 0, 0, 0 };
 static ui_term_t g_lab_term;
 static int g_lab_term_ready;
 static char g_clip_msg[64] = "Copy text, then paste";
@@ -1286,6 +1287,10 @@ static void draw_dialogs_window(void)
         r.y = 74; ui_w_button_draw(&r, &g_dlg_save);
         r.y = 96; ui_w_button_draw(&r, &g_dlg_prog);
         r.y = 118; ui_w_button_draw(&r, &g_dlg_prompt);
+        {
+            gfx_rect_t br = { 108, 96, 136, 18 };
+            ui_w_button_draw(&br, &g_dlg_busy);
+        }
         gfx_draw_text(110, 10, "Enter=OK Esc=Cancel");
         {
             gfx_rect_t tr;
@@ -2015,6 +2020,17 @@ int main(int argc, char **argv)
                     set_status(name);
                 else
                     set_status("Prompt cancelled");
+            }
+            {
+                gfx_rect_t br = { 108, 96, 136, 18 };
+                if (ui_w_button_event(&br, &g_dlg_busy, &ev) == 2) {
+                    ui_busy_begin("Processing heavy task...", UI_BUSY_CRITICAL);
+                    usleep(1500000);
+                    ui_busy_update("Almost done...");
+                    usleep(1500000);
+                    ui_busy_end();
+                    set_status("Critical wait done");
+                }
             }
             ui_win_invalidate(g_wins[WT_DIALOGS], 0);
             continue;

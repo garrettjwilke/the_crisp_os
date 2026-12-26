@@ -81,5 +81,6 @@ void panel_draw_indicator(const gfx_rect_t *c);
 int  panel_hit_indicator(const gfx_rect_t *c, int x, int y);
 
 void desk_launch_path(const char *path, const char *name);
+void desk_redraw_now(void);
 
 #endif

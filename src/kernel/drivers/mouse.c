@@ -246,6 +246,14 @@ void mouse_poll_tick(void)
             poll_plus();
         poll_snow_absolute();
 
+        if (ui_is_busy_blocking()) {
+            g_edge_n = 0;
+            g_posted_x = g_x;
+            g_posted_y = g_y;
+            g_prev_buttons = g_buttons;
+            break;
+        }
+
         /* Keep every button down/up while a draw holds the GUI lock.
          * The old path only remembered the latest state, so a double-click
          * that landed during the first click's redraw collapsed to nothing. */
@@ -301,6 +309,16 @@ void mouse_poll_tick(void)
         }
     } while (pending);
     in_poll = 0;
+}
+
+void mouse_flush(void)
+{
+    uint16_t sr = irq_save();
+    g_edge_n = 0;
+    g_posted_x = g_x;
+    g_posted_y = g_y;
+    g_prev_buttons = g_buttons;
+    irq_restore(sr);
 }
 
 void mouse_get(mouse_state_t *out)

@@ -57,6 +57,7 @@ void via_irq_handler(void)
         g_vbl_ticks++;
         g_vbl_fired = true;
         mouse_poll_tick();
+        ui_vbl_busy_tick();
         cursor_vbl();
         snd_vbl();
         kbd_poll_tick();

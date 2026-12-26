@@ -201,13 +201,22 @@ static void launch_activate(void)
     if (g_sel < 0 || g_sel >= g_nres)
         return;
     if (!g_qlen) {
-        if (g_sel < g_nrun)
-            ui_app_focus(g_run[g_sel].pid);
+        uint16_t pid = (g_sel < g_nrun) ? g_run[g_sel].pid : 0;
+        launch_close();
+        if (pid)
+            ui_app_focus(pid);
     } else {
+        char path[CRISP_APP_PATH];
+        char name[CRISP_APP_NAME];
         crisp_app_ent_t *a = &g_apps[g_res[g_sel]];
-        desk_launch_path(a->path, a->name);
+        strncpy(path, a->path, sizeof(path) - 1);
+        path[sizeof(path) - 1] = '\0';
+        strncpy(name, a->name, sizeof(name) - 1);
+        name[sizeof(name) - 1] = '\0';
+        launch_close();
+        desk_redraw_now();
+        desk_launch_path(path, name);
     }
-    launch_close();
     dock_rebuild();
     if (g_dock > 0)
         ui_win_invalidate(g_dock, 0);
