@@ -271,6 +271,8 @@
 
 #define UI_SB_VERTICAL     0
 #define UI_SB_HORIZONTAL   1
+#define UI_SB_DEFER        (1U << 1) /* app/ui_scroll_defer_t drives arrow-hold repeat & deferred render */
+#define UI_SB_DEFERRING    (1U << 2) /* rapid deferred scroll active: draw patterned thumb */
 
 #define UI_TITLE_BTNS_LEFT  0
 #define UI_TITLE_BTNS_RIGHT 1

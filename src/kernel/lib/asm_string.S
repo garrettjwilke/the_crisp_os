@@ -176,3 +176,111 @@ kmm_back_done:
 kmm_ret:
 	move.l	%a0,%d0
 	rts
+
+| int rt_scan_span_asm(const char *text, int len, const uint8_t *wtab,
+|                      rt_scan_state_t *st)
+| Fast 68000/68020 word-wrap scanner for rt_layout().
+| st offsets: 0=line_w, 4=avail, 8=prior_chars, 12=brk_off, 16=status
+	.globl	rt_scan_span_asm
+rt_scan_span_asm:
+	movem.l	%d2-%d6/%a2-%a3,-(%sp)	| 7 regs = 28 bytes
+	movea.l	32(%sp),%a0		| text
+	move.l	36(%sp),%d4		| len
+	movea.l	40(%sp),%a1		| wtab
+	movea.l	44(%sp),%a2		| st
+
+	moveq	#-1,%d5
+	move.l	%d5,12(%a2)		| st->brk_off = -1
+	clr.l	16(%a2)			| st->status = 0 (end of span)
+	tst.l	%d4
+	ble	rts_zero
+
+	movea.l	%a0,%a3			| text_start
+	move.l	0(%a2),%d2		| line_w
+	move.l	4(%a2),%d3		| avail
+	move.l	8(%a2),%d6		| prior_chars
+	moveq	#0,%d5			| brk_ptr = NULL
+	moveq	#0,%d0			| upper 24 bits stay 0
+	moveq	#0,%d1			| upper 24 bits stay 0
+	subq.l	#1,%d4			| dbra count = len - 1
+
+rts_loop:
+	move.b	(%a0)+,%d0		| ch = *text++ (0..255)
+	cmpi.b	#45,%d0			| unsigned > '-' (45): letters/digits/high chars
+	bhi.s	rts_width
+
+	cmpi.b	#10,%d0			| '\n'?
+	beq	rts_nl
+
+	move.b	(%a1,%d0.w),%d1		| cw = wtab[ch]
+	add.l	%d1,%d2			| line_w += cw
+	cmp.l	%d3,%d2			| line_w > avail?
+	bgt.s	rts_ovf_chk
+
+	cmpi.b	#32,%d0			| ' '?
+	beq.s	rts_brk
+	cmpi.b	#45,%d0			| '-'?
+	beq.s	rts_brk
+	cmpi.b	#9,%d0			| '\t'?
+	beq.s	rts_brk
+	dbra	%d4,rts_loop
+	bra.s	rts_end
+
+rts_brk:
+	move.l	%a0,%d5			| brk_ptr = right after break char
+	dbra	%d4,rts_loop
+	bra.s	rts_end
+
+rts_width:
+	move.b	(%a1,%d0.w),%d1		| cw = wtab[ch]
+	add.l	%d1,%d2			| line_w += cw
+	cmp.l	%d3,%d2			| line_w > avail?
+	bgt.s	rts_ovf_chk
+	dbra	%d4,rts_loop
+
+rts_end:
+	move.l	%d2,0(%a2)		| st->line_w = line_w
+	tst.l	%d5
+	beq.s	rts_ret
+	sub.l	%a3,%d5			| brk_off = brk_ptr - text_start
+	move.l	%d5,12(%a2)
+rts_ret:
+	move.l	%a0,%d0
+	sub.l	%a3,%d0			| consumed = a0 - text_start
+	movem.l	(%sp)+,%d2-%d6/%a2-%a3
+	rts
+
+rts_ovf_chk:
+	| Allow at least 1 char on an empty line (prior_chars == 0 && a0 - 1 == a3)
+	tst.l	%d6
+	bne.s	rts_ovf
+	lea	-1(%a0),%a0
+	cmpa.l	%a3,%a0
+	bne.s	rts_ovf_backed
+	addq.l	#1,%a0
+	cmpi.b	#32,%d0
+	beq.s	rts_brk
+	cmpi.b	#45,%d0
+	beq.s	rts_brk
+	cmpi.b	#9,%d0
+	beq.s	rts_brk
+	dbra	%d4,rts_loop
+	bra.s	rts_end
+
+rts_ovf:
+	subq.l	#1,%a0			| step back before overflowing char
+rts_ovf_backed:
+	sub.l	%d1,%d2			| restore line_w before overflowing char
+	moveq	#2,%d0
+	move.l	%d0,16(%a2)		| st->status = 2 (overflow)
+	bra.s	rts_end
+
+rts_nl:
+	moveq	#1,%d0
+	move.l	%d0,16(%a2)		| st->status = 1 (newline)
+	bra.s	rts_end
+
+rts_zero:
+	moveq	#0,%d0
+	movem.l	(%sp)+,%d2-%d6/%a2-%a3
+	rts

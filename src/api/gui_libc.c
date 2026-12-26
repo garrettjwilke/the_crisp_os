@@ -1010,3 +1010,204 @@ int ui_dnd_get_ex(void *out, uint16_t cap, char *mime_out, uint16_t mime_cap)
     }
     return r;
 }
+
+extern uint32_t get_ticks(void);
+
+static void sd_clamp_pos(ui_scrollbar_t *sb)
+{
+    int32_t max_pos = sb->content - sb->viewport;
+    if (max_pos < 0)
+        max_pos = 0;
+    if (sb->pos < 0)
+        sb->pos = 0;
+    if (sb->pos > max_pos)
+        sb->pos = max_pos;
+}
+
+static uint32_t sd_ms_to_ticks(uint16_t ms, uint16_t def_ms)
+{
+    uint32_t m = ms ? (uint32_t)ms : (uint32_t)def_ms;
+    uint32_t t = (m * 60U + 999U) / 1000U;
+    return t ? t : 1U;
+}
+
+static void sd_set_pending(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, uint8_t on)
+{
+    sd->pending = on;
+    if (!sb)
+        sb = sd->sb;
+    if (sb) {
+        if (on)
+            sb->flags |= UI_SB_DEFERRING;
+        else
+            sb->flags &= (uint16_t)~UI_SB_DEFERRING;
+    }
+}
+
+void ui_scroll_defer_init(ui_scroll_defer_t *sd, int win, uint16_t timer_id, ui_scrollbar_t *sb)
+{
+    uint8_t *p;
+    unsigned int i;
+
+    if (!sd)
+        return;
+    p = (uint8_t *)sd;
+    for (i = 0; i < sizeof(*sd); i++)
+        p[i] = 0;
+    sd->win = win;
+    sd->sb = sb;
+    sd->timer_id = timer_id;
+    if (sb) {
+        sb->flags |= UI_SB_DEFER;
+        sb->flags &= (uint16_t)~UI_SB_DEFERRING;
+        sd->rendered_pos = sb->pos;
+    }
+}
+
+void ui_scroll_defer_sync(ui_scroll_defer_t *sd, int32_t rendered_pos)
+{
+    if (!sd)
+        return;
+    sd->rendered_pos = rendered_pos;
+    sd_set_pending(sd, sd->sb, 0);
+}
+
+void ui_scroll_defer_cancel(ui_scroll_defer_t *sd)
+{
+    if (!sd)
+        return;
+    if (sd->pending || sd->holding)
+        ui_timer_cancel(sd->win, sd->timer_id);
+    sd_set_pending(sd, sd->sb, 0);
+    sd->holding = 0;
+}
+
+int ui_scroll_defer_notify(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, int32_t new_pos)
+{
+    uint32_t now, dt, rapid_ticks;
+    uint32_t settle_ms;
+    int rapid;
+
+    if (!sd || !sb)
+        return UI_SCROLL_NONE;
+
+    sd->sb = sb;
+    sb->pos = new_pos;
+    sd_clamp_pos(sb);
+
+    now = get_ticks();
+    rapid_ticks = sd_ms_to_ticks(sd->rapid_ms, 180);
+    settle_ms = sd->settle_ms ? (uint32_t)sd->settle_ms : 180U;
+    dt = now - sd->last_tick;
+    rapid = (sd->pending || (sd->last_tick != 0 && dt <= rapid_ticks));
+    sd->last_tick = now;
+
+    if (rapid) {
+        sd_set_pending(sd, sb, 1);
+        ui_timer_set(sd->win, sd->timer_id, settle_ms);
+        return UI_SCROLL_DEFER;
+    }
+    return UI_SCROLL_RENDER;
+}
+
+int ui_scroll_defer_event(ui_scroll_defer_t *sd, const gfx_rect_t *sb_r,
+                          ui_scrollbar_t *sb, const ui_event_t *ev)
+{
+    uint32_t settle_ms, repeat_ms;
+
+    if (!sd || !sb || !ev)
+        return UI_SCROLL_NONE;
+
+    sd->sb = sb;
+    settle_ms = sd->settle_ms ? (uint32_t)sd->settle_ms : 180U;
+    repeat_ms = sd->repeat_ms ? (uint32_t)sd->repeat_ms : 50U;
+
+    if (ev->type == UI_EV_TIMER && ev->key == sd->timer_id) {
+        if (sb->drag_part == 1 || sb->drag_part == 2) {
+            int32_t step = sb->step > 0 ? sb->step : 1;
+            int32_t old_pos = sb->pos;
+            sb->pos += (sb->drag_part == 1) ? -step : step;
+            sd_clamp_pos(sb);
+            sd->holding = 1;
+            sd->last_tick = get_ticks();
+            ui_timer_set(sd->win, sd->timer_id, repeat_ms);
+            if (sb->pos != old_pos) {
+                sd_set_pending(sd, sb, 1);
+                return UI_SCROLL_DEFER;
+            }
+            return UI_SCROLL_NONE;
+        }
+        sd->holding = 0;
+        if (sd->pending) {
+            sd_set_pending(sd, sb, 0);
+            return (sb->pos != sd->rendered_pos) ? UI_SCROLL_COMMIT : UI_SCROLL_NONE;
+        }
+        return UI_SCROLL_NONE;
+    }
+
+    if (!sb_r || sb_r->w <= 0 || sb_r->h <= 0)
+        return UI_SCROLL_NONE;
+
+    if (ev->type == UI_EV_MOUSE_UP) {
+        uint8_t was_drag = sb->drag_part;
+        int consumed = ui_scrollbar_event(sb_r, sb, ev);
+        if (!consumed && !was_drag)
+            return UI_SCROLL_NONE;
+        if (sd->holding || was_drag == 1 || was_drag == 2) {
+            ui_timer_cancel(sd->win, sd->timer_id);
+            sd->holding = 0;
+        }
+        if (was_drag != 0) {
+            if (sd->pending || sb->pos != sd->rendered_pos) {
+                ui_timer_cancel(sd->win, sd->timer_id);
+                sd_set_pending(sd, sb, 0);
+                return UI_SCROLL_COMMIT;
+            }
+            sd_set_pending(sd, sb, 0);
+            return UI_SCROLL_DEFER;
+        }
+        return UI_SCROLL_NONE;
+    }
+
+    if (ev->type == UI_EV_MOUSE_MOVE && sb->drag_part == 3) {
+        if (!ui_scrollbar_event(sb_r, sb, ev))
+            return UI_SCROLL_NONE;
+        sd_set_pending(sd, sb, 1);
+        sd->last_tick = get_ticks();
+        return UI_SCROLL_DEFER;
+    }
+
+    if (ev->type == UI_EV_MOUSE_DOWN) {
+        uint32_t now, dt, rapid_ticks;
+        int rapid;
+        if (!ui_scrollbar_event(sb_r, sb, ev))
+            return UI_SCROLL_NONE;
+        now = get_ticks();
+        rapid_ticks = sd_ms_to_ticks(sd->rapid_ms, 180);
+        dt = now - sd->last_tick;
+        rapid = (sd->pending || (sd->last_tick != 0 && dt <= rapid_ticks));
+        sd->last_tick = now;
+
+        if (sb->drag_part == 3) {
+            sd_set_pending(sd, sb, 1);
+            return UI_SCROLL_DEFER;
+        }
+        if (sb->drag_part == 1 || sb->drag_part == 2) {
+            sd->holding = 1;
+            ui_timer_set(sd->win, sd->timer_id, 260U);
+            if (rapid) {
+                sd_set_pending(sd, sb, 1);
+                return UI_SCROLL_DEFER;
+            }
+            return UI_SCROLL_RENDER;
+        }
+        if (rapid) {
+            sd_set_pending(sd, sb, 1);
+            ui_timer_set(sd->win, sd->timer_id, settle_ms);
+            return UI_SCROLL_DEFER;
+        }
+        return UI_SCROLL_RENDER;
+    }
+
+    return UI_SCROLL_NONE;
+}

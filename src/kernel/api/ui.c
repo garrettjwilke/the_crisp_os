@@ -4195,9 +4195,10 @@ void ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb)
 
         sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
         if (thumb_len > 0) {
-            gfx_fill_rect(r->x + 1, thumb0, r->w - 2, thumb_len, GFX_PAT_WHITE);
+            uint32_t tpat = (sb->flags & UI_SB_DEFERRING) ? GFX_PAT_DIAG : GFX_PAT_WHITE;
+            gfx_fill_rect(r->x + 1, thumb0, r->w - 2, thumb_len, tpat);
             gfx_frame_rect(r->x + 1, thumb0, r->w - 2, thumb_len);
-            if (sb->drag_part == 3)
+            if (sb->drag_part == 3 && !(sb->flags & UI_SB_DEFERRING))
                 gfx_invert_rect(r->x + 2, thumb0 + 1, r->w - 4, thumb_len - 2);
         }
     } else {
@@ -4224,9 +4225,10 @@ void ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb)
 
         sb_thumb_geom(r, sb, &track0, &track_len, &thumb0, &thumb_len);
         if (thumb_len > 0) {
-            gfx_fill_rect(thumb0, r->y + 1, thumb_len, r->h - 2, GFX_PAT_WHITE);
+            uint32_t tpat = (sb->flags & UI_SB_DEFERRING) ? GFX_PAT_DIAG : GFX_PAT_WHITE;
+            gfx_fill_rect(thumb0, r->y + 1, thumb_len, r->h - 2, tpat);
             gfx_frame_rect(thumb0, r->y + 1, thumb_len, r->h - 2);
-            if (sb->drag_part == 3)
+            if (sb->drag_part == 3 && !(sb->flags & UI_SB_DEFERRING))
                 gfx_invert_rect(thumb0 + 1, r->y + 2, thumb_len - 2, r->h - 4);
         }
     }
@@ -4283,16 +4285,20 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
         sb->drag_part = 1;
         sb->pos -= step;
         sb_clamp_pos(sb);
-        g_sb_hold = sb;
-        g_sb_hold_next = via_get_ticks() + 18;
+        if (!(sb->flags & UI_SB_DEFER)) {
+            g_sb_hold = sb;
+            g_sb_hold_next = via_get_ticks() + 18;
+        }
         return 1;
     }
     if (p >= track0 + track_len) {
         sb->drag_part = 2;
         sb->pos += step;
         sb_clamp_pos(sb);
-        g_sb_hold = sb;
-        g_sb_hold_next = via_get_ticks() + 18;
+        if (!(sb->flags & UI_SB_DEFER)) {
+            g_sb_hold = sb;
+            g_sb_hold_next = via_get_ticks() + 18;
+        }
         return 1;
     }
     if (thumb_len > 0 && p >= thumb0 && p < thumb0 + thumb_len) {

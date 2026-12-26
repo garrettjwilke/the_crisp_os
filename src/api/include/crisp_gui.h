@@ -109,6 +109,34 @@ int      ui_timer_cancel(int win, uint16_t id);
 int      ui_draw_button(const gfx_rect_t *r, const char *label, uint32_t flags);
 int      ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb);
 int      ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev);
+
+/* Deferred / rapid-scroll coalescing helper (shared across heavy-content apps) */
+#define UI_SCROLL_NONE     0  /* event not consumed / no change */
+#define UI_SCROLL_DEFER    1  /* rapid scroll active: redraw scrollbar only, skip content */
+#define UI_SCROLL_RENDER   2  /* single deliberate step: render content + scrollbar now */
+#define UI_SCROLL_COMMIT   3  /* rapid scroll settled / released: render content once at sb->pos */
+
+typedef struct {
+    int             win;          /* window id owning the settle/repeat timer */
+    ui_scrollbar_t *sb;           /* associated scrollbar (for UI_SB_DEFERRING flag) */
+    uint16_t        timer_id;     /* app-chosen ui_timer_set() id */
+    uint16_t rapid_ms;     /* gap threshold to enter rapid mode (0 = 180ms) */
+    uint16_t settle_ms;    /* idle delay before commit (0 = 180ms) */
+    uint16_t repeat_ms;    /* arrow-hold repeat interval (0 = 50ms) */
+    uint8_t  pending;      /* 1 = content render is currently deferred */
+    uint8_t  holding;      /* 1 = arrow button hold-repeat active */
+    uint8_t  flags;        /* reserved */
+    uint8_t  pad;
+    uint32_t last_tick;    /* 60Hz tick of previous scroll input */
+    int32_t  rendered_pos; /* last position actually rendered to content */
+} ui_scroll_defer_t;
+
+void     ui_scroll_defer_init(ui_scroll_defer_t *sd, int win, uint16_t timer_id, ui_scrollbar_t *sb);
+int      ui_scroll_defer_event(ui_scroll_defer_t *sd, const gfx_rect_t *sb_r,
+                               ui_scrollbar_t *sb, const ui_event_t *ev);
+int      ui_scroll_defer_notify(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, int32_t new_pos);
+void     ui_scroll_defer_sync(ui_scroll_defer_t *sd, int32_t rendered_pos);
+void     ui_scroll_defer_cancel(ui_scroll_defer_t *sd);
 int      ui_w_focus_ring(const gfx_rect_t *r);
 int      ui_w_checkbox_draw(const gfx_rect_t *r, const ui_checkbox_t *cb);
 int      ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev);

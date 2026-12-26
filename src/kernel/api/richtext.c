@@ -98,12 +98,54 @@ static int rt_measure_run(int font_id, uint32_t style, const char *s, int len)
     return gfx_measure_text_ex(&req);
 }
 
+typedef struct {
+    int32_t line_w;
+    int32_t avail;
+    int32_t prior_chars;
+    int32_t brk_off;
+    int32_t status;
+} rt_scan_state_t;
+
+extern int rt_scan_span_asm(const char *text, int len,
+                            const uint8_t *wtab, rt_scan_state_t *st);
+
+static void rt_build_wtab(const crisp_font_t *f, int bold, uint8_t *wtab)
+{
+    int fc = (int)f->first_char;
+    int gc = (int)f->glyph_count;
+    int add = bold ? 1 : 0;
+    int fb_idx = ('?' >= fc && '?' < fc + gc) ? ('?' - fc) : 0;
+    int fb_w = (f->advance ? (int)f->advance[fb_idx] : (int)f->max_width) + add;
+    int c;
+
+    if (fb_w > 255)
+        fb_w = 255;
+    for (c = 0; c < 256; c++) {
+        int w;
+        if (c < fc || c >= fc + gc) {
+            w = fb_w;
+        } else {
+            w = (f->advance ? (int)f->advance[c - fc] : (int)f->max_width) + add;
+            if (w > 255)
+                w = 255;
+        }
+        wtab[c] = (uint8_t)w;
+    }
+}
+
 int rt_layout(rt_doc_t *doc, int width)
 {
     int b;
     int32_t y = 0;
     int32_t char_cursor = 0;
     uint16_t nlines = 0;
+    int def_font;
+    int cached_fid = -1;
+    int cached_bold = -1;
+    const crisp_font_t *cached_f = 0;
+    int cached_fh = 12;
+    int cached_asc = 9;
+    uint8_t wtab[256];
 
     if (!doc || !doc->blocks || !doc->lines || doc->line_cap == 0)
         return -1;
@@ -111,6 +153,8 @@ int rt_layout(rt_doc_t *doc, int width)
         width = 24;
     if (doc->layout_w == (uint16_t)width && doc->line_count > 0)
         return (int)doc->line_count;
+
+    def_font = gfx_get_font();
 
     for (b = 0; b < (int)doc->block_count && nlines < doc->line_cap; b++) {
         const rt_block_t *blk = &doc->blocks[b];
@@ -161,12 +205,11 @@ int rt_layout(rt_doc_t *doc, int width)
             uint16_t best_s = s_idx;
             uint16_t best_o = off;
             int has_break = 0;
-            int line_w = 0;
+            int32_t line_w = 0;
             int max_h = 0;
             int max_asc = 0;
             int32_t line_chars = 0;
             int32_t best_chars = 0;
-            int hit_nl = 0;
 
             ln->block_idx = (uint16_t)b;
             ln->start_span = s_idx;
@@ -177,12 +220,23 @@ int rt_layout(rt_doc_t *doc, int width)
                 const rt_span_t *sp = &doc->spans[cur_s];
                 int fid = rt_span_font(blk, sp);
                 uint32_t st = rt_span_style(blk, sp, 0);
-                const crisp_font_t *f = font_acquire(fid, gfx_get_font());
-                int fh = (int)f->height + (int)f->leading;
-                int fasc = (int)f->ascent;
+                int bold = (st & GFX_TEXT_BOLD) ? 1 : 0;
+                rt_scan_state_t sst;
+                int consumed;
 
-                if (fh > max_h) max_h = fh;
-                if (fasc > max_asc) max_asc = fasc;
+                if (fid != cached_fid || bold != cached_bold) {
+                    if (fid != cached_fid) {
+                        cached_f = font_acquire(fid, def_font);
+                        cached_fh = (int)cached_f->height + (int)cached_f->leading;
+                        cached_asc = (int)cached_f->ascent;
+                        cached_fid = fid;
+                    }
+                    rt_build_wtab(cached_f, bold, wtab);
+                    cached_bold = bold;
+                }
+
+                if (cached_fh > max_h) max_h = cached_fh;
+                if (cached_asc > max_asc) max_asc = cached_asc;
 
                 if (cur_o >= sp->len) {
                     cur_s++;
@@ -190,51 +244,43 @@ int rt_layout(rt_doc_t *doc, int width)
                     continue;
                 }
 
-                while (cur_o < sp->len) {
-                    unsigned char ch = (unsigned char)sp->text[cur_o];
-                    int cw;
+                sst.line_w = line_w;
+                sst.avail = avail;
+                sst.prior_chars = line_chars;
+                consumed = rt_scan_span_asm(sp->text + cur_o,
+                                            (int)(sp->len - cur_o),
+                                            wtab, &sst);
+                line_w = sst.line_w;
 
-                    if (ch == '\n') {
-                        cur_o++;
-                        line_chars++;
-                        best_s = cur_s;
-                        best_o = cur_o;
-                        best_chars = line_chars;
-                        hit_nl = 1;
-                        break;
-                    }
-
-                    cw = rt_char_width(f, ch, st);
-                    if (line_w + cw > avail && line_chars > 0) {
-                        if (has_break) {
-                            cur_s = best_s;
-                            cur_o = best_o;
-                            line_chars = best_chars;
-                        }
-                        goto line_done;
-                    }
-
-                    line_w += cw;
-                    cur_o++;
-                    line_chars++;
-
-                    if (ch == ' ' || ch == '\t' || ch == '-') {
-                        best_s = cur_s;
-                        best_o = cur_o;
-                        best_chars = line_chars;
-                        has_break = 1;
-                    }
+                if (sst.brk_off >= 0) {
+                    best_s = cur_s;
+                    best_o = (uint16_t)(cur_o + sst.brk_off);
+                    best_chars = line_chars + sst.brk_off;
+                    has_break = 1;
                 }
 
-                if (hit_nl)
+                cur_o = (uint16_t)(cur_o + consumed);
+                line_chars += consumed;
+
+                if (sst.status == 1) {
+                    /* Newline */
                     break;
+                }
+                if (sst.status == 2) {
+                    /* Overflow: backtrack to last break opportunity if any */
+                    if (has_break) {
+                        cur_s = best_s;
+                        cur_o = best_o;
+                        line_chars = best_chars;
+                    }
+                    break;
+                }
                 if (cur_o >= sp->len) {
                     cur_s++;
                     cur_o = 0;
                 }
             }
 
-        line_done:
             if (max_h < 10) max_h = 12;
             if (max_asc < 6) max_asc = max_h - 3;
 
@@ -490,7 +536,8 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
                 treq.style = st;
                 treq.text = sp->text + a;
                 gfx_draw_text_ex(&treq);
-                x += rt_measure_run(fid, st, sp->text + a, draw_len);
+                if (s < ln->end_span)
+                    x += rt_measure_run(fid, st, sp->text + a, draw_len);
             }
         }
     }
