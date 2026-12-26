@@ -1,6 +1,7 @@
 bugs found in current implementation or new things we need:
 - [ ] some windows need the ability to not be able to be resized...
 - [ ] PNG icons and mouse cursors and window decorations
+- [x] Alert/confirm first paint was too small: overflow bars covered the layout and the follow-up redraw was cleared before it painted. Modals clip, and the convert prompt wraps to its real size.
 
 # the crisp OS — Roadmap & TODO
 
@@ -170,7 +171,7 @@ Designing a GUI API from the ground up risks locking in early assumptions that f
 Before jumping into networking or graphics, the console, shell, and POSIX foundation need to feel rock-solid and pleasant to use every day.
 
 ### Home Directory & XDG Environment (Single-User, Familiar Layout)
-- [x] **Separate home disk (`HD20_the_crisp_home.hda`) & `/etc/mounts`**: dedicated 8 MB `crispfs` home disk on SCSI ID 2 (preserved across `make clean`), auto-mounted on boot via human-readable `/etc/mounts`.
+- [x] **Separate home disk (`HD20_the_crisp_home.hda`) & `/etc/mounts`**: dedicated 16 MB `crispfs` home disk on SCSI ID 2 (preserved across `make clean`), auto-mounted on boot via human-readable `/etc/mounts`.
 - [x] **First-boot CLI setup (`/bin/setup`)**: prompts for lowercase username (`a-z`, `0-9`, `-`, `_`, spaces auto-converted to `_`), stores username exclusively in `/home/.crisp_user`, creates `/home/<username>` + full XDG layout (`.config`, `.config/mimeapps.list`, `.local/bin`, `.local/share`, `.cache`, `.profile`, `.bashrc`, `Documents`).
 - [x] **Single-user `/home` experience**: shell opens in `$HOME` (`<username>:~# `), or clearly displays `the crisp (no home):/# ` if `HD20_the_crisp_home.hda` is not attached.
 - [x] **Tilde (`~`) expansion in shell**: expands `~` and `~/...` to `$HOME` everywhere (`cd ~`, `ls ~/.config`, `edit ~/.profile`).
@@ -214,6 +215,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
   - Atomic `SYS_RENAME` in **the crisp filesystem** (`crispfs`) instead of copy + unlink.
   - `rmdir`, `chmod`, and symbolic links (`ln -s` / `readlink`).
   - **FAT16/32 write support** (create, write, mkdir, unlink on `/mnt` disks).
+  - **255-character names and CRSPFS02**: VFS/libc paths are 255/512, crispfs uses variable dirents plus double- and triple-indirect files, and FAT reads/writes VFAT long names.
   - **IWM/SWIM 800K floppy driver** (`/dev/fd0`, `/dev/fd1`) for reading/writing Mac floppies.
   - Boot-time startup script (`/etc/rc`) executed automatically on boot.
   - Multi-disk build support (`HD00_the_crisp_os.hda`, `HD10_the_crisp_apps.hda`, etc.).
@@ -222,6 +224,7 @@ Before jumping into networking or graphics, the console, shell, and POSIX founda
   - `<time.h>`: read real wall-clock date/time from the Mac VIA RTC chip (`time()`, `gettimeofday()`, `localtime()`, `strftime()`).
   - `<signal.h>`: `signal()` / `kill()` for `SIGINT` / `SIGTERM`.
   - `<termios.h>`: standard `tcgetattr()` / `tcsetattr()` wrapper over `ioctl()` so ported Unix editors (`kilo`, `vi`, `less`, `lua`) compile with minimal or zero patches.
+  - `memchr()`, `pread()`, `fstat()`, and a size-correct `realloc()`.
 
 ---
 
@@ -276,10 +279,12 @@ Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and n
 - [x] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.
 - [ ] **Core Desktop Apps** (all tiny CRX1 binaries calling `the crisp API`):
   - [x] **Terminal**: wraps `/bin/sh` with a pseudo-TTY (`/dev/ptmx`) inside a crisp window using Terminus.
-  - [x] **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete.
+  - [x] **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete. View > Show Hidden Files uses the shared `ui_show_hidden_files()` preference.
+  - [x] **Open/Save dialogs**: start in the home folder, double-click to enter a directory, scrollbar navigation, `books/` visible, and a Show hidden files checkbox backed by `ui_show_hidden_files()` / `ui_set_show_hidden_files()`.
   - [x] **Text Editor**: GUI editor using shared text view + Open/Save dialogs.
   - [x] **System Monitor**: live CPU, RAM (`kalloc`), processes (`ps`), and disk usage.
   - [x] **Settings**: tabbed control panel (Display, Mouse, Sound, Network, Date/Time, Dock/Wallpaper).
+  - [x] **epubReader**: EPUB reader (`/bin/epubReader`) with library, TOC, bookmarks, highlights, and on-device conversion. File > Open adds books; the library lists only converted books.
   - [ ] **Network Apps**: lightweight IRC client, wiki/book reader, file transfer, and simple web/gopher client.
 
 ### Graphical Multi-OS Bootloader (Built After Full Graphics API)

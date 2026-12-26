@@ -178,7 +178,7 @@ int crisp_config_mkdirs(const char *dir)
 {
     if (!dir || !dir[0])
         return -1;
-    char tmp[128];
+    char tmp[512];
     strncpy(tmp, dir, sizeof(tmp) - 1);
     tmp[sizeof(tmp) - 1] = '\0';
     for (char *p = tmp + 1; *p; p++) {
@@ -244,7 +244,7 @@ int crisp_config_get(const char *path, const char *key, char *val, size_t cap)
 
 int crisp_config_app_path(const char *app, const char *rel, char *out, size_t cap)
 {
-    char tmp[96];
+    char tmp[512];
     if (!app || !out || cap == 0)
         return -1;
     if (rel && rel[0])
@@ -301,7 +301,7 @@ int crisp_config_write(const char *path, const char *contents)
 {
     if (!path)
         return -1;
-    char dir[128];
+    char dir[512];
     strncpy(dir, path, sizeof(dir) - 1);
     dir[sizeof(dir) - 1] = '\0';
     char *slash = strrchr(dir, '/');

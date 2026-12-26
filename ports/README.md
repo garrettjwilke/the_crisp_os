@@ -48,7 +48,11 @@ The top-level Makefile discovers every `ports/*/port.mk`. When the submodule is 
 - `fork` / `exec` (use `crisp_spawn` / `crisp_spawnp`)
 - `mmap`, pthreads, dynamic linking
 - Unmodified Linux or Mac binaries
-- Programs that need more than 28-character crispfs names
+- Programs that need more than 255-character crispfs names
 - Large desktop applications (4 MB RAM, 16 processes)
 
 See `docs/porting.md` for the libc and syscall surface.
+
+## epubReader
+
+epubReader is not a kilo-style `ports/<name>/upstream` CLI port. The portable EPUB core lives in `ports/nugbook/src/` (`bookio`, `inflate`, `zipread`, `epub`, `layout`, `epubtrim`). The crisp GUI is `src/apps/epubReader/`, which builds `/bin/epubReader`. Host conversion stays in `ports/nugbook/epubtrim.py`.

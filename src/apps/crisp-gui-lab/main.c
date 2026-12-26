@@ -1906,12 +1906,12 @@ int main(int argc, char **argv)
                 }
                 set_status("Pasted clipboard");
             } else if (ev.key == CMD_OPEN) {
-                char path[96];
+                char path[512];
                 path[0] = '\0';
                 if (ui_open_file(path, sizeof(path)) == 0)
                     set_status(path);
             } else if (ev.key == CMD_SAVE) {
-                char path[96];
+                char path[512];
                 strncpy(path, "untitled.txt", sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
                 if (ui_save_file(path, sizeof(path)) == 0)
@@ -1984,14 +1984,14 @@ int main(int argc, char **argv)
                 set_status(ui_confirm("Confirm", "Proceed?") ? "Confirmed" : "Cancelled");
             r.y = 52;
             if (ui_w_button_event(&r, &g_dlg_open, &ev) == 2) {
-                char path[96];
+                char path[512];
                 path[0] = '\0';
                 if (ui_open_file(path, sizeof(path)) == 0)
                     set_status(path);
             }
             r.y = 74;
             if (ui_w_button_event(&r, &g_dlg_save, &ev) == 2) {
-                char path[96];
+                char path[512];
                 strncpy(path, "untitled.txt", sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
                 if (ui_save_file(path, sizeof(path)) == 0)

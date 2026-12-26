@@ -156,6 +156,8 @@ void     ui_sb_repeat_tick(void);
 int      ui_set_cursor(int shape);
 int      ui_win_set_overflow(int win, int mode);
 int      ui_win_set_content_size(int win, int w, int h);
+int      ui_win_get_scroll(int win, int *x, int *y);
+int      ui_win_set_scroll(int win, int x, int y);
 int      ui_clip_set(const ui_clip_req_t *req);
 int      ui_clip_get(ui_clip_req_t *req);
 int      ui_clip_has(int mime);

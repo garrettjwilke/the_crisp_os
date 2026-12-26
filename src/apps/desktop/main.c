@@ -189,7 +189,7 @@ static void desk_open_files(const char *arg)
 
 static void desk_open_icon(int i)
 {
-    char home[96];
+    char home[512];
 
     if (i == DI_DISK)
         desk_open_files("/");
@@ -202,7 +202,7 @@ static void desk_open_icon(int i)
 
 static uint32_t prefs_mtime(void)
 {
-    char path[128];
+    char path[512];
     struct stat st;
     if (crisp_config_app_path("desktop", "prefs", path, sizeof(path)) != 0)
         return 0;

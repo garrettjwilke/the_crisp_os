@@ -133,7 +133,7 @@ typedef struct {
 } ui_client_t;
 
 static ui_client_t g_cli[PROC_MAX];
-#define UI_OPEN_ARG_MAX 96
+#define UI_OPEN_ARG_MAX 512
 static char       g_open_arg[PROC_MAX][UI_OPEN_ARG_MAX];
 static bool       g_active;
 static uint16_t   g_owner;
@@ -2243,7 +2243,8 @@ int ui_win_create(const ui_win_desc_t *desc)
             if (desc->title)
                 kstrncpy(w->title, desc->title, UI_TITLE_MAX);
             if (w->type == UI_WIN_DESKTOP || w->type == UI_WIN_PANEL ||
-                w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_TOOLTIP)
+                w->type == UI_WIN_FULLSCREEN || w->type == UI_WIN_TOOLTIP ||
+                w->type == UI_WIN_MODAL || w->type == UI_WIN_SYS_MODAL)
                 w->overflow = UI_OVERFLOW_CLIP;
             else
                 w->overflow = UI_OVERFLOW_SCROLL;
@@ -2841,6 +2842,57 @@ int ui_win_set_content_size(int win, int wdt, int hgt)
     return 0;
 }
 
+int ui_win_get_scroll(int win, int *x, int *y)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    if (x)
+        *x = w->scroll_x;
+    if (y)
+        *y = w->scroll_y;
+    return 0;
+}
+
+int ui_win_set_scroll(int win, int x, int y)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t view;
+    int ext_w;
+    int ext_h;
+    int max_x;
+    int max_y;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    win_view_screen(w, &view);
+    ext_w = w->set_cw > 0 ? w->set_cw : w->ext_w;
+    ext_h = w->set_ch > 0 ? w->set_ch : w->ext_h;
+    max_x = ext_w - view.w;
+    max_y = ext_h - view.h;
+    if (max_x < 0)
+        max_x = 0;
+    if (max_y < 0)
+        max_y = 0;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    if (x > max_x)
+        x = max_x;
+    if (y > max_y)
+        y = max_y;
+    if (w->scroll_x == (int16_t)x && w->scroll_y == (int16_t)y)
+        return 0;
+    w->scroll_x = (int16_t)x;
+    w->scroll_y = (int16_t)y;
+    damage_win(w);
+    post_redraw();
+    return 0;
+}
+
 int ui_win_content(int win, gfx_rect_t *out)
 {
     ui_win_t *w = win_get(win);
@@ -2999,7 +3051,8 @@ int ui_win_more_draw(int win)
     return apply_draw_piece(win);
 }
 
-static void win_apply_overflow(int win)
+/* Returns 1 when the content rect changed and a follow-up redraw was posted. */
+static int win_apply_overflow(int win)
 {
     ui_win_t *w = win_get(win);
     gfx_rect_t ext;
@@ -3016,7 +3069,7 @@ static void win_apply_overflow(int win)
     uint8_t old_h;
 
     if (!w)
-        return;
+        return 0;
     kmemset(&ext, 0, sizeof(ext));
     had = gfx_extent_end(&ext);
     if (w->overflow == UI_OVERFLOW_CLIP) {
@@ -3024,7 +3077,7 @@ static void win_apply_overflow(int win)
         w->ov_h = 0;
         w->scroll_x = 0;
         w->scroll_y = 0;
-        return;
+        return 0;
     }
 
     if (w->set_cw > 0) {
@@ -3038,7 +3091,7 @@ static void win_apply_overflow(int win)
         had = 1;
     }
     if (!had && w->set_cw <= 0 && w->set_ch <= 0)
-        return;
+        return 0;
 
     ext_w = had ? (int)ext.x + (int)ext.w : 0;
     ext_h = had ? (int)ext.y + (int)ext.h : 0;
@@ -3076,12 +3129,12 @@ static void win_apply_overflow(int win)
             if (ext_w <= full.w && ext_h <= full.h) {
                 w->ov_v = 0;
                 w->ov_h = 0;
-                return;
+                return 1;
             }
         } else if (ext_w <= full.w && ext_h <= full.h) {
             w->ov_v = 0;
             w->ov_h = 0;
-            return;
+            return 0;
         }
         /* Could not grow enough: fall through to scrollbars. */
     }
@@ -3112,13 +3165,16 @@ static void win_apply_overflow(int win)
         w->chrome_dirty = 1;
         damage_win(w);
         post_redraw();
+        return 1;
     }
+    return 0;
 }
 
 void ui_win_end_draw(void)
 {
     int p;
     int dimmed = win_is_dimmed(g_draw_win);
+    int keep_dirty = 0;
     ui_win_t *w = win_get(g_draw_win);
 
     /* Apply API-wide dim veil if blocked by a critical modal, then present */
@@ -3130,8 +3186,11 @@ void ui_win_end_draw(void)
                          g_pieces[p].w, g_pieces[p].h);
         }
     }
-    if (w)
-        win_apply_overflow(g_draw_win);
+    if (w) {
+        /* A size change posts another redraw. Leave dirty set so that redraw
+         * actually paints; clearing it here left the first frame too small. */
+        keep_dirty = win_apply_overflow(g_draw_win);
+    }
     if (w)
         win_draw_overflow_bars(w);
 
@@ -3175,7 +3234,7 @@ void ui_win_end_draw(void)
                               g_pieces[p].w, g_pieces[p].h);
         }
     }
-    if (w) {
+    if (w && !keep_dirty) {
         w->dirty_on = 0;
         w->chrome_dirty = 0;
     }

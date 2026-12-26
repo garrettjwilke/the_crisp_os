@@ -35,6 +35,7 @@ struct statfs {
 };
 
 int stat(const char *pathname, struct stat *st);
+int fstat(int fd, struct stat *st);
 int mkdir(const char *pathname, uint32_t mode);
 int chmod(const char *pathname, uint32_t mode);
 int statfs(const char *path, struct statfs *out);

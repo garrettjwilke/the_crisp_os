@@ -243,6 +243,11 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         kfree((void *)(uintptr_t)a1);
         return 0;
 
+    case SYS_REALLOC: {
+        uint16_t pid = cur ? cur->pid : 0;
+        return (int32_t)(uintptr_t)krealloc_pid((void *)(uintptr_t)a1, a2, pid);
+    }
+
     case SYS_MEMINFO: {
         sys_meminfo_t *mi = (sys_meminfo_t *)(uintptr_t)a1;
         if (!mi)

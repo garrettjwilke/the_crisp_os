@@ -116,7 +116,7 @@ static void init_home_and_xdg(void)
         }
     }
 
-    char home[64], cfg[80], data[80], cache[80], path[128];
+    char home[512], cfg[512], data[512], cache[512], path[512];
     kstrcpy(home, "/home/");
     kstrncpy(home + 6, user, sizeof(home) - 7);
     home[sizeof(home) - 1] = '\0';

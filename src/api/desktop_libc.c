@@ -62,7 +62,7 @@ static int catalog_add_dir(const char *dir, crisp_app_ent_t *out, int max, int n
     if (!d)
         return n;
     while ((ent = readdir(d)) != NULL && n < max) {
-        char path[96];
+        char path[512];
         if (ent->d_name[0] == '.')
             continue;
         if (S_ISDIR(ent->d_mode))
@@ -109,6 +109,8 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
         return &g_icon_terminal;
     if (!strcmp(name, "editor"))
         return &g_icon_editor;
+    if (!strcmp(name, "epubReader"))
+        return &g_icon_file_txt;
     if (!strcmp(name, "monitor"))
         return &g_icon_monitor;
     return &g_icon_app;
@@ -118,7 +120,7 @@ int crisp_app_scan(crisp_app_ent_t *out, int max)
 {
     static crisp_app_ent_t cache[CRISP_APP_MAX];
     static int cache_n = -1;
-    char local[96];
+    char local[512];
     int n = 0;
     int i;
 
@@ -164,7 +166,7 @@ static int parse_int_key(const char *path, const char *key, int fallback)
 
 int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 {
-    char path[128];
+    char path[512];
 
     if (!p)
         return -1;
@@ -203,7 +205,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
-    char path[128];
+    char path[512];
     char body[320];
 
     if (!p)
@@ -249,7 +251,7 @@ int crisp_desk_prefs_apply(const crisp_desk_prefs_t *p)
 
 int crisp_dock_load(char pins[][CRISP_APP_PATH], int max)
 {
-    char path[128];
+    char path[512];
     FILE *fp;
     char line[80];
     int n = 0;
@@ -283,7 +285,7 @@ int crisp_dock_load(char pins[][CRISP_APP_PATH], int max)
 
 int crisp_dock_save(char pins[][CRISP_APP_PATH], int n)
 {
-    char path[128];
+    char path[512];
     char body[768];
     size_t used = 0;
     int i;
@@ -304,7 +306,7 @@ int crisp_dock_save(char pins[][CRISP_APP_PATH], int n)
 
 int crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int max)
 {
-    char path[128];
+    char path[512];
     FILE *fp;
     char line[48];
     int n = 0;
@@ -346,7 +348,7 @@ int crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int m
 
 int crisp_launch_uses_save(char names[][CRISP_APP_NAME], const uint16_t *counts, int n)
 {
-    char path[128];
+    char path[512];
     char body[1024];
     size_t used = 0;
     int i;
@@ -427,7 +429,7 @@ int crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max)
     static const char *const defaults[] = {
         "dock_autohide", "wallpaper", "dock_icon", "mouse_speed"
     };
-    char path[128];
+    char path[512];
     FILE *fp;
     char line[48];
     int n = 0;
@@ -466,7 +468,7 @@ int crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max)
 
 int crisp_panel_pins_save(char ids[][CRISP_PANEL_ID_MAX], int n)
 {
-    char path[128];
+    char path[512];
     char body[256];
     size_t used = 0;
     int i;

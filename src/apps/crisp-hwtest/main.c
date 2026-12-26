@@ -10,7 +10,7 @@
 extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
 static FILE *g_log;
-static char  g_log_path[128];
+static char  g_log_path[512];
 static int   g_pass, g_fail, g_skip;
 
 static void log_open(void)
@@ -410,7 +410,7 @@ static void view_log(void)
 {
     const char *hm = getenv("HOME_MOUNTED");
     const char *home = getenv("HOME");
-    char path[128];
+    char path[512];
     if (hm && strcmp(hm, "1") == 0 && home && home[0])
         snprintf(path, sizeof(path), "%s/crisp-hwtest.log", home);
     else

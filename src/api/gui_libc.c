@@ -636,6 +636,17 @@ int ui_win_set_content_size(int win, int w, int h)
     return (int)api_call3(API_UI_WIN_CONTENT_SZ, (uint32_t)win, (uint32_t)w, (uint32_t)h);
 }
 
+int ui_win_get_scroll(int win, int *x, int *y)
+{
+    return (int)api_call3(API_UI_WIN_GET_SCROLL, (uint32_t)win,
+                          (uint32_t)(uintptr_t)x, (uint32_t)(uintptr_t)y);
+}
+
+int ui_win_set_scroll(int win, int x, int y)
+{
+    return (int)api_call3(API_UI_WIN_SET_SCROLL, (uint32_t)win, (uint32_t)x, (uint32_t)y);
+}
+
 int ui_clip_set(int mime, const void *data, uint16_t len)
 {
     ui_clip_req_t req;

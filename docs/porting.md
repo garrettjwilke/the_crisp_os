@@ -14,7 +14,7 @@ the crisp OS is POSIX-enough for small C programs. It is not a full POSIX.1 syst
 - No `fork` / `exec`. Use `crisp_spawn()` / `crisp_spawnp()` (or a thin `posix_spawn` wrapper).
 - No `mmap`, pthreads, or dynamic linking.
 - Binaries are CRX1, not ELF, at runtime.
-- crispfs filenames are at most 28 characters.
+- crispfs filenames are at most 255 characters.
 - 4 MB RAM, 16 processes, 16 file descriptors per process.
 - `signal()` stores handlers; default `SIGINT` / `SIGTERM` terminate the process. Custom handlers are recorded but not yet invoked on the user stack.
 - Keep ports small. Large desktop programs will not fit.

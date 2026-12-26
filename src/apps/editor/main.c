@@ -44,7 +44,7 @@ static const ui_menu_t g_menus[] = {
 static int g_win;
 static ui_textview_t g_tv;
 static char g_buf[EDIT_CAP];
-static char g_path[96];
+static char g_path[512];
 static int g_dirty;
 static char g_title[40];
 
@@ -128,7 +128,7 @@ static void do_new(void)
 
 static void do_open(void)
 {
-    char path[96];
+    char path[512];
 
     path[0] = '\0';
     if (ui_open_file(path, sizeof(path)) == 0) {
@@ -139,7 +139,7 @@ static void do_open(void)
 
 static void do_saveas(void)
 {
-    char path[96];
+    char path[512];
 
     strncpy(path, g_path[0] ? g_path : "untitled.txt", sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
@@ -279,7 +279,7 @@ int main(int argc, char **argv)
     ui_win_desc_t d;
     ui_event_t ev;
     gfx_rect_t wa, c;
-    char open_arg[96];
+    char open_arg[512];
 
     if (crisp_maybe_help(argc, argv, "editor"))
         return 0;

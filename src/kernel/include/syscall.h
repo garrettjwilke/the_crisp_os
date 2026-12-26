@@ -74,6 +74,7 @@
 #define SYS_SETTIME     66
 #define SYS_SPAWNFD     67
 #define SYS_PROCTAB     68
+#define SYS_REALLOC     69
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16

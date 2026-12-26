@@ -57,8 +57,8 @@ int main(int argc, char **argv)
         crisp_readline("username: ", user, sizeof(user), username_filter);
     } while (user[0] == '\0');
 
-    char home_dir[64];
-    char p[128];
+    char home_dir[512];
+    char p[512];
     snprintf(home_dir, sizeof(home_dir), "/home/%s", user);
 
     /* Create user home & XDG directory layout */

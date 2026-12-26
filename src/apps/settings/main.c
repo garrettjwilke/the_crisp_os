@@ -357,7 +357,7 @@ static void draw_page(const gfx_rect_t *page)
         break;
     }
     default: {
-        char path[128];
+        char path[512];
         char method[24], addr[24], ip[20];
         sys_netif_info_t ni;
         gfx_draw_header(page->x, page->y + y, "Network");

@@ -14,7 +14,7 @@ int main(int argc, char **argv)
     printf("  inode: %u  mode: 0x%04x  links: %u\n", st.st_ino, st.st_mode, st.st_nlink);
     printf("  size:  %u bytes\n", st.st_size);
     if (S_ISLNK(st.st_mode)) {
-        char tgt[64];
+        char tgt[512];
         int n = readlink(argv[1], tgt, sizeof(tgt) - 1);
         if (n > 0) { tgt[n] = '\0'; printf("  link:  %s\n", tgt); }
     }
