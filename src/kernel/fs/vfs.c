@@ -441,6 +441,11 @@ int vfs_open(const char *path, int flags)
     g_fds[fd].flags = flags;
     g_fds[fd].offset = (flags & O_APPEND) ? st.size : 0;
     g_fds[fd].size = st.size;
+    if (mnt->ops->retain && mnt->ops->retain(mnt, st.ino) != 0) {
+        g_fds[fd].used = false;
+        g_fds[fd].refs = 0;
+        return -1;
+    }
     return fd;
 }
 
@@ -460,8 +465,11 @@ int vfs_close(int fd)
     }
     {
         vfs_mount_t *mnt = g_fds[fd].mnt;
+        uint32_t ino = g_fds[fd].ino;
         g_fds[fd].used = false;
         g_fds[fd].refs = 0;
+        if (mnt && mnt->ops && mnt->ops->release)
+            mnt->ops->release(mnt, ino);
         if (mnt && mnt->ops && mnt->ops->sync)
             mnt->ops->sync(mnt);
     }

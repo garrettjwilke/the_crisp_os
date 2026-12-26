@@ -12,6 +12,7 @@ so this script always boots build/HD00_the_crisp_os_DEBUG.hda.
 SCSI map used by crisp (not Nugget Linux):
   --scsi0  OS disk   HD00_the_crisp_os_DEBUG.hda
   --scsi2  home disk HD20_the_crisp_home.hda
+  --scsi3  wiki disk HD30_nugwiki.hda (optional; mounted at /wiki)
 
 Override discovery with CRISP_NUGGET, CRISP_ROM, CRISP_SNOW_APP, CRISP_TOOLCHAIN.
 Artifacts land in build/emu-run/latest/.
@@ -31,6 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 DEBUG_HDA = REPO / "build" / "HD00_the_crisp_os_DEBUG.hda"
 HOME_HDA = REPO / "build" / "HD20_the_crisp_home.hda"
 APPS_HDA = REPO / "build" / "HD10_the_crisp_apps.hda"
+WIKI_HDA = REPO / "build" / "HD30_nugwiki.hda"
 SNOWW_DEBUG = REPO / "emu" / "the_crisp_DEBUG.snoww"
 RUN_DIR = REPO / "build" / "emu-run" / "latest"
 DEFAULT_PROMPT = "homeless:~#"
@@ -189,7 +191,7 @@ def print_doctor(data: dict) -> None:
     row("snoww", data["snoww"])
     print(f"  {'prompt':<14} {data['prompt']}")
     print(f"  {'serial':<14} {data['serial_required']}")
-    print(f"  {'scsi':<14} ID0=OS debug, ID2=home (nugget_debug has no Ethernet)")
+    print(f"  {'scsi':<14} ID0=OS debug, ID2=home, ID3=wiki if HD30 exists")
     for port in data["ports"]:
         state = "checked out" if port["checked_out"] else "missing (optional)"
         print(f"  port {port['name']:<9} {state}  {port['url'] or ''}")
@@ -252,6 +254,8 @@ def nugget_cmd(
     ]
     if APPS_HDA.is_file():
         cmd.extend(["--scsi1", str(APPS_HDA)])
+    if WIKI_HDA.is_file():
+        cmd.extend(["--scsi3", str(WIKI_HDA)])
     for item in expect:
         cmd.extend(["--expect-send", item])
     if stop_on:

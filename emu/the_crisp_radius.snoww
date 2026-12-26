@@ -25,7 +25,9 @@
     {
       "Disk": "../build/HD20_the_crisp_home.hda"
     },
-    "None",
+    {
+      "Disk": "../build/HD30_nugwiki.hda"
+    },
     "Ethernet",
     "None",
     "None"

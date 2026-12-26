@@ -337,7 +337,8 @@ def main():
                 '#   /dev/sd2  /home  crispfs\n'
                 '#   /dev/sd3  /mnt   fat\n'
                 '\n'
-                '/dev/sd2  /home  crispfs\n')
+                '/dev/sd2  /home  crispfs\n'
+                '/dev/sd3  /wiki  fat\n')
     fs.add_file(etc, 'rc',
                 '# /etc/rc - the crisp OS boot script\n'
                 'echo "rc: system ready"\n')

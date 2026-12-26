@@ -65,6 +65,9 @@ DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
 APPS_HDA     := $(BUILD)/HD10_the_crisp_apps.hda
+WIKI_HDA     := $(BUILD)/HD30_nugwiki.hda
+WIKI_DUMP    := ports/nugwiki/dumps/simplewiki-latest-pages-articles.xml.bz2
+WIKI_DATA    := ports/nugwiki/data
 ROOTFS_IMG   := $(VARIANT_DIR)/rootfs.crispfs
 
 KERNEL_ASM_SRCS := \
@@ -154,6 +157,9 @@ APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
 ifeq ($(wildcard ports/nugsurf/src/html.c),)
 APP_NAMES   := $(filter-out crisp-browser,$(APP_NAMES))
 endif
+ifeq ($(wildcard ports/nugwiki/src/wiki.c),)
+APP_NAMES   := $(filter-out crisp-wiki,$(APP_NAMES))
+endif
 GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
 PORT_MKS    := $(wildcard ports/*/port.mk)
 PORT_CANDIDATES := $(patsubst ports/%/port.mk,%,$(PORT_MKS))
@@ -174,7 +180,8 @@ UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all release debug build-arch clean distclean check-toolchain size disasm emu smoke
+.PHONY: all release debug build-arch clean distclean check-toolchain size disasm emu smoke \
+	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
 # Default 'make' / 'make release' builds the stripped, optimized
 # HD00_the_crisp_os.hda with both 68000 and 68020/Radius kernels + apps.
@@ -370,6 +377,45 @@ ifneq ($(DEBUG),1)
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/epubReader/epubReader.elf $@ --flags 1 --stack 32768
 
+NUGWIKI_CORE := \
+	ports/nugwiki/src/wiki.c \
+	ports/nugwiki/src/layout.c \
+	ports/nugwiki/src/prefs.c \
+	ports/nugwiki/src/bookmarks.c \
+	ports/nugwiki/src/session.c
+
+$(OBJROOT)/bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/help.md $(NUGWIKI_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/crisp-wiki $(OBJROOT)/ports/nugwiki
+	@set -e; \
+	objs=""; \
+	$(CC) $(APP_CFLAGS) -Iports/nugwiki/src -c src/apps/crisp-wiki/main.c -o $(OBJROOT)/src/apps/crisp-wiki/main.o; \
+	objs="$$objs $(OBJROOT)/src/apps/crisp-wiki/main.o"; \
+	for s in $(NUGWIKI_CORE); do \
+		o=$(OBJROOT)/ports/nugwiki/$$(basename $$s .c).o; \
+		$(CC) $(APP_CFLAGS) -O2 -fomit-frame-pointer -Wno-error -Wno-unused-parameter -Iports/nugwiki/src -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf $@ --flags 1 --stack 32768
+
+nugwiki-data:
+	@test -f ports/nugwiki/scripts/setup-data.sh || { echo "ports/nugwiki submodule missing"; exit 1; }
+	cd ports/nugwiki && ./scripts/setup-data.sh $(if $(SRC),"$(SRC)",)
+
+nugwiki-hda: nugwiki-data
+	cd ports/nugwiki && HD30="$(abspath $(WIKI_HDA))" ./scripts/install-to-hda.sh data "$(abspath $(WIKI_HDA))"
+
+nugwiki-fixture-hda:
+	@mkdir -p $(BUILD) /tmp/nugwiki_fixture
+	rm -rf /tmp/nugwiki_fixture
+	python3 ports/nugwiki/pack.py ports/nugwiki/tests/fixture.xml /tmp/nugwiki_fixture --stats
+	cd ports/nugwiki && ./scripts/install-to-hda.sh /tmp/nugwiki_fixture "$(abspath $(WIKI_HDA))"
+
 CRISP_BROWSER_C_CORE := \
 	ports/nugsurf/src/html.c \
 	ports/nugsurf/src/http.c \
@@ -420,7 +466,7 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard sr
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor epubReader,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor epubReader crisp-wiki,$*),32768,8192)
 
 # ---- Third-party ports (ports/<name>/) ----
 
