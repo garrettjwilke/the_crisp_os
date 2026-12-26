@@ -51,8 +51,6 @@ static const ui_menu_item_t g_file_items[] = {
     { CMD_OPEN,     0, "Open...",    'o', UI_MOD_CMD, 0, 0 },
     { CMD_LIBRARY,  0, "Library",    'l', UI_MOD_CMD, 0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
-    { CMD_SETTINGS, 0, "Settings...", ',', UI_MOD_CMD, 0, 0 },
-    { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
     { CMD_CLOSE,    0, "Close",      'w', UI_MOD_CMD, 0, 0 }
 };
 
@@ -69,7 +67,7 @@ static const ui_menu_item_t g_view_items[] = {
 };
 
 static const ui_menu_t g_menus[] = {
-    { "File", g_file_items, 6 },
+    { "File", g_file_items, 4 },
     { "Edit", g_edit_items, 2 },
     { "View", g_view_items, 4 }
 };
@@ -1761,8 +1759,9 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
     d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_RESIZABLE |
-              UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
+              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
+              UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER |
+              UI_WF_SHADOW | UI_WF_NO_MARGIN;
     d.x = (int16_t)(wa.x + 24);
     d.y = (int16_t)(wa.y + 16);
     d.w = 400;
@@ -1796,6 +1795,11 @@ int main(int argc, char **argv)
     handle_ev:
         if (ev.type == UI_EV_CLOSE)
             break;
+        if (ev.type == UI_EV_SETTINGS) {
+            open_settings();
+            draw();
+            continue;
+        }
         if (ev.type == UI_EV_MENU) {
             if (ev.key == CMD_CLOSE)
                 break;
@@ -1830,6 +1834,11 @@ int main(int argc, char **argv)
             continue;
         }
         if (ev.type == UI_EV_KEY) {
+            if ((ev.mods & UI_MOD_CMD) && ev.key == ',') {
+                open_settings();
+                draw();
+                continue;
+            }
             /* Ctrl-F or F11 toggles Maximize / True Fullscreen; Esc NEVER exits fullscreen */
             if (ev.key == UI_KEY_F11 ||
                 ((ev.mods & UI_MOD_CTRL) && (ev.key == 'f' || ev.key == 'F'))) {

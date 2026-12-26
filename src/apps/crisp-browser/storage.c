@@ -44,18 +44,6 @@ int strncasecmp(const char *a, const char *b, size_t n)
     return 0;
 }
 
-void *memchr(const void *s, int c, size_t n)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned char uc = (unsigned char)c;
-    while (n--) {
-        if (*p == uc)
-            return (void *)p;
-        p++;
-    }
-    return NULL;
-}
-
 char *strpbrk(const char *s, const char *accept)
 {
     for (; *s; s++) {

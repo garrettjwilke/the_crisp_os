@@ -82,6 +82,9 @@ struct browser_state {
     int running;
     int loading;
     volatile int stop_flag;
+    int is_max;
+    int is_true_fs;
+    int max_mode;   /* 0=Screen Fill, 1=True Fullscreen */
 
     /* Typography metrics (from kernel font info) */
     int fw;         /* mono char advance */
@@ -116,6 +119,7 @@ struct browser_state {
     char addr_buf[ADDR_MAX];
     ui_textfield_t addr_tf;
     ui_scrollbar_t vscroll;
+    ui_scroll_defer_t vscroll_defer;
     ui_statusbar_t ui_status;
     char status_buf[128];
 
@@ -138,13 +142,6 @@ struct browser_state {
     /* Picture windows */
     struct pic pics[PIC_MAX];
 
-    /* Settings window */
-    int swin;
-    int st_page;
-    struct nugsurf_prefs st_draft;
-    char st_msg[80];
-    ui_sidebar_t st_sb;
-
     /* Context menu target */
     char ctx_url[ADDR_MAX];
     int  ctx_img_idx;
@@ -153,7 +150,6 @@ struct browser_state {
     /* Current cursor & hover tooltip (web page alt-text only, off by default) */
     int cur_cursor;
     int show_alt_text;
-    int st_show_alt_text;
     ui_tooltip_t tip;
 
     /* Computed layout */
@@ -181,6 +177,8 @@ void render_draw_line_range(int l0, int l1);
 void render_draw_toolbar(void);
 void render_draw_status(void);
 void render_draw_addr(void);
+void render_draw_ctrl(int ci);
+void render_draw_vscroll_only(void);
 void render_draw_sidebar(void);
 void render_scroll_to(int new_top);
 int  render_tb_enabled(int idx);
@@ -198,8 +196,6 @@ void pic_close_all(void);
 int  pic_handle_event(const ui_event_t *ev);
 void download_save(const unsigned char *data, int len, const char *filename, const char *mime);
 void settings_open(void);
-void settings_close(void);
-int  settings_handle_event(const ui_event_t *ev);
 void session_save_dialog(void);
 
 /* main.c actions exposed to dialogs/render */

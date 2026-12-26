@@ -37,7 +37,8 @@
 #define BTN_MIN    2
 #define BTN_MAX    3
 #define BTN_SHADE  4
-#define BTN_MENU   5
+#define BTN_MENU     5
+#define BTN_SETTINGS 6
 
 typedef struct {
     bool       used;
@@ -787,9 +788,10 @@ static int win_has_btn(const ui_win_t *w, int btn)
     case BTN_CLOSE: return (w->flags & UI_WF_CLOSE_BTN) != 0;
     case BTN_MIN:   return th > 0 && (w->flags & UI_WF_MIN_BTN) != 0;
     case BTN_MAX:   return th > 0 && (w->flags & UI_WF_MAX_BTN) != 0;
-    case BTN_SHADE: return th > 0 && (w->flags & UI_WF_SHADE_BTN) != 0;
-    case BTN_MENU:  return th > 0 && win_menu_collapsible(w);
-    default:        return 0;
+    case BTN_SHADE:    return th > 0 && (w->flags & UI_WF_SHADE_BTN) != 0;
+    case BTN_MENU:     return th > 0 && win_menu_collapsible(w);
+    case BTN_SETTINGS: return th > 0 && (w->flags & UI_WF_SETTINGS_BTN) != 0;
+    default:           return 0;
     }
 }
 
@@ -819,12 +821,15 @@ static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
         by = w->y + bw + UI_CLOSE_INSET;
     }
 
-    /* Menu toggle sits on the opposite end from Close/Min/Max. */
-    if (btn == BTN_MENU) {
+    /* Menu toggle always sits on the outside (closest to the edge, opposite Close/Min/Max).
+     * Settings cog sits immediately inside the menu toggle (or at the edge if no menu toggle). */
+    if (btn == BTN_MENU || btn == BTN_SETTINGS) {
+        int has_menu = win_has_btn(w, BTN_MENU);
+        int inner_off = (btn == BTN_SETTINGS && has_menu) ? (sz + UI_BTN_GAP) : 0;
         if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
-            pos = w->x + bw + UI_CLOSE_INSET;
+            pos = w->x + bw + UI_CLOSE_INSET + inner_off;
         else
-            pos = w->x + w->w - bw - UI_CLOSE_INSET - sz;
+            pos = w->x + w->w - bw - UI_CLOSE_INSET - sz - inner_off;
         out->x = (int16_t)pos;
         out->y = (int16_t)by;
         out->w = (int16_t)sz;
@@ -882,9 +887,9 @@ static int title_btn_strip_width(const ui_win_t *w)
 
 static int hit_title_btn(const ui_win_t *w, int16_t x, int16_t y)
 {
-    static const int btns[5] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE, BTN_MENU };
+    static const int btns[6] = { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_SHADE, BTN_MENU, BTN_SETTINGS };
     int i;
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         gfx_rect_t r;
         title_btn_rect(w, btns[i], &r);
         if (r.w > 0 && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
@@ -993,6 +998,22 @@ static void draw_chrome_btn(const ui_win_t *w, int win_id, int btn)
             gfx_hline(cx - 2, cy, 5);
             gfx_hline(cx - 1, cy + 1, 3);
         }
+    } else if (btn == BTN_SETTINGS && r.w >= 7) {
+        /* 7x7 8-tooth gear cog wheel with hollow center hub */
+        int cx = r.x + r.w / 2;
+        int cy = r.y + r.h / 2;
+        gfx_hline(cx, cy - 3, 1);
+        gfx_hline(cx - 2, cy - 2, 1);
+        gfx_hline(cx, cy - 2, 1);
+        gfx_hline(cx + 2, cy - 2, 1);
+        gfx_hline(cx - 1, cy - 1, 3);
+        gfx_hline(cx - 3, cy, 3);
+        gfx_hline(cx + 1, cy, 3);
+        gfx_hline(cx - 1, cy + 1, 3);
+        gfx_hline(cx - 2, cy + 2, 1);
+        gfx_hline(cx, cy + 2, 1);
+        gfx_hline(cx + 2, cy + 2, 1);
+        gfx_hline(cx, cy + 3, 1);
     } else if (btn == BTN_CLOSE && !(w->flags & UI_WF_TITLEBAR) && r.w >= 7) {
         /* Small cross/box mark for titlebar-less close button */
         gfx_hline(r.x + 2, r.y + r.h / 2, r.w - 4);
@@ -1031,7 +1052,10 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int text_x;
         int strip_w = title_btn_strip_width(w);
         int menu_btn = win_has_btn(w, BTN_MENU);
+        int set_btn = win_has_btn(w, BTN_SETTINGS);
         int menu_sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+        int opp_count = (menu_btn ? 1 : 0) + (set_btn ? 1 : 0);
+        int opp_w = opp_count > 0 ? (UI_CLOSE_INSET + opp_count * menu_sz + (opp_count - 1) * UI_BTN_GAP) : 0;
         char clipped[UI_TITLE_MAX + 1];
 
         gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? ui_theme_font_body() : ui_theme_font_chrome());
@@ -1081,11 +1105,11 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
             else
                 left_x = w->x + bw + strip_w + UI_TITLE_PAD_X;
         }
-        if (menu_btn) {
+        if (opp_w > 0) {
             if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
-                left_x = w->x + bw + UI_CLOSE_INSET + menu_sz + UI_TITLE_PAD_X;
+                left_x = w->x + bw + opp_w + UI_TITLE_PAD_X;
             else
-                right_x = w->x + w->w - bw - UI_CLOSE_INSET - menu_sz - UI_TITLE_PAD_X;
+                right_x = w->x + w->w - bw - opp_w - UI_TITLE_PAD_X;
         }
 
         avail = right_x - left_x;
@@ -1114,6 +1138,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         draw_chrome_btn(w, win_id, BTN_MIN);
         draw_chrome_btn(w, win_id, BTN_SHADE);
         draw_chrome_btn(w, win_id, BTN_MENU);
+        draw_chrome_btn(w, win_id, BTN_SETTINGS);
 
         if (!w->shaded && win_menu_visible(w)) {
             ui_win_menus_t *menus = win_menus(w);
@@ -4611,6 +4636,13 @@ static void handle_title_btn_action(int win, int btn, int16_t x, int16_t y)
         ui_win_menus_t *m = win_menus(w);
         if (m)
             menu_show_internal(win, m->visible ? 0 : 1);
+    } else if (btn == BTN_SETTINGS) {
+        kmemset(&ev, 0, sizeof(ev));
+        ev.type = UI_EV_SETTINGS;
+        ev.win = (uint16_t)win;
+        ev.x = x;
+        ev.y = y;
+        ev_push(&ev);
     }
 }
 

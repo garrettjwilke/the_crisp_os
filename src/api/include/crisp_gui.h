@@ -463,4 +463,7 @@ void     ui_tooltip_hover(ui_tooltip_t *tt, int target_id,
 void     ui_tooltip_hide(ui_tooltip_t *tt);
 int      ui_tooltip_handle_event(ui_tooltip_t *tt, const ui_event_t *ev);
 
+/* Fast 68k ASM helpers (asm_fast.S) */
+int      crisp_find_fmt_run(const uint8_t *fmt, int len, uint8_t val);
+
 #endif /* _CRISP_GUI_H */

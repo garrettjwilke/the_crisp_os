@@ -40,6 +40,7 @@ enum {
 
     CMD_SIMPLE_TOGGLE,
     CMD_IMGS_TOGGLE,
+    CMD_FULL,
 
     CTX_OPEN_LINK = 100,
     CTX_OPEN_NEWTAB,
@@ -56,7 +57,6 @@ static const ui_menu_item_t g_file_items[] = {
     { CMD_SAVE_SITE, 0, "Save Offline", 's', UI_MOD_CMD, 0, 0 },
     { CMD_SAVE_SESS, 0, "Save Session",  0,  0,          0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
-    { CMD_SETTINGS,  0, "Settings...",  ',', UI_MOD_CMD, 0, 0 },
     { CMD_QUIT,      0, "Quit",         'q', UI_MOD_CMD, 0, 0 }
 };
 
@@ -81,15 +81,17 @@ static const ui_menu_item_t g_bm_items[] = {
 
 static const ui_menu_item_t g_view_items[] = {
     { CMD_SIMPLE_TOGGLE, 0, "Simple Mono Mode", 0, 0, 0, 0 },
-    { CMD_IMGS_TOGGLE,   0, "Inline Images",    0, 0, 0, 0 }
+    { CMD_IMGS_TOGGLE,   0, "Inline Images",    0, 0, 0, 0 },
+    { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
+    { CMD_FULL,          0, "Fullscreen",      'f', UI_MOD_CTRL, 0, 0 }
 };
 
 static const ui_menu_t g_menus[] = {
-    { "File",      g_file_items, 9 },
+    { "File",      g_file_items, 8 },
     { "Edit",      g_edit_items, 2 },
     { "Go",        g_go_items,   6 },
     { "Bookmarks", g_bm_items,   2 },
-    { "View",      g_view_items, 2 }
+    { "View",      g_view_items, 4 }
 };
 
 /* ---- Status & title helpers ---- */
@@ -860,6 +862,28 @@ static void handle_cmd(int cmd)
         else
             render_draw_viewport();
         break;
+    case CMD_FULL: {
+        int on = !g_br.is_max;
+        if (on) {
+            if (g_br.max_mode == 1) {
+                ui_win_fullscreen(g_br.win, 1);
+                g_br.is_true_fs = 1;
+            } else {
+                ui_win_maximize(g_br.win, 1);
+                g_br.is_true_fs = 0;
+            }
+            g_br.is_max = 1;
+        } else {
+            if (g_br.is_true_fs) {
+                ui_win_fullscreen(g_br.win, 0);
+                g_br.is_true_fs = 0;
+            } else {
+                ui_win_maximize(g_br.win, 0);
+            }
+            g_br.is_max = 0;
+        }
+        break;
+    }
     case CTX_OPEN_LINK:
         if (g_br.ctx_url[0])
             browser_navigate(g_br.ctx_url, 1, 0);
@@ -954,6 +978,11 @@ static void handle_main_event(const ui_event_t *ev)
         return;
     }
 
+    if (ev->type == UI_EV_SETTINGS) {
+        settings_open();
+        return;
+    }
+
     if (ev->type == UI_EV_OPEN) {
         char arg[256];
         if (ui_app_open_arg(arg, sizeof(arg)) > 0 && arg[0])
@@ -961,19 +990,73 @@ static void handle_main_event(const ui_event_t *ev)
         return;
     }
 
-    if (ev->type == UI_EV_REDRAW) {
-        render_draw_all();
-        return;
-    }
-
-    if (ev->type == UI_EV_RESIZE) {
+    if (ev->type == UI_EV_REDRAW || ev->type == UI_EV_RESIZE) {
+        int was_resize = (ev->type == UI_EV_RESIZE);
         int old_cols = render_page_cols();
+        ui_event_t next;
+        while (ui_poll_event(&next) > 0) {
+            if (next.type == UI_EV_RESIZE)
+                was_resize = 1;
+            else if (next.type != UI_EV_REDRAW) {
+                render_compute_layout();
+                if (was_resize && render_page_cols() != old_cols && g_br.raw_doc)
+                    browser_reflow_page();
+                else
+                    render_draw_all();
+                handle_main_event(&next);
+                return;
+            }
+        }
         render_compute_layout();
-        if (render_page_cols() != old_cols && g_br.raw_doc)
+        if (was_resize && render_page_cols() != old_cols && g_br.raw_doc)
             browser_reflow_page();
         else
             render_draw_all();
         return;
+    }
+
+    if (ev->type == UI_EV_KEY) {
+        if ((ev->mods & UI_MOD_CMD) && ev->key == ',') {
+            settings_open();
+            return;
+        }
+        if (ev->key == UI_KEY_F11 ||
+            ((ev->mods & UI_MOD_CTRL) && (ev->key == 'f' || ev->key == 'F'))) {
+            int on = !g_br.is_max;
+            if (on) {
+                if (g_br.max_mode == 1) {
+                    ui_win_fullscreen(g_br.win, 1);
+                    g_br.is_true_fs = 1;
+                } else {
+                    ui_win_maximize(g_br.win, 1);
+                    g_br.is_true_fs = 0;
+                }
+                g_br.is_max = 1;
+            } else {
+                if (g_br.is_true_fs) {
+                    ui_win_fullscreen(g_br.win, 0);
+                    g_br.is_true_fs = 0;
+                } else {
+                    ui_win_maximize(g_br.win, 0);
+                }
+                g_br.is_max = 0;
+            }
+            return;
+        }
+    }
+
+    /* Deferred rapid-scroll state machine (timer + scrollbar thumb/arrow/track) */
+    {
+        int sres = ui_scroll_defer_event(&g_br.vscroll_defer, &g_br.lay.vscroll_r,
+                                         &g_br.vscroll, ev);
+        if (sres == UI_SCROLL_DEFER) {
+            render_draw_vscroll_only();
+            return;
+        }
+        if (sres == UI_SCROLL_RENDER || sres == UI_SCROLL_COMMIT) {
+            render_scroll_to((int)g_br.vscroll.pos);
+            return;
+        }
     }
 
     if (ev->type == UI_EV_MENU) {
@@ -1026,11 +1109,6 @@ static void handle_main_event(const ui_event_t *ev)
             }
             return;
         }
-        if (g_br.vscroll.drag_part) {
-            if (ui_scrollbar_event(&g_br.lay.vscroll_r, &g_br.vscroll, ev) > 0)
-                render_scroll_to((int)g_br.vscroll.pos);
-            return;
-        }
         if (ev->buttons & 1) {
             if (g_br.focus_addr && ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, ev) > 0) {
                 render_draw_addr();
@@ -1040,7 +1118,7 @@ static void handle_main_event(const ui_event_t *ev)
                 gfx_rect_t cr;
                 if (render_ctrl_rect(g_br.focus_ctrl, &cr) &&
                     ui_w_textfield_event(&cr, &g_br.page.ctrls[g_br.focus_ctrl].nf.tf, ev) > 0) {
-                    render_draw_viewport();
+                    render_draw_ctrl(g_br.focus_ctrl);
                     return;
                 }
             }
@@ -1062,10 +1140,6 @@ static void handle_main_event(const ui_event_t *ev)
             g_br.prefs.bm_w = g_br.split.pos;
             render_compute_layout();
             browser_reflow_page();
-            return;
-        }
-        if (g_br.vscroll.drag_part) {
-            ui_scrollbar_event(&g_br.lay.vscroll_r, &g_br.vscroll, ev);
             return;
         }
         if (g_br.tb_held >= 0) {
@@ -1145,6 +1219,23 @@ static void handle_main_event(const ui_event_t *ev)
             return;
         }
         if (r > 0) {
+            /* Coalesce queued keystrokes before redrawing so rapid typing stays instant */
+            ui_event_t next;
+            while (ui_poll_event(&next) > 0) {
+                if (next.type == UI_EV_KEY && next.win == g_br.win && next.key != UI_KEY_ESC) {
+                    int r2 = ui_w_textfield_event(&g_br.lay.addr_r, &g_br.addr_tf, &next);
+                    if (r2 == 2) {
+                        clear_text_focus();
+                        render_draw_addr();
+                        browser_navigate(g_br.addr_buf, 1, 0);
+                        return;
+                    }
+                } else {
+                    render_draw_addr();
+                    handle_main_event(&next);
+                    return;
+                }
+            }
             render_draw_addr();
             return;
         }
@@ -1211,20 +1302,14 @@ static void handle_main_event(const ui_event_t *ev)
         }
     }
 
-    /* Scrollbar events */
-    if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.vscroll_r, ev->x, ev->y)) {
-        if (ui_scrollbar_event(&g_br.lay.vscroll_r, &g_br.vscroll, ev) > 0)
-            render_scroll_to((int)g_br.vscroll.pos);
-        return;
-    }
-
     /* Focused HTML form text control keyboard input */
     if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls && ev->type == UI_EV_KEY) {
         struct html_ctrl *C = &g_br.page.ctrls[g_br.focus_ctrl];
         gfx_rect_t cr;
         if (ev->key == UI_KEY_ESC) {
+            int old_c = g_br.focus_ctrl;
             clear_text_focus();
-            render_draw_viewport();
+            render_draw_ctrl(old_c);
             return;
         }
         if (render_ctrl_rect(g_br.focus_ctrl, &cr)) {
@@ -1235,7 +1320,21 @@ static void handle_main_event(const ui_event_t *ev)
                 return;
             }
             if (r > 0) {
-                render_draw_viewport();
+                ui_event_t next;
+                while (ui_poll_event(&next) > 0) {
+                    if (next.type == UI_EV_KEY && next.win == g_br.win && next.key != UI_KEY_ESC) {
+                        int r2 = ui_w_textfield_event(&cr, &C->nf.tf, &next);
+                        if (r2 == 2) {
+                            browser_submit_form(C->form_idx, -1);
+                            return;
+                        }
+                    } else {
+                        render_draw_ctrl(g_br.focus_ctrl);
+                        handle_main_event(&next);
+                        return;
+                    }
+                }
+                render_draw_ctrl(g_br.focus_ctrl);
                 return;
             }
         }
@@ -1333,23 +1432,35 @@ static void handle_main_event(const ui_event_t *ev)
         return;
     }
 
-    /* Page navigation keyboard shortcuts */
+    /* Page navigation keyboard shortcuts (routed through deferred rapid-scroll) */
     if (ev->type == UI_EV_KEY) {
         int vis = render_vis_rows();
+        int cur = g_br.vscroll_defer.pending ? (int)g_br.vscroll.pos : g_br.top_line;
+        int want = -1;
         if (ev->key == UI_KEY_DOWN || ev->key == 'j')
-            render_scroll_to(g_br.top_line + g_br.prefs.scroll_lines);
+            want = cur + g_br.prefs.scroll_lines;
         else if (ev->key == UI_KEY_UP || ev->key == 'k')
-            render_scroll_to(g_br.top_line - g_br.prefs.scroll_lines);
-        else if (ev->key == UI_KEY_PGDN || ev->key == ' ')
-            render_scroll_to(g_br.top_line + (vis > 2 ? vis - 2 : 1));
-        else if (ev->key == UI_KEY_PGUP)
-            render_scroll_to(g_br.top_line - (vis > 2 ? vis - 2 : 1));
+            want = cur - g_br.prefs.scroll_lines;
+        else if (ev->key == UI_KEY_PGDN || ev->key == ' ' || ev->key == UI_KEY_RIGHT)
+            want = cur + (vis > 0 ? vis : 1);
+        else if (ev->key == UI_KEY_PGUP || ev->key == UI_KEY_LEFT)
+            want = cur - (vis > 0 ? vis : 1);
         else if (ev->key == UI_KEY_HOME)
-            render_scroll_to(0);
+            want = 0;
         else if (ev->key == UI_KEY_END)
-            render_scroll_to(g_br.page.nlines);
+            want = g_br.page.nlines;
         else if (ev->key == UI_KEY_ESC)
             g_br.stop_flag = 1;
+
+        if (want >= 0) {
+            int max_top = g_br.page.nlines - vis;
+            if (max_top < 0) max_top = 0;
+            if (want > max_top) want = max_top;
+            if (ui_scroll_defer_notify(&g_br.vscroll_defer, &g_br.vscroll, want) == UI_SCROLL_DEFER)
+                render_draw_vscroll_only();
+            else
+                render_scroll_to((int)g_br.vscroll.pos);
+        }
     }
 }
 
@@ -1376,6 +1487,7 @@ int main(int argc, char **argv)
     g_br.focus_ctrl = -1;
     g_br.open_dropdown = -1;
     g_br.cur_cursor = UI_CURSOR_ARROW;
+    g_br.max_mode = 1; /* True Fullscreen default */
 
     prefs_load(&g_br.prefs);
     bm_load(&g_br.bms);
@@ -1402,8 +1514,9 @@ int main(int argc, char **argv)
     wd.min_w = 260;
     wd.min_h = 180;
     wd.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-               UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_RESIZABLE |
-               UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
+               UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
+               UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER |
+               UI_WF_SHADOW | UI_WF_NO_MARGIN;
 
     g_br.win = ui_win_create(&wd);
     if (g_br.win <= 0) {
@@ -1415,6 +1528,7 @@ int main(int argc, char **argv)
     ui_win_set_menu(g_br.win, g_menus, 5, 0);
     ui_win_set_overflow(g_br.win, UI_OVERFLOW_CLIP);
     ui_tooltip_init(&g_br.tip, g_br.win);
+    ui_scroll_defer_init(&g_br.vscroll_defer, g_br.win, 0x7F02, &g_br.vscroll);
 
     /* Init chrome widgets */
     g_br.tb_held = -1;
@@ -1488,8 +1602,6 @@ int main(int argc, char **argv)
     while (g_br.running) {
         if (ui_wait_event(&ev) <= 0)
             continue;
-        if (settings_handle_event(&ev))
-            continue;
         if (pic_handle_event(&ev))
             continue;
         if (ui_tooltip_handle_event(&g_br.tip, &ev))
@@ -1517,8 +1629,9 @@ int main(int argc, char **argv)
     prefs_save(&g_br.prefs);
     cache_stage_clear_all();
 
+    if (g_br.is_true_fs)
+        ui_win_fullscreen(g_br.win, 0);
     ui_tooltip_hide(&g_br.tip);
-    settings_close();
     pic_close_all();
     html_free(&g_br.page);
     free(g_br.raw_doc);

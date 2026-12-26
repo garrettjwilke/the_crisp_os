@@ -308,6 +308,7 @@ void ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
     ty = r->y + (r->h - fh) / 2;
 
     if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
+        int cur_w = -1;
         if (tf->buf && tf->len > 0) {
             uint16_t a = tf->sel;
             uint16_t b = tf->cursor;
@@ -315,14 +316,15 @@ void ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
                       disabled ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
             if (!disabled && a != b) {
                 int x0, x1;
-                if (a > b) {
-                    uint16_t t = a;
-                    a = b;
-                    b = t;
-                }
-                if (b > tf->len) b = tf->len;
-                x0 = inner.x - (int)tf->scroll_x + measure_body(tf->buf, (int)a, GFX_TEXT_NORMAL);
-                x1 = inner.x - (int)tf->scroll_x + measure_body(tf->buf, (int)b, GFX_TEXT_NORMAL);
+                uint16_t lo = a < b ? a : b;
+                uint16_t hi = a < b ? b : a;
+                int lo_w, hi_w;
+                if (hi > tf->len) hi = tf->len;
+                lo_w = measure_body(tf->buf, (int)lo, GFX_TEXT_NORMAL);
+                hi_w = lo_w + measure_body(tf->buf + lo, (int)(hi - lo), GFX_TEXT_NORMAL);
+                cur_w = (tf->cursor == lo) ? lo_w : hi_w;
+                x0 = inner.x - (int)tf->scroll_x + lo_w;
+                x1 = inner.x - (int)tf->scroll_x + hi_w;
                 if (x1 > x0)
                     gfx_invert_rect(x0, inner.y, x1 - x0, inner.h);
             }
@@ -331,8 +333,10 @@ void ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
         }
 
         if ((tf->flags & UI_W_FOCUSED) && !disabled && tf->caret_on) {
-            int cx = inner.x - (int)tf->scroll_x +
-                     (tf->buf ? measure_body(tf->buf, (int)tf->cursor, GFX_TEXT_NORMAL) : 0);
+            int cx;
+            if (cur_w < 0)
+                cur_w = tf->buf ? measure_body(tf->buf, (int)tf->cursor, GFX_TEXT_NORMAL) : 0;
+            cx = inner.x - (int)tf->scroll_x + cur_w;
             if (cx >= inner.x && cx < inner.x + inner.w)
                 gfx_vline(cx, inner.y, inner.h);
         }

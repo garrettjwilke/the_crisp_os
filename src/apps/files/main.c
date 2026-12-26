@@ -136,14 +136,13 @@ static ui_menu_item_t g_view_items[] = {
     { CMD_VIEW_ICONS, UI_MI_CHECKED, "as Icons", 0, 0, 0, 0 },
     { CMD_VIEW_LIST,  0, "as List",  0, 0, 0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
-    { CMD_VIEW_HIDDEN, 0, "Show Hidden Files", 0, 0, 0, 0 },
-    { CMD_SETTINGS,   0, "Settings...", 0, 0, 0, 0 }
+    { CMD_VIEW_HIDDEN, 0, "Show Hidden Files", 0, 0, 0, 0 }
 };
 
 static ui_menu_t g_menus[] = {
     { "File", g_file_items, 5 },
     { "Edit", g_edit_items, 8 },
-    { "View", g_view_items, 5 }
+    { "View", g_view_items, 4 }
 };
 
 static ui_menu_item_t g_ctx_items[] = {
@@ -1604,6 +1603,9 @@ int main(int argc, char **argv)
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
+    d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
+              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
+              UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
     d.x = (int16_t)(wa.x + 24);
     d.y = (int16_t)(wa.y + 20);
     d.w = 360;
@@ -1646,6 +1648,11 @@ int main(int argc, char **argv)
             continue;
         if (ev.type == UI_EV_CLOSE)
             break;
+        if (ev.type == UI_EV_SETTINGS) {
+            files_settings_modal();
+            draw();
+            continue;
+        }
         if (ev.type == UI_EV_MENU || ev.type == UI_EV_CONTEXT) {
             if (ev.key == CMD_CLOSE)
                 break;

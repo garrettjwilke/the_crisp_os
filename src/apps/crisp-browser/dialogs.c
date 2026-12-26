@@ -270,324 +270,136 @@ void session_save_dialog(void)
     }
 }
 
-/* ---- Native UI_WIN_SETTINGS window ---- */
+/* ---- Shared Multi-Page Settings Window (ui_settings_run) ---- */
 
-static const ui_sidebar_item_t g_st_items[] = {
-    { "Startup",  0, 0 },
-    { "Browsing", 0, 0 },
-    { "Images",   0, 0 },
-    { "Sessions", 0, 0 }
+enum {
+    ST_ACT_RESET_HOME = 1,
+    ST_ACT_CLEAR_BM,
+    ST_ACT_CLEAR_SAVED
 };
 
-static const int g_sc_opts[4] = { 4, 6, 8, 12 };
+static const int g_sc_opts[5] = { 1, 2, 4, 6, 8 };
 static const int g_mh_opts[3] = { 160, 260, 360 };
+static int g_st_scroll_idx;
+static int g_st_maxh_idx;
 
-static void st_rects(gfx_rect_t *sb_r, gfx_rect_t *pane_r,
-                     gfx_rect_t *cancel_r, gfx_rect_t *save_r)
+static void st_on_change(void *ctx)
 {
-    gfx_rect_t c, rem, foot;
-    ui_win_content(g_br.swin, &c);
-    rem.x = 0; rem.y = 0; rem.w = c.w; rem.h = c.h;
-    foot = gfx_rect_split_bottom(&rem, 30, 0);
-    *sb_r = gfx_rect_split_left(&rem, 88, 0);
-    *pane_r = gfx_rect_inset(&rem, 8, 6);
-
-    save_r->w = 64; save_r->h = 20;
-    save_r->x = (int16_t)(foot.x + foot.w - 72);
-    save_r->y = (int16_t)(foot.y + 5);
-    cancel_r->w = 64; cancel_r->h = 20;
-    cancel_r->x = (int16_t)(save_r->x - 72);
-    cancel_r->y = save_r->y;
+    (void)ctx;
+    if (g_st_scroll_idx >= 0 && g_st_scroll_idx < 5)
+        g_br.prefs.scroll_lines = g_sc_opts[g_st_scroll_idx];
+    if (g_st_maxh_idx >= 0 && g_st_maxh_idx < 3)
+        g_br.prefs.img_max_h = g_mh_opts[g_st_maxh_idx];
+    if (!g_br.show_alt_text)
+        ui_tooltip_hide(&g_br.tip);
+    prefs_save(&g_br.prefs);
+    render_draw_all();
 }
 
-static void st_draw_cb(int x, int y, int w, const char *label, int checked)
+static void st_on_action(uint16_t id, void *ctx)
 {
-    gfx_rect_t r = { (int16_t)x, (int16_t)y, (int16_t)w, 16 };
-    ui_checkbox_t cb;
-    memset(&cb, 0, sizeof(cb));
-    cb.label = label;
-    cb.checked = checked ? 1 : 0;
-    ui_w_checkbox_draw(&r, &cb);
-}
-
-static void st_draw(void)
-{
-    gfx_rect_t c, sb_r, pane_r, cancel_r, save_r;
-    ui_button_t bt;
-    int x, y;
-
-    if (g_br.swin <= 0)
-        return;
-    ui_win_content(g_br.swin, &c);
-    st_rects(&sb_r, &pane_r, &cancel_r, &save_r);
-
-    ui_frame_begin();
-    if (ui_win_begin_draw(g_br.swin) == 0) {
-        do {
-            gfx_rect_t full = { 0, 0, c.w, c.h };
-            gfx_fill_rect(&full, GFX_PAT_WHITE);
-            ui_w_sidebar_draw(&sb_r, &g_br.st_sb);
-            gfx_hline(0, c.h - 30, c.w);
-
-            x = pane_r.x;
-            y = pane_r.y;
-            if (g_br.st_page == 0) {
-                gfx_draw_bold(x, y, "Startup & Window");
-                y += 18;
-                st_draw_cb(x, y, pane_r.w, "Restore open tabs on launch", g_br.st_draft.restore_tabs);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Remember window size & position", g_br.st_draft.remember_win);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Remember sidebar state", g_br.st_draft.remember_sb);
-                y += 24;
-                {
-                    gfx_rect_t br = { (int16_t)x, (int16_t)y, 130, 20 };
-                    ui_draw_button(&br, "Reset Home Page", 0);
-                }
-            } else if (g_br.st_page == 1) {
-                int i;
-                gfx_draw_bold(x, y, "Browsing & Rendering");
-                y += 18;
-                st_draw_cb(x, y, pane_r.w, "Route https:// through FrogFind", g_br.st_draft.https_frogfind);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Underline links", g_br.st_draft.underline_links);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Open new tabs in background", g_br.st_draft.open_tabs_bg);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Simple fast mono rendering", g_br.st_draft.simple_render);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Show web page alt-text on hover", g_br.st_show_alt_text);
-                y += 24;
-                gfx_draw_bold(x, y, "Scroll lines per step:");
-                y += 16;
-                for (i = 0; i < 4; i++) {
-                    char lab[8];
-                    gfx_rect_t rr = { (int16_t)(x + i * 52), (int16_t)y, 48, 16 };
-                    ui_radio_t rb;
-                    snprintf(lab, sizeof(lab), "%d", g_sc_opts[i]);
-                    memset(&rb, 0, sizeof(rb));
-                    rb.label = lab;
-                    rb.value = (int16_t)g_sc_opts[i];
-                    ui_w_radio_draw(&rr, &rb, (int16_t)g_br.st_draft.scroll_lines);
-                }
-            } else if (g_br.st_page == 2) {
-                int i;
-                gfx_draw_bold(x, y, "Inline Images");
-                y += 18;
-                st_draw_cb(x, y, pane_r.w, "Auto-load inline images", g_br.st_draft.inline_imgs);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Show framed image placeholders", g_br.st_draft.img_placeholders);
-                y += 24;
-                gfx_draw_bold(x, y, "Max inline image height:");
-                y += 16;
-                for (i = 0; i < 3; i++) {
-                    char lab[16];
-                    gfx_rect_t rr = { (int16_t)(x + i * 74), (int16_t)y, 70, 16 };
-                    ui_radio_t rb;
-                    snprintf(lab, sizeof(lab), "%d px", g_mh_opts[i]);
-                    memset(&rb, 0, sizeof(rb));
-                    rb.label = lab;
-                    rb.value = (int16_t)g_mh_opts[i];
-                    ui_w_radio_draw(&rr, &rb, (int16_t)g_br.st_draft.img_max_h);
-                }
-            } else {
-                gfx_draw_bold(x, y, "Sessions & Saved Data");
-                y += 18;
-                st_draw_cb(x, y, pane_r.w, "Save open tabs offline on quit", g_br.st_draft.save_tabs_on_quit);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Save all pages when saving session", g_br.st_draft.session_save_all);
-                y += 20;
-                st_draw_cb(x, y, pane_r.w, "Ask before restoring multiple tabs", g_br.st_draft.prompt_restore_tabs);
-                y += 24;
-                {
-                    gfx_rect_t b1 = { (int16_t)x, (int16_t)y, 118, 20 };
-                    gfx_rect_t b2 = { (int16_t)(x + 124), (int16_t)y, 118, 20 };
-                    ui_draw_button(&b1, "Clear Bookmarks", 0);
-                    ui_draw_button(&b2, "Clear Saved Sites", 0);
-                }
-            }
-
-            if (g_br.st_msg[0])
-                gfx_draw_text_ex(pane_r.x, pane_r.y + pane_r.h - 14,
-                                 g_br.st_msg, -1, UI_FONT_BODY, GFX_TEXT_NORMAL);
-
-            memset(&bt, 0, sizeof(bt));
-            bt.label = "Cancel";
-            ui_w_button_draw(&cancel_r, &bt);
-            bt.label = "Save";
-            bt.flags = UI_W_DEFAULT;
-            ui_w_button_draw(&save_r, &bt);
-        } while (ui_win_more_draw(g_br.swin) > 0);
-        ui_win_end_draw();
+    (void)ctx;
+    if (id == ST_ACT_RESET_HOME) {
+        char hdir[160];
+        browser_home_dir(hdir, sizeof(hdir));
+        home_bundle_extract(hdir, 1);
+        browser_set_status("Home page restored.");
+    } else if (id == ST_ACT_CLEAR_BM) {
+        g_br.bms.n = 0;
+        bm_save(&g_br.bms);
+        browser_rebuild_sidebar();
+        render_draw_sidebar();
+        browser_set_status("Bookmarks cleared.");
+    } else if (id == ST_ACT_CLEAR_SAVED) {
+        cache_clear(&g_br.cache);
+        browser_rebuild_sidebar();
+        render_draw_sidebar();
+        browser_set_status("Saved sites cleared.");
     }
-    ui_frame_end();
+}
+
+static void st_redraw_parent(void *ctx)
+{
+    (void)ctx;
+    render_draw_all();
 }
 
 void settings_open(void)
 {
-    gfx_rect_t wa;
-    ui_win_desc_t wd;
+    static const char *const speed_opts[] = { "1 line", "2 lines", "4 lines", "6 lines", "8 lines" };
+    static const char *const maxh_opts[]  = { "160 px", "260 px", "360 px" };
+    static const char *const max_opts[]   = { "Screen Fill (maximize with title bar)", "True Fullscreen (borderless, hover top for menu)" };
+    int i;
 
-    if (g_br.swin > 0) {
-        ui_win_raise(g_br.swin);
-        return;
-    }
-
-    g_br.st_draft = g_br.prefs;
-    g_br.st_show_alt_text = g_br.show_alt_text;
-    g_br.st_page = 0;
-    g_br.st_msg[0] = '\0';
-    memset(&g_br.st_sb, 0, sizeof(g_br.st_sb));
-    g_br.st_sb.items = g_st_items;
-    g_br.st_sb.count = 4;
-    g_br.st_sb.selected = 0;
-    g_br.st_sb.width = 88;
-
-    ui_get_work_area(&wa);
-    memset(&wd, 0, sizeof(wd));
-    wd.w = 360;
-    wd.h = 248;
-    wd.x = (int16_t)(wa.x + (wa.w - wd.w) / 2);
-    wd.y = (int16_t)(wa.y + (wa.h - wd.h) / 2);
-    wd.title = "the crisp browser settings";
-    wd.type = UI_WIN_SETTINGS;
-    wd.parent = (uint16_t)g_br.win;
-    wd.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-               UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
-
-    g_br.swin = ui_win_create(&wd);
-    if (g_br.swin > 0)
-        st_draw();
-}
-
-void settings_close(void)
-{
-    if (g_br.swin > 0) {
-        ui_win_destroy(g_br.swin);
-        g_br.swin = 0;
-    }
-}
-
-int settings_handle_event(const ui_event_t *ev)
-{
-    gfx_rect_t sb_r, pane_r, cancel_r, save_r;
-
-    if (g_br.swin <= 0 || ev->win != g_br.swin)
-        return 0;
-
-    if (ev->type == UI_EV_CLOSE) {
-        settings_close();
-        return 1;
-    }
-    if (ev->type == UI_EV_REDRAW || ev->type == UI_EV_RESIZE) {
-        st_draw();
-        return 1;
-    }
-    if (ev->type == UI_EV_KEY && ev->key == UI_KEY_ESC) {
-        settings_close();
-        return 1;
-    }
-
-    st_rects(&sb_r, &pane_r, &cancel_r, &save_r);
-
-    if (ui_w_sidebar_event(&sb_r, &g_br.st_sb, ev) > 0) {
-        g_br.st_page = g_br.st_sb.selected;
-        g_br.st_msg[0] = '\0';
-        st_draw();
-        return 1;
-    }
-
-    if (ev->type == UI_EV_MOUSE_DOWN) {
-        int x = pane_r.x;
-        int y = pane_r.y + 18;
-
-        if (gfx_rect_contains(&cancel_r, ev->x, ev->y)) {
-            settings_close();
-            return 1;
+    g_st_scroll_idx = 3; /* default 6 lines */
+    for (i = 0; i < 5; i++) {
+        if (g_sc_opts[i] == g_br.prefs.scroll_lines) {
+            g_st_scroll_idx = i;
+            break;
         }
-        if (gfx_rect_contains(&save_r, ev->x, ev->y)) {
-            g_br.prefs = g_br.st_draft;
-            g_br.show_alt_text = g_br.st_show_alt_text ? 1 : 0;
-            if (!g_br.show_alt_text)
-                ui_tooltip_hide(&g_br.tip);
-            prefs_save(&g_br.prefs);
-            settings_close();
-            render_draw_all();
-            return 1;
-        }
-
-        if (g_br.st_page == 0) {
-            if (ev->x >= x && ev->y >= y && ev->y < y + 18)
-                g_br.st_draft.restore_tabs = !g_br.st_draft.restore_tabs;
-            else if (ev->x >= x && ev->y >= y + 20 && ev->y < y + 38)
-                g_br.st_draft.remember_win = !g_br.st_draft.remember_win;
-            else if (ev->x >= x && ev->y >= y + 40 && ev->y < y + 58)
-                g_br.st_draft.remember_sb = !g_br.st_draft.remember_sb;
-            else if (ev->x >= x && ev->x < x + 130 && ev->y >= y + 64 && ev->y < y + 86) {
-                char hdir[160];
-                browser_home_dir(hdir, sizeof(hdir));
-                home_bundle_extract(hdir, 1);
-                snprintf(g_br.st_msg, sizeof(g_br.st_msg), "Home page restored.");
-            }
-            st_draw();
-            return 1;
-        } else if (g_br.st_page == 1) {
-            int i;
-            if (ev->x >= x && ev->y >= y && ev->y < y + 18)
-                g_br.st_draft.https_frogfind = !g_br.st_draft.https_frogfind;
-            else if (ev->x >= x && ev->y >= y + 20 && ev->y < y + 38)
-                g_br.st_draft.underline_links = !g_br.st_draft.underline_links;
-            else if (ev->x >= x && ev->y >= y + 40 && ev->y < y + 58)
-                g_br.st_draft.open_tabs_bg = !g_br.st_draft.open_tabs_bg;
-            else if (ev->x >= x && ev->y >= y + 60 && ev->y < y + 78)
-                g_br.st_draft.simple_render = !g_br.st_draft.simple_render;
-            else if (ev->x >= x && ev->y >= y + 80 && ev->y < y + 98)
-                g_br.st_show_alt_text = !g_br.st_show_alt_text;
-            else if (ev->y >= y + 120 && ev->y < y + 138) {
-                for (i = 0; i < 4; i++) {
-                    if (ev->x >= x + i * 52 && ev->x < x + i * 52 + 48)
-                        g_br.st_draft.scroll_lines = g_sc_opts[i];
-                }
-            }
-            st_draw();
-            return 1;
-        } else if (g_br.st_page == 2) {
-            int i;
-            if (ev->x >= x && ev->y >= y && ev->y < y + 18)
-                g_br.st_draft.inline_imgs = !g_br.st_draft.inline_imgs;
-            else if (ev->x >= x && ev->y >= y + 20 && ev->y < y + 38)
-                g_br.st_draft.img_placeholders = !g_br.st_draft.img_placeholders;
-            else if (ev->y >= y + 60 && ev->y < y + 78) {
-                for (i = 0; i < 3; i++) {
-                    if (ev->x >= x + i * 74 && ev->x < x + i * 74 + 70)
-                        g_br.st_draft.img_max_h = g_mh_opts[i];
-                }
-            }
-            st_draw();
-            return 1;
-        } else {
-            if (ev->x >= x && ev->y >= y && ev->y < y + 18)
-                g_br.st_draft.save_tabs_on_quit = !g_br.st_draft.save_tabs_on_quit;
-            else if (ev->x >= x && ev->y >= y + 20 && ev->y < y + 38)
-                g_br.st_draft.session_save_all = !g_br.st_draft.session_save_all;
-            else if (ev->x >= x && ev->y >= y + 40 && ev->y < y + 58)
-                g_br.st_draft.prompt_restore_tabs = !g_br.st_draft.prompt_restore_tabs;
-            else if (ev->x >= x && ev->x < x + 118 && ev->y >= y + 64 && ev->y < y + 86) {
-                g_br.bms.n = 0;
-                bm_save(&g_br.bms);
-                browser_rebuild_sidebar();
-                render_draw_sidebar();
-                snprintf(g_br.st_msg, sizeof(g_br.st_msg), "Bookmarks cleared.");
-            } else if (ev->x >= x + 124 && ev->x < x + 242 && ev->y >= y + 64 && ev->y < y + 86) {
-                cache_clear(&g_br.cache);
-                browser_rebuild_sidebar();
-                render_draw_sidebar();
-                snprintf(g_br.st_msg, sizeof(g_br.st_msg), "Saved sites cleared.");
-            }
-            st_draw();
-            return 1;
+    }
+    g_st_maxh_idx = 1; /* default 260 px */
+    for (i = 0; i < 3; i++) {
+        if (g_mh_opts[i] == g_br.prefs.img_max_h) {
+            g_st_maxh_idx = i;
+            break;
         }
     }
 
-    return 1;
+    const ui_setting_item_t startup_items[] = {
+        { UI_SET_HEADER, 0, 0, "Startup & Window", 0, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Restore open tabs on launch", &g_br.prefs.restore_tabs, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Remember window size & position", &g_br.prefs.remember_win, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Remember sidebar state", &g_br.prefs.remember_sb, 0, 0, 0, 0 },
+        { UI_SET_HEADER, 0, 0, "Maximize Mode (Ctrl-F / F11)", 0, 0, 0, 0, 0 },
+        { UI_SET_RADIO,  2, 0, 0, &g_br.max_mode, max_opts, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_RESET_HOME, "Reset Home Page", 0, 0, 0, 0, 0 }
+    };
+
+    const ui_setting_item_t browse_items[] = {
+        { UI_SET_HEADER, 0, 0, "Browsing & Rendering", 0, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Route https:// through FrogFind", &g_br.prefs.https_frogfind, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Underline links", &g_br.prefs.underline_links, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Open new tabs in background", &g_br.prefs.open_tabs_bg, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Simple fast mono rendering", &g_br.prefs.simple_render, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Show web page alt-text on hover", &g_br.show_alt_text, 0, 0, 0, 0 },
+        { UI_SET_RADIO,  5, 0, "Scroll speed:", &g_st_scroll_idx, speed_opts, 0, 0, 0 }
+    };
+
+    const ui_setting_item_t img_items[] = {
+        { UI_SET_HEADER, 0, 0, "Inline Images", 0, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Auto-load inline images", &g_br.prefs.inline_imgs, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Show framed image placeholders", &g_br.prefs.img_placeholders, 0, 0, 0, 0 },
+        { UI_SET_RADIO,  3, 0, "Max inline image height:", &g_st_maxh_idx, maxh_opts, 0, 0, 0 }
+    };
+
+    const ui_setting_item_t sess_items[] = {
+        { UI_SET_HEADER, 0, 0, "Sessions & Saved Data", 0, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Save open tabs offline on quit", &g_br.prefs.save_tabs_on_quit, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Save all pages when saving session", &g_br.prefs.session_save_all, 0, 0, 0, 0 },
+        { UI_SET_CHECK,  0, 0, "Ask before restoring multiple tabs", &g_br.prefs.prompt_restore_tabs, 0, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_CLEAR_BM, "Clear Bookmarks", 0, 0, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_CLEAR_SAVED, "Clear Saved Sites", 0, 0, 0, 0, 0 }
+    };
+
+    const ui_setting_page_t pages[] = {
+        { "Startup",  startup_items, (int)(sizeof(startup_items) / sizeof(startup_items[0])) },
+        { "Browsing", browse_items,  (int)(sizeof(browse_items) / sizeof(browse_items[0])) },
+        { "Images",   img_items,     (int)(sizeof(img_items) / sizeof(img_items[0])) },
+        { "Sessions", sess_items,    (int)(sizeof(sess_items) / sizeof(sess_items[0])) }
+    };
+
+    ui_settings_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.title = "the crisp browser settings";
+    desc.parent_win = g_br.win;
+    desc.pages = pages;
+    desc.npages = 4;
+    desc.on_change = st_on_change;
+    desc.on_action = st_on_action;
+    desc.redraw_parent = st_redraw_parent;
+
+    ui_settings_run(&desc);
+    ui_win_invalidate(g_br.win, 0);
+    render_draw_all();
 }

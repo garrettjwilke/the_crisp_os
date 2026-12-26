@@ -317,6 +317,7 @@
 #define UI_WF_CONFINED        (1UL << 17)
 #define UI_WF_CRITICAL        (1UL << 18) /* blocks & dims parent window, stays paired with it */
 #define UI_WF_SYS_CRITICAL    (1UL << 19) /* blocks & dims entire system */
+#define UI_WF_SETTINGS_BTN    (1UL << 20) /* title-bar Settings cog button (inside menu toggle) */
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1
@@ -340,6 +341,7 @@
 #define UI_EV_DRAG_LEAVE   19
 #define UI_EV_DROP         20
 #define UI_EV_OPEN         21
+#define UI_EV_SETTINGS     22
 
 #define UI_KEY_TAB     9
 #define UI_KEY_ESC     27

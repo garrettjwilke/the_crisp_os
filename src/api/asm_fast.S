@@ -391,3 +391,56 @@ inf_dists:
 inf_dext:
 	.short	0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6
 	.short	7,7,8,8,9,9,10,10,11,11,12,12,13,13
+
+| int crisp_find_fmt_run(const uint8_t *fmt, int len, uint8_t val)
+| Scan up to len bytes of fmt[] and return the length of the prefix whose bytes
+| all equal val (used by crisp-browser draw_rich_line to coalesce plain runs).
+	.globl	crisp_find_fmt_run
+crisp_find_fmt_run:
+	movea.l	4(%sp),%a0		| fmt
+	move.l	8(%sp),%d0		| len
+	move.l	12(%sp),%d1		| val (low byte)
+	tst.l	%d0
+	ble.s	ffr_zero
+	movea.l	%a0,%a1			| start
+	subq.l	#1,%d0			| dbra count (len <= 65535)
+ffr_loop:
+	cmp.b	(%a0)+,%d1
+	dbne	%d0,ffr_loop
+	beq.s	ffr_all
+	subq.l	#1,%a0			| mismatch byte
+ffr_all:
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	rts
+ffr_zero:
+	moveq	#0,%d0
+	rts
+
+| int crisp_scan_html_text(const char *s, int *has_amp)
+| Scan NUL-terminated HTML text until '\0' or '<'.
+| Sets *has_amp = 1 if '&' was seen, else 0. Returns byte length.
+	.globl	crisp_scan_html_text
+crisp_scan_html_text:
+	movea.l	4(%sp),%a0		| s
+	movea.l	8(%sp),%a1		| has_amp
+	move.l	%a0,-(%sp)		| save start
+	moveq	#0,%d1			| amp_flag = 0
+sht_loop:
+	move.b	(%a0)+,%d0
+	beq.s	sht_end
+	cmpi.b	#60,%d0			| '<'
+	beq.s	sht_end
+	cmpi.b	#38,%d0			| '&'
+	bne.s	sht_loop
+	moveq	#1,%d1
+	bra.s	sht_loop
+sht_end:
+	subq.l	#1,%a0
+	cmpa.w	#0,%a1
+	beq.s	sht_noamp
+	move.l	%d1,(%a1)
+sht_noamp:
+	move.l	%a0,%d0
+	sub.l	(%sp)+,%d0
+	rts

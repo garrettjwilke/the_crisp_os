@@ -11,12 +11,33 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int is_link_col(int line, int col, int *link_idx_out)
+/* O(log N) binary search for links on line `li` (links are emitted sorted by line) */
+static void find_line_links(int li, int *first_out, int *end_out)
+{
+    int lo = 0, hi = g_br.page.nlinks;
+    int first, end;
+
+    while (lo < hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        if (g_br.page.links[mid].line < li)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    first = lo;
+    end = first;
+    while (end < g_br.page.nlinks && g_br.page.links[end].line == li)
+        end++;
+    *first_out = first;
+    *end_out = end;
+}
+
+static int is_link_col_in(int first, int end, int col, int *link_idx_out)
 {
     int i;
-    for (i = 0; i < g_br.page.nlinks; i++) {
+    for (i = first; i < end; i++) {
         const struct html_link *L = &g_br.page.links[i];
-        if (L->line == line && col >= L->x0 && col < L->x1) {
+        if (col >= L->x0 && col < L->x1) {
             if (link_idx_out)
                 *link_idx_out = i;
             return 1;
@@ -25,6 +46,13 @@ static int is_link_col(int line, int col, int *link_idx_out)
     if (link_idx_out)
         *link_idx_out = -1;
     return 0;
+}
+
+static int is_link_col(int line, int col, int *link_idx_out)
+{
+    int first, end;
+    find_line_links(line, &first, &end);
+    return is_link_col_in(first, end, col, link_idx_out);
 }
 
 void render_init_metrics(void)
@@ -151,11 +179,12 @@ void render_sync_scrollbar(void)
     if (g_br.top_line > max_top)
         g_br.top_line = max_top;
 
-    g_br.vscroll.pos = g_br.top_line;
+    if (!g_br.vscroll_defer.pending)
+        g_br.vscroll.pos = g_br.top_line;
     g_br.vscroll.content = g_br.page.nlines > 0 ? g_br.page.nlines : 1;
     g_br.vscroll.viewport = vis;
     g_br.vscroll.step = g_br.prefs.scroll_lines;
-    g_br.vscroll.flags = UI_SB_VERTICAL;
+    g_br.vscroll.flags = (uint16_t)((g_br.vscroll.flags & (UI_SB_DEFER | UI_SB_DEFERRING)) | UI_SB_VERTICAL);
 }
 
 /* ---- Control & image geometry helpers ---- */
@@ -372,14 +401,13 @@ static void draw_rich_line(int li, int y)
     if (g_br.prefs.simple_render) {
         gfx_draw_text_ex(tx, y + 1, s, len, UI_FONT_MONO, GFX_TEXT_NORMAL);
         if (g_br.prefs.underline_links) {
-            int i;
-            for (i = 0; i < g_br.page.nlinks; i++) {
+            int i, l0, l1;
+            find_line_links(li, &l0, &l1);
+            for (i = l0; i < l1; i++) {
                 const struct html_link *L = &g_br.page.links[i];
-                if (L->line == li) {
-                    int lx0 = tx + L->x0 * g_br.fw;
-                    int lw = (L->x1 - L->x0) * g_br.fw;
-                    gfx_hline(lx0, y + g_br.fh - 2, lw);
-                }
+                int lx0 = tx + L->x0 * g_br.fw;
+                int lw = (L->x1 - L->x0) * g_br.fw;
+                gfx_hline(lx0, y + g_br.fh - 2, lw);
             }
         }
         return;
@@ -429,70 +457,93 @@ static void draw_rich_line(int li, int y)
             tx = vx + (vw - tw) / 2;
     }
 
-    /* Coalesce contiguous inline rich-text runs into single TRAP #1 draws */
+    /* Coalesce contiguous inline rich-text runs using O(log N) link range + 68k ASM scan */
     {
-        int col = 0;
-        int cur_px = tx;
-        while (col < len) {
-            unsigned char cf = fmt ? fmt[col] : 0;
-            int lidx = -1;
-            int is_lk = is_link_col(li, col, &lidx);
-            int start = col;
-            int rlen;
-            int px = tx + start * g_br.fw;
-            int fid, mw;
-            uint32_t ts = GFX_TEXT_NORMAL;
+        int l0, l1;
+        find_line_links(li, &l0, &l1);
 
-            if (px < cur_px)
-                px = cur_px;
+        /* Fast path: plain line with zero links and zero inline formatting -> 1 draw call */
+        if (l0 == l1 && (!fmt || crisp_find_fmt_run(fmt, len, 0) == len)) {
+            gfx_draw_text_ex(tx, y + 1, s, len, UI_FONT_MONO, GFX_TEXT_NORMAL);
+            return;
+        }
 
-            col++;
+        {
+            int col = 0;
+            int cur_px = tx;
             while (col < len) {
-                unsigned char nf = fmt ? fmt[col] : 0;
-                int nlidx = -1;
-                int nlk = is_link_col(li, col, &nlidx);
-                if (nf != cf || nlk != is_lk || nlidx != lidx)
-                    break;
-                col++;
-            }
-            rlen = col - start;
+                unsigned char cf = fmt ? fmt[col] : 0;
+                int lidx = -1;
+                int is_lk = is_link_col_in(l0, l1, col, &lidx);
+                int start = col;
+                int end_col, rlen, i;
+                int px = tx + start * g_br.fw;
+                int fid, mw;
+                uint32_t ts = GFX_TEXT_NORMAL;
 
-            if (style_kind == HTML_LSTYLE_PRE || (cf & HTML_FMT_CODE))
-                fid = UI_FONT_MONO;
-            else if (cf & HTML_FMT_BIG)
-                fid = UI_FONT_HEADER;
-            else
-                fid = UI_FONT_MONO; /* keep cell alignment with html.c link/ctrl columns */
+                if (px < cur_px)
+                    px = cur_px;
 
-            if (cf & HTML_FMT_BOLD)   ts |= GFX_TEXT_BOLD;
-            if (cf & HTML_FMT_ITALIC) ts |= GFX_TEXT_ITALIC;
-            if (cf & HTML_FMT_UNDER)  ts |= GFX_TEXT_UNDERLINE;
-            if (cf & HTML_FMT_STRIKE) ts |= GFX_TEXT_STRIKE;
-            if (is_lk) {
-                if (g_br.prefs.underline_links)
-                    ts |= GFX_TEXT_UNDERLINE;
-                if (lidx == g_br.hover_link)
-                    ts |= GFX_TEXT_INVERT;
-            }
+                /* Find end of uniform formatting run in 68k ASM */
+                if (fmt)
+                    end_col = start + crisp_find_fmt_run(fmt + start, len - start, cf);
+                else
+                    end_col = len;
 
-            if (fid != UI_FONT_MONO || (ts & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC))) {
-                mw = gfx_measure_text_ex(s + start, rlen, fid, ts);
-                if (mw < rlen * g_br.fw)
+                /* Clamp end_col to current link end or next link start on this line */
+                if (is_lk) {
+                    int lx1 = g_br.page.links[lidx].x1;
+                    if (lx1 < end_col)
+                        end_col = lx1;
+                } else {
+                    for (i = l0; i < l1; i++) {
+                        int lx0 = g_br.page.links[i].x0;
+                        if (lx0 > start && lx0 < end_col)
+                            end_col = lx0;
+                    }
+                }
+                if (end_col <= start)
+                    end_col = start + 1;
+                col = end_col;
+                rlen = col - start;
+
+                if (style_kind == HTML_LSTYLE_PRE || (cf & HTML_FMT_CODE))
+                    fid = UI_FONT_MONO;
+                else if (cf & HTML_FMT_BIG)
+                    fid = UI_FONT_HEADER;
+                else
+                    fid = UI_FONT_MONO; /* keep cell alignment with html.c link/ctrl columns */
+
+                if (cf & HTML_FMT_BOLD)   ts |= GFX_TEXT_BOLD;
+                if (cf & HTML_FMT_ITALIC) ts |= GFX_TEXT_ITALIC;
+                if (cf & HTML_FMT_UNDER)  ts |= GFX_TEXT_UNDERLINE;
+                if (cf & HTML_FMT_STRIKE) ts |= GFX_TEXT_STRIKE;
+                if (is_lk) {
+                    if (g_br.prefs.underline_links)
+                        ts |= GFX_TEXT_UNDERLINE;
+                    if (lidx == g_br.hover_link)
+                        ts |= GFX_TEXT_INVERT;
+                }
+
+                if (fid != UI_FONT_MONO || (ts & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC))) {
+                    mw = gfx_measure_text_ex(s + start, rlen, fid, ts);
+                    if (mw < rlen * g_br.fw)
+                        mw = rlen * g_br.fw;
+                } else {
                     mw = rlen * g_br.fw;
-            } else {
-                mw = rlen * g_br.fw;
-            }
+                }
 
-            if (cf & HTML_FMT_CODE) {
-                gfx_rect_t bg = { (int16_t)(px - 1), (int16_t)y,
-                                  (int16_t)(mw + 2), (int16_t)g_br.fh };
-                gfx_fill_rect(&bg, GFX_PAT_WHITE);
-                gfx_hline(bg.x, bg.y, bg.w);
-                gfx_hline(bg.x, bg.y + bg.h - 1, bg.w);
-            }
+                if (cf & HTML_FMT_CODE) {
+                    gfx_rect_t bg = { (int16_t)(px - 1), (int16_t)y,
+                                      (int16_t)(mw + 2), (int16_t)g_br.fh };
+                    gfx_fill_rect(&bg, GFX_PAT_WHITE);
+                    gfx_hline(bg.x, bg.y, bg.w);
+                    gfx_hline(bg.x, bg.y + bg.h - 1, bg.w);
+                }
 
-            gfx_draw_text_ex(px, y + 1, s + start, rlen, fid, ts);
-            cur_px = px + mw;
+                gfx_draw_text_ex(px, y + 1, s + start, rlen, fid, ts);
+                cur_px = px + mw;
+            }
         }
     }
 }
@@ -715,7 +766,9 @@ static void draw_all_inner(void)
     draw_sidebar_inner();
 
     /* Page viewport & scrollbar */
+    ui_scroll_defer_cancel(&g_br.vscroll_defer);
     render_sync_scrollbar();
+    ui_scroll_defer_sync(&g_br.vscroll_defer, g_br.top_line);
     render_draw_rows(0, render_vis_rows());
     ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
 
@@ -801,6 +854,30 @@ void render_draw_addr(void)
     }
 }
 
+/* Fast single-control redraw (used when typing in an HTML form input) */
+void render_draw_ctrl(int ci)
+{
+    if (ci < 0 || ci >= g_br.page.nctrls)
+        return;
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        gfx_push_clip(&g_br.lay.view_r);
+        draw_form_ctrl(ci);
+        gfx_pop_clip();
+        ui_win_end_draw();
+    } else {
+        render_draw_viewport();
+    }
+}
+
+/* Scrollbar-only redraw during deferred rapid scrolling */
+void render_draw_vscroll_only(void)
+{
+    if (ui_win_begin_scroll(g_br.win) == 0) {
+        ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
+        ui_win_end_draw();
+    }
+}
+
 void render_draw_sidebar(void)
 {
     if (!g_br.prefs.bm_open)
@@ -825,12 +902,14 @@ void render_scroll_to(int new_top)
     if (new_top > max_top) new_top = max_top;
 
     delta = new_top - g_br.top_line;
-    if (delta == 0)
-        return;
-
     g_br.top_line = new_top;
     g_br.open_dropdown = -1;
+    ui_scroll_defer_sync(&g_br.vscroll_defer, new_top);
     render_sync_scrollbar();
+    if (delta == 0) {
+        render_draw_vscroll_only();
+        return;
+    }
 
     if (ui_win_begin_scroll(g_br.win) == 0) {
         if (abs(delta) < vis) {
@@ -855,7 +934,7 @@ void render_scroll_to(int new_top)
 
 int render_hit_link(int mx, int my)
 {
-    int row, li, col, i;
+    int row, li, col, l0, l1, idx = -1;
 
     if (!gfx_rect_contains(&g_br.lay.view_r, mx, my))
         return -1;
@@ -864,12 +943,8 @@ int render_hit_link(int mx, int my)
     if (li < 0 || li >= g_br.page.nlines)
         return -1;
     col = (mx - (g_br.lay.view_r.x + 4)) / g_br.fw;
-    for (i = 0; i < g_br.page.nlinks; i++) {
-        const struct html_link *L = &g_br.page.links[i];
-        if (L->line == li && col >= L->x0 && col < L->x1)
-            return i;
-    }
-    return -1;
+    find_line_links(li, &l0, &l1);
+    return is_link_col_in(l0, l1, col, &idx) ? idx : -1;
 }
 
 int render_hit_img(int mx, int my)
