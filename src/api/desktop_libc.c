@@ -178,6 +178,7 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->mouse_speed = 1;
     p->panel_corner = CRISP_PANEL_TL;
     p->panel_indicator = 1;
+    p->panel_indicator_size = CRISP_PANEL_NUB_BIG;
     p->panel_hotkey = '/';
     p->boot_desktop = 0;
     strcpy(p->theme_name, "Classic");
@@ -715,6 +716,9 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     if (p->panel_corner < CRISP_PANEL_TL || p->panel_corner > CRISP_PANEL_OFF)
         p->panel_corner = CRISP_PANEL_TL;
     p->panel_indicator = parse_int_key(path, "panel_indicator", p->panel_indicator) ? 1 : 0;
+    p->panel_indicator_size = parse_int_key(path, "panel_indicator_size", p->panel_indicator_size);
+    if (p->panel_indicator_size != CRISP_PANEL_NUB_SMALL)
+        p->panel_indicator_size = CRISP_PANEL_NUB_BIG;
     p->panel_hotkey = parse_int_key(path, "panel_hotkey", p->panel_hotkey);
     if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
         p->panel_hotkey = '/';
@@ -733,7 +737,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[512];
-    char body[704];
+    char body[768];
 
     if (!p)
         return -1;
@@ -752,6 +756,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "mouse_speed=%d\n"
              "panel_corner=%d\n"
              "panel_indicator=%d\n"
+             "panel_indicator_size=%d\n"
              "panel_hotkey=%d\n"
              "boot_desktop=%d\n"
              "theme_name=%s\n"
@@ -765,7 +770,8 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              p->wallpaper, p->dock_icon, p->dock_edit_side, p->dock_apps_view,
              p->dock_autohide, p->dock_autohide_delay, p->dock_hide_on_max,
              p->title_side, p->title_dbl, p->mouse_speed,
-             p->panel_corner, p->panel_indicator, p->panel_hotkey,
+             p->panel_corner, p->panel_indicator, p->panel_indicator_size,
+             p->panel_hotkey,
              p->boot_desktop,
              p->theme_name, p->desktop_pat, p->active_title_pat,
              p->inactive_title_pat, p->slim_title_pat,

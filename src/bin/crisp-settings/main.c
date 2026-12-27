@@ -417,6 +417,16 @@ static void draw_page(const gfx_rect_t *page)
         draw_check(page->x, page->y + y, "Show corner nub", g_prefs.panel_indicator);
         y += 18;
 
+        {
+            int col2 = page->x + page->w / 2;
+            int sz = (g_prefs.panel_indicator_size == CRISP_PANEL_NUB_SMALL)
+                ? CRISP_PANEL_NUB_SMALL
+                : CRISP_PANEL_NUB_BIG;
+            draw_radio(page->x, page->y + y, "Big (16x16)", CRISP_PANEL_NUB_BIG, (int16_t)sz);
+            draw_radio(col2, page->y + y, "Small (8x8)", CRISP_PANEL_NUB_SMALL, (int16_t)sz);
+        }
+        y += 18;
+
         gfx_draw_bold(page->x, page->y + y, "Pinned Quick Settings");
         y += 15;
         for (i = 0; i < ncat; i++) {
@@ -742,6 +752,17 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             g_prefs.panel_indicator = !g_prefs.panel_indicator;
             save_prefs();
             return 1;
+        }
+        py += 18;
+        if (y >= py && y < py + 14 && x >= page->x && x < page->x + page->w) {
+            int col2 = page->x + page->w / 2;
+            int want = (x >= col2) ? CRISP_PANEL_NUB_SMALL : CRISP_PANEL_NUB_BIG;
+            if (g_prefs.panel_indicator_size != want) {
+                g_prefs.panel_indicator_size = want;
+                save_prefs();
+                return 1;
+            }
+            return 0;
         }
         py += 18 + 15;
         for (i = 0; i < ncat; i++) {

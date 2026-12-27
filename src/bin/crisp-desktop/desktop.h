@@ -9,7 +9,6 @@
 #define DESK_TIMER_PREFS    1
 #define DESK_TIMER_CARET    3
 #define DESK_TIMER_AUTOHIDE 4
-#define DESK_TIMER_CORNER   5
 #define DESK_TIMER_PANEL    6
 #define DESK_TIMER_NETSTART 7
 #define DESK_TIMER_NETPOLL  8
@@ -78,7 +77,6 @@ void panel_close(void);
 void panel_toggle(void);
 void panel_draw(void);
 void panel_event(const ui_event_t *ev);
-void panel_poll_corner(void);
 void panel_refresh(void);
 void panel_draw_indicator(const gfx_rect_t *c);
 int  panel_hit_indicator(const gfx_rect_t *c, int x, int y);

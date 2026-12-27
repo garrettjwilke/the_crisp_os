@@ -8,6 +8,8 @@
 
 - After the desktop paints, auto-connect runs in the background when `auto=up`. A toast reports the SSID or Ethernet address, or a short failure. If the link is already up, auto-connect is skipped.
 
+- Open the Status Panel by clicking the marked screen corner, or with the configured `Cmd` shortcut (default `Cmd-/`). The corner mark is a black-and-white diagonal triangle. Settings → Status Panel chooses Big (16x16, default) or Small (8x8). Hovering the corner does not open the panel.
+
 - Open the app launcher:
 `Cmd-Space`
 
