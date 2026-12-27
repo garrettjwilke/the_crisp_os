@@ -37,7 +37,9 @@ static const char *g_headers[] = { "PID", "Name", "Ticks", "RAM" };
 static uint32_t g_last_ticks;
 static uint32_t g_busy;
 static char g_cpu_line[40];
-static char g_ram_line[40];
+static uint32_t g_ram_total_b;
+static uint32_t g_ram_used_b;
+static uint32_t g_ram_free_b;
 static char g_disk_line[48];
 static char g_disk2[48];
 
@@ -142,9 +144,9 @@ static void refresh(void)
     meminfo(&mi);
     g_ram.max = (int32_t)(mi.total_bytes ? mi.total_bytes : 1);
     g_ram.value = (int32_t)mi.used_bytes;
-    snprintf(g_ram_line, sizeof(g_ram_line), "Used %lu / %lu  free %lu",
-             (unsigned long)mi.used_bytes, (unsigned long)mi.total_bytes,
-             (unsigned long)mi.free_bytes);
+    g_ram_total_b = mi.total_bytes;
+    g_ram_used_b = mi.used_bytes;
+    g_ram_free_b = mi.free_bytes;
 
     memset(&sfs, 0, sizeof(sfs));
     if (statfs("/", &sfs) == 0) {
@@ -162,6 +164,61 @@ static void refresh(void)
     } else {
         strcpy(g_disk2, "/home  (not mounted)");
     }
+}
+
+static int max3(int a, int b, int c)
+{
+    if (b > a)
+        a = b;
+    if (c > a)
+        a = c;
+    return a;
+}
+
+static int kb_width(uint32_t bytes)
+{
+    char s[12];
+    snprintf(s, sizeof(s), "%lu", (unsigned long)(bytes / 1024UL));
+    return gfx_measure_text(s);
+}
+
+static int byte_width(uint32_t bytes)
+{
+    char s[16];
+    snprintf(s, sizeof(s), "%lu", (unsigned long)bytes);
+    return gfx_measure_text(s);
+}
+
+static void draw_ram_row(int x, int y, const char *label, uint32_t bytes,
+                         int kb_right, int unit_x, int num_right)
+{
+    char kb[12];
+    char num[16];
+
+    snprintf(kb, sizeof(kb), "%lu", (unsigned long)(bytes / 1024UL));
+    snprintf(num, sizeof(num), "%lu", (unsigned long)bytes);
+    gfx_draw_text(x, y, label);
+    gfx_draw_text(kb_right - gfx_measure_text(kb), y, kb);
+    gfx_draw_text(unit_x, y, "KB");
+    gfx_draw_text(num_right - gfx_measure_text(num), y, num);
+    gfx_draw_text(num_right, y, " bytes");
+}
+
+static void draw_ram_rows(int x, int y)
+{
+    int gap = 6;
+    int label_w = gfx_measure_text("Total:");
+    int kb_w = max3(kb_width(g_ram_total_b), kb_width(g_ram_used_b),
+                    kb_width(g_ram_free_b));
+    int num_w = max3(byte_width(g_ram_total_b), byte_width(g_ram_used_b),
+                     byte_width(g_ram_free_b));
+    int kb_right = x + label_w + gap + kb_w;
+    int unit_x = kb_right + gap;
+    int num_right = unit_x + gfx_measure_text("KB") + gap + gap + num_w;
+
+    draw_ram_row(x, y, "Total:", g_ram_total_b, kb_right, unit_x, num_right);
+    draw_ram_row(x, y + 16, "Used:", g_ram_used_b, kb_right, unit_x, num_right);
+    draw_ram_row(x, y + 32, "Free:", g_ram_free_b, kb_right, unit_x, num_right);
 }
 
 static void layout(const gfx_rect_t *c, gfx_rect_t *tabs, gfx_rect_t *page, gfx_rect_t *killb)
@@ -193,8 +250,8 @@ static void draw(void)
         } else if (g_tabs.selected == TAB_RAM) {
             gfx_rect_t bar = page;
             gfx_draw_header(page.x, page.y, "RAM");
-            gfx_draw_text(page.x, page.y + 20, g_ram_line);
-            bar.y = (int16_t)(page.y + 40);
+            draw_ram_rows(page.x, page.y + 20);
+            bar.y = (int16_t)(page.y + 72);
             bar.h = 14;
             ui_w_progress_draw(&bar, &g_ram);
         } else if (g_tabs.selected == TAB_PROC) {
