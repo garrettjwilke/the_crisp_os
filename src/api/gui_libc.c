@@ -395,6 +395,11 @@ int ui_set_title_dblclick(int action)
     return (int)api_call1(API_UI_SET_DBLCLICK, (uint32_t)action);
 }
 
+int ui_set_thin_title(int on)
+{
+    return (int)api_call1(API_UI_SET_THIN_TITLE, (uint32_t)on);
+}
+
 int ui_frame_begin(void)
 {
     return (int)api_call0(API_UI_FRAME_BEGIN);

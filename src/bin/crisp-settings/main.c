@@ -240,13 +240,18 @@ static void save_prefs(void)
     ui_get_metrics(&g_m);
 }
 
+#define SETTINGS_SIDE_W  92
+#define SETTINGS_PAGE_PAD 8
+
 static void layout(const gfx_rect_t *c, gfx_rect_t *side, gfx_rect_t *page)
 {
     *side = *c;
-    side->w = 92;
+    side->w = SETTINGS_SIDE_W;
     *page = *c;
-    page->x = (int16_t)(c->x + 96);
-    page->w = (int16_t)(c->w - 96);
+    page->x = (int16_t)(c->x + SETTINGS_SIDE_W + SETTINGS_PAGE_PAD);
+    page->w = (int16_t)(c->w - SETTINGS_SIDE_W - SETTINGS_PAGE_PAD - 6);
+    if (page->w < 40)
+        page->w = 40;
 }
 
 static void draw_radio(int x, int y, const char *label, int16_t value, int16_t group)
@@ -348,6 +353,9 @@ static void draw_page(const gfx_rect_t *page)
                  font_display_name(g_prefs.chrome_font, UI_FONT_CHROME, ftmp, sizeof(ftmp)));
         r.y = (int16_t)fy;
         ui_draw_button(&r, line, 0);
+
+        fy += 22;
+        draw_check(page->x, fy, "Thin titlebars", g_prefs.thin_title);
 
         /* Save Theme... button */
         r.w = 96; r.h = 18;
@@ -542,8 +550,8 @@ static void draw(void)
     }
     do {
         layout(&c, &side, &page);
+        gfx_fill_rect(&c, GFX_PAT_WHITE);
         ui_w_sidebar_draw(&side, &g_sb);
-        gfx_vline(side.w + 2, 0, c.h);
         draw_page(&page);
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
@@ -633,6 +641,14 @@ static int click_page(const gfx_rect_t *page, int x, int y)
                 save_prefs();
             }
             ui_win_invalidate(g_win, 0);
+            return 1;
+        }
+        if (y >= fy + 60 && y < fy + 76 &&
+            x >= page->x && x < page->x + 120) {
+            g_prefs.thin_title = !g_prefs.thin_title;
+            strcpy(g_prefs.theme_name, "Custom");
+            save_prefs();
+            reload_themes();
             return 1;
         }
         r.w = 96; r.h = 18;

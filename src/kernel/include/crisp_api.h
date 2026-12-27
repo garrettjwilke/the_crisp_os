@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  20
+#define CRISP_API_VERSION  21
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -192,6 +192,7 @@
 #define API_UI_WIN_POWER_NOTIFY 177
 #define API_UI_TOAST            178
 #define API_UI_TOAST_EX         179
+#define API_UI_SET_THIN_TITLE   180
 
 /* Toast click actions for ui_toast_ex() */
 #define UI_TOAST_ACT_NONE   0U

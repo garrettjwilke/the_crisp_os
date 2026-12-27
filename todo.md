@@ -1,5 +1,17 @@
 bugs found in current implementation or new things we need:
 - [ ] some windows need the ability to not be able to be resized...
+- [ ] need padding for settings window
+- [ ] connecting to wifi on actual hardware requires disconnect then connect and it works
+- [ ] remove "reconnect" from wifi settings
+- [ ] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
+- [ ] the corner panel thing is bad UX...it covers up apps in use...need to find a better way
+
+new stuff needed:
+- [ ] a way for the agent to move mouse and click things with commands
+- [ ] mouse driver...need right click and scroll wheel...wombat has both
+- [ ] boot loader
+- [ ] os and app upgrade process...needs a repo
+- [ ] file manager doesn't really do much
 
 # the crisp OS — Roadmap & TODO
 

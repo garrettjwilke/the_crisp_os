@@ -175,13 +175,14 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->dock_hide_on_max = 1;
     p->title_side = 0;
     p->title_dbl = UI_DBLCLICK_SHADE;
+    p->thin_title = 1;
     p->mouse_speed = 1;
     p->panel_corner = CRISP_PANEL_TL;
     p->panel_indicator = 1;
     p->panel_indicator_size = CRISP_PANEL_NUB_BIG;
     p->panel_hotkey = '/';
     p->boot_desktop = 0;
-    strcpy(p->theme_name, "Classic");
+    strcpy(p->theme_name, "Compact");
     snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", GFX_PAT_LTGRAY);
     snprintf(p->active_title_pat, sizeof(p->active_title_pat), "%d", GFX_PAT_WHITE);
     snprintf(p->inactive_title_pat, sizeof(p->inactive_title_pat), "%d", GFX_PAT_LTGRAY);
@@ -516,10 +517,11 @@ int crisp_pat_load_ref(const char *ref, uint16_t *builtin_id_out, crisp_pat_t *c
 }
 
 static const crisp_theme_t g_builtin_themes[] = {
-    { "Classic",    "3", "0", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12" },
-    { "Dark Title", "3", "1", "4", "4", "Geneva 9", "Geneva 12", "Chicago 12" },
-    { "Light",      "0", "0", "0", "0", "Geneva 9", "Geneva 12", "Chicago 12" },
-    { "Diagonal",   "6", "5", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12" }
+    { "Classic",    "3", "0", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12", 0 },
+    { "Dark Title", "3", "1", "4", "4", "Geneva 9", "Geneva 12", "Chicago 12", 0 },
+    { "Light",      "0", "0", "0", "0", "Geneva 9", "Geneva 12", "Chicago 12", 0 },
+    { "Diagonal",   "6", "5", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12", 0 },
+    { "Compact",    "3", "0", "3", "3", "Geneva 9", "Geneva 12", "Chicago 12", 1 }
 };
 
 int crisp_theme_dir(char *out, size_t cap)
@@ -606,6 +608,7 @@ int crisp_theme_load(const char *name, crisp_theme_t *out)
             parse_str_key(path, "body_font", out->body_font, sizeof(out->body_font));
             parse_str_key(path, "header_font", out->header_font, sizeof(out->header_font));
             parse_str_key(path, "chrome_font", out->chrome_font, sizeof(out->chrome_font));
+            out->thin_title = parse_int_key(path, "thin_title", out->thin_title) ? 1 : 0;
             return 0;
         }
     }
@@ -633,10 +636,12 @@ int crisp_theme_save(const char *name, const crisp_theme_t *th)
              "slim_title_pat=%s\n"
              "body_font=%s\n"
              "header_font=%s\n"
-             "chrome_font=%s\n",
+             "chrome_font=%s\n"
+             "thin_title=%d\n",
              th->desktop_pat, th->active_title_pat,
              th->inactive_title_pat, th->slim_title_pat,
-             th->body_font, th->header_font, th->chrome_font);
+             th->body_font, th->header_font, th->chrome_font,
+             th->thin_title ? 1 : 0);
     return crisp_config_write(path, body);
 }
 
@@ -661,6 +666,7 @@ void crisp_theme_to_prefs(const crisp_theme_t *th, crisp_desk_prefs_t *p)
     p->header_font[sizeof(p->header_font) - 1] = '\0';
     strncpy(p->chrome_font, th->chrome_font, sizeof(p->chrome_font) - 1);
     p->chrome_font[sizeof(p->chrome_font) - 1] = '\0';
+    p->thin_title = th->thin_title ? 1 : 0;
     if (crisp_pat_load_ref(th->desktop_pat, &bid, 0) == 0)
         p->wallpaper = (int)bid;
 }
@@ -678,6 +684,7 @@ void crisp_theme_from_prefs(const crisp_desk_prefs_t *p, crisp_theme_t *th)
     strncpy(th->body_font, p->body_font, sizeof(th->body_font) - 1);
     strncpy(th->header_font, p->header_font, sizeof(th->header_font) - 1);
     strncpy(th->chrome_font, p->chrome_font, sizeof(th->chrome_font) - 1);
+    th->thin_title = p->thin_title ? 1 : 0;
 }
 
 int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
@@ -704,6 +711,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     p->dock_hide_on_max = parse_int_key(path, "dock_hide_on_max", p->dock_hide_on_max) ? 1 : 0;
     p->title_side = parse_int_key(path, "title_side", p->title_side) ? 1 : 0;
     p->title_dbl = parse_int_key(path, "title_dbl", p->title_dbl);
+    p->thin_title = parse_int_key(path, "thin_title", p->thin_title) ? 1 : 0;
     p->mouse_speed = parse_int_key(path, "mouse_speed", p->mouse_speed);
     if (p->mouse_speed < 0)
         p->mouse_speed = 0;
@@ -753,6 +761,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "dock_hide_on_max=%d\n"
              "title_side=%d\n"
              "title_dbl=%d\n"
+             "thin_title=%d\n"
              "mouse_speed=%d\n"
              "panel_corner=%d\n"
              "panel_indicator=%d\n"
@@ -769,7 +778,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "chrome_font=%s\n",
              p->wallpaper, p->dock_icon, p->dock_edit_side, p->dock_apps_view,
              p->dock_autohide, p->dock_autohide_delay, p->dock_hide_on_max,
-             p->title_side, p->title_dbl, p->mouse_speed,
+             p->title_side, p->title_dbl, p->thin_title, p->mouse_speed,
              p->panel_corner, p->panel_indicator, p->panel_indicator_size,
              p->panel_hotkey,
              p->boot_desktop,
@@ -815,6 +824,7 @@ int crisp_desk_prefs_apply(const crisp_desk_prefs_t *p)
 
     ui_set_title_btn_side(p->title_side);
     ui_set_title_dblclick(p->title_dbl);
+    ui_set_thin_title(p->thin_title);
     ui_set_dock_hide_on_max(p->dock_hide_on_max);
     ui_mouse_set_speed(p->mouse_speed);
     return 0;

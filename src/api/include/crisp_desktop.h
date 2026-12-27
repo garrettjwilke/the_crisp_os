@@ -61,6 +61,7 @@ typedef struct {
     int  dock_hide_on_max;    /* 1 = auto-hide dock when a window is maximized */
     int  title_side;          /* 0 = left, 1 = right */
     int  title_dbl;           /* UI_DBLCLICK_* */
+    int  thin_title;          /* 1 = slim 14px titlebars */
     int  mouse_speed;         /* 0..3 */
     int  panel_corner;        /* CRISP_PANEL_* */
     int  panel_indicator;     /* 0/1 */
@@ -99,6 +100,7 @@ typedef struct {
     char body_font[CRISP_FONT_NAME_MAX];
     char header_font[CRISP_FONT_NAME_MAX];
     char chrome_font[CRISP_FONT_NAME_MAX];
+    int  thin_title;          /* 1 = slim 14px titlebars */
 } crisp_theme_t;
 
 typedef struct {

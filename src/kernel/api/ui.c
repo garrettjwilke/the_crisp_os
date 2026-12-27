@@ -201,6 +201,7 @@ static int        g_flash_win;
 static uint32_t   g_flash_until;
 static int        g_title_btn_side = UI_TITLE_BTN_SIDE;
 static int        g_title_dblclick = UI_TITLE_DBLCLICK;
+static int        g_thin_title;
 static ui_theme_pats_t g_theme_pats = {
     GFX_PAT_WHITE,
     GFX_PAT_LTGRAY,
@@ -425,11 +426,37 @@ static uint32_t default_flags_for_type(uint16_t type)
     }
 }
 
+/* 14px title height: original palette slim chrome, or theme thin titlebars. */
+static int title_flags_short(uint32_t flags)
+{
+    if (!(flags & UI_WF_TITLEBAR))
+        return 0;
+    return ((flags & UI_WF_SLIM_TITLE) != 0) || g_thin_title;
+}
+
+/* Original palette slim chrome: slim pattern, body font, 8px buttons. */
+static int title_flags_palette_slim(uint32_t flags)
+{
+    if (!(flags & UI_WF_TITLEBAR))
+        return 0;
+    return (flags & UI_WF_SLIM_TITLE) != 0;
+}
+
+static int win_uses_short_title(const ui_win_t *w)
+{
+    return w ? title_flags_short(w->flags) : 0;
+}
+
+static int win_uses_palette_slim(const ui_win_t *w)
+{
+    return w ? title_flags_palette_slim(w->flags) : 0;
+}
+
 static int win_title_h(const ui_win_t *w)
 {
     if (!(w->flags & UI_WF_TITLEBAR))
         return 0;
-    return (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_TITLE_H : UI_TITLE_H;
+    return win_uses_short_title(w) ? UI_SLIM_TITLE_H : UI_TITLE_H;
 }
 
 static int win_border_w(const ui_win_t *w)
@@ -482,18 +509,30 @@ static uint32_t win_chrome_flags(const ui_win_t *w)
     return w ? w->flags : 0;
 }
 
+static int win_chrome_uses_palette_slim(const ui_win_t *w)
+{
+    return title_flags_palette_slim(win_chrome_flags(w));
+}
+
 static int win_chrome_title_h(const ui_win_t *w)
 {
     uint32_t flags = win_chrome_flags(w);
     if (!(flags & UI_WF_TITLEBAR))
         return 0;
-    return (flags & UI_WF_SLIM_TITLE) ? UI_SLIM_TITLE_H : UI_TITLE_H;
+    return title_flags_short(flags) ? UI_SLIM_TITLE_H : UI_TITLE_H;
+}
+
+static int win_fs_overlay_title_h(const ui_win_t *w)
+{
+    if (w && title_flags_short(w->fs_saved_flags))
+        return UI_SLIM_TITLE_H;
+    return g_thin_title ? UI_SLIM_TITLE_H : UI_TITLE_H;
 }
 
 static void win_fs_overlay_rect(const ui_win_t *w, gfx_rect_t *out)
 {
     int x, bw;
-    int h = UI_TITLE_H;
+    int h = win_fs_overlay_title_h(w);
     win_fs_band(&x, &bw);
     if (w && win_menu_visible(w))
         h += UI_MENU_H + 1;
@@ -912,7 +951,7 @@ static int win_menu_y(const ui_win_t *w)
     int bw = win_border_w(w);
     int th = win_title_h(w);
     if (win_fs_overlay_on(w))
-        return UI_TITLE_H + 1;
+        return win_fs_overlay_title_h(w) + 1;
     return (th > 0) ? (w->y + bw + th + 1) : (w->y + bw);
 }
 
@@ -974,7 +1013,7 @@ static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
     win_chrome_frame(w, &fx, &fy, &fw);
 
     if (th > 0) {
-        sz = (flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+        sz = title_flags_palette_slim(flags) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         by = fy + bw + (th - sz) / 2;
     } else {
         sz = UI_SLIM_BTN_SIZE + 1;
@@ -1034,7 +1073,7 @@ static int title_btn_strip_width(const ui_win_t *w)
     static const int order[5] = { BTN_CLOSE, BTN_MIN, BTN_MAX, BTN_FULLSCREEN, BTN_SHADE };
     uint32_t flags = win_chrome_flags(w);
     int th = win_chrome_title_h(w);
-    int sz = (th > 0 && (flags & UI_WF_SLIM_TITLE)) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+    int sz = (th > 0 && title_flags_palette_slim(flags)) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
     int count = 0;
     int i;
     for (i = 0; i < 5; i++) {
@@ -1199,7 +1238,9 @@ static void draw_chrome_btn(const ui_win_t *w, int win_id, int btn)
 static void draw_fs_overlay(const ui_win_t *w, int win_id)
 {
     int fx, fy, fw;
-    int th = UI_TITLE_H;
+    int th = win_fs_overlay_title_h(w);
+    int slim = win_chrome_uses_palette_slim(w);
+    int btn_sz = slim ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
     int saved_font;
     int font_h;
     int text_y;
@@ -1219,11 +1260,15 @@ static void draw_fs_overlay(const ui_win_t *w, int win_id)
         return;
 
     win_chrome_frame(w, &fx, &fy, &fw);
-    gfx_fill_rect(fx, fy, fw, th, GFX_PAT_WHITE);
+    if (slim)
+        fill_pat_or_id(fx, fy, fw, th, g_theme_pats.slim_title_pat,
+                       g_theme_pats.slim_title_custom);
+    else
+        gfx_fill_rect(fx, fy, fw, th, GFX_PAT_WHITE);
     gfx_frame_rect(fx, fy, fw, th);
 
     saved_font = gfx_get_font();
-    gfx_set_font(ui_theme_font_chrome());
+    gfx_set_font(slim ? ui_theme_font_body() : ui_theme_font_chrome());
     font_h = gfx_font_height();
     text_y = fy + (th - 1 - font_h) / 2;
     left_x = fx + UI_TITLE_PAD_X;
@@ -1232,7 +1277,7 @@ static void draw_fs_overlay(const ui_win_t *w, int win_id)
     menu_btn = win_has_btn(w, BTN_MENU);
     set_btn = win_has_btn(w, BTN_SETTINGS);
     opp_count = (menu_btn ? 1 : 0) + (set_btn ? 1 : 0);
-    opp_w = opp_count > 0 ? (UI_CLOSE_INSET + opp_count * UI_CLOSE_SIZE + (opp_count - 1) * UI_BTN_GAP) : 0;
+    opp_w = opp_count > 0 ? (UI_CLOSE_INSET + opp_count * btn_sz + (opp_count - 1) * UI_BTN_GAP) : 0;
 
     if (strip_w > 0) {
         if (g_title_btn_side == UI_TITLE_BTNS_RIGHT)
@@ -1327,12 +1372,13 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         int strip_w = title_btn_strip_width(w);
         int menu_btn = win_has_btn(w, BTN_MENU);
         int set_btn = win_has_btn(w, BTN_SETTINGS);
-        int menu_sz = (w->flags & UI_WF_SLIM_TITLE) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
+        int slim = win_uses_palette_slim(w);
+        int menu_sz = slim ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         int opp_count = (menu_btn ? 1 : 0) + (set_btn ? 1 : 0);
         int opp_w = opp_count > 0 ? (UI_CLOSE_INSET + opp_count * menu_sz + (opp_count - 1) * UI_BTN_GAP) : 0;
         char clipped[UI_TITLE_MAX + 1];
 
-        gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? ui_theme_font_body() : ui_theme_font_chrome());
+        gfx_set_font(slim ? ui_theme_font_body() : ui_theme_font_chrome());
         font_h = gfx_font_height();
         text_y = title_y + (th - 1 - font_h) / 2;
 
@@ -1340,7 +1386,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
         const gfx_pattern_t *tpat_custom = NULL;
         int title_inv = UI_TITLE_INVERT;
 
-        if (w->flags & UI_WF_SLIM_TITLE) {
+        if (slim) {
             tpat_id = g_theme_pats.slim_title_pat;
             tpat_custom = g_theme_pats.slim_title_custom;
         } else if (UI_TITLE_INVERT) {
@@ -1399,9 +1445,9 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
 
         if (clipped[0]) {
             if ((tpat_custom || (tpat_id != GFX_PAT_WHITE && tpat_id != GFX_PAT_BLACK)) &&
-                !(w->flags & UI_WF_SLIM_TITLE) && !title_inv)
+                !slim && !title_inv)
                 gfx_fill_rect(text_x - 3, title_y + 1, title_w + 6, th - 2, GFX_PAT_WHITE);
-            if (!(w->flags & UI_WF_SLIM_TITLE))
+            if (!slim)
                 gfx_draw_text(text_x, text_y, clipped, title_inv);
             else if (th >= font_h)
                 gfx_draw_text(text_x, text_y, clipped, title_inv);
@@ -2256,7 +2302,7 @@ void ui_get_metrics(ui_metrics_t *out)
     if (!out)
         return;
     out->border = UI_BORDER;
-    out->title_h = UI_TITLE_H;
+    out->title_h = g_thin_title ? UI_SLIM_TITLE_H : UI_TITLE_H;
     out->slim_title_h = UI_SLIM_TITLE_H;
     out->content_margin = UI_CONTENT_MARGIN;
     out->button_h = UI_BUTTON_H;
@@ -2307,6 +2353,40 @@ int ui_set_title_dblclick(int action)
     if (action < UI_DBLCLICK_NONE || action > UI_DBLCLICK_MAXIMIZE)
         return -1;
     g_title_dblclick = action;
+    return 0;
+}
+
+int ui_set_thin_title(int on)
+{
+    int i;
+    int next = on ? 1 : 0;
+    gfx_rect_t old_r[UI_WIN_MAX];
+
+    ui_gui_lock();
+    if (next == g_thin_title) {
+        ui_gui_unlock();
+        return 0;
+    }
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        old_r[i].x = old_r[i].y = old_r[i].w = old_r[i].h = 0;
+        if (g_wins[i].used && !g_wins[i].minimized)
+            win_damage_rect(&g_wins[i], &old_r[i]);
+    }
+    g_thin_title = next;
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        ui_win_t *w = &g_wins[i];
+        if (!w->used || w->minimized)
+            continue;
+        if (w->shaded) {
+            w->h = (int16_t)(2 * win_border_w(w) + win_title_h(w));
+            expose_screen_rect(&old_r[i]);
+        }
+        damage_win(w);
+        if (!w->fullscreen)
+            post_content_resize(i + 1);
+    }
+    post_redraw();
+    ui_gui_unlock();
     return 0;
 }
 
@@ -5493,7 +5573,7 @@ static void menu_xor_strip_title(int win, int idx)
     if (th <= 0 && !w->fullscreen)
         return;
     saved_font = gfx_get_font();
-    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+    gfx_set_font(win_chrome_uses_palette_slim(w) ? UI_FONT_BODY : UI_FONT_CHROME);
     my = win_menu_y(w);
     mx = win_menu_origin_x(w);
     for (i = 0; i < idx; i++)
@@ -5597,7 +5677,7 @@ static int menu_strip_index_at(const ui_win_t *w, int win, int16_t x, int16_t y)
     } else if (x < w->x || x >= w->x + w->w)
         return -1;
     saved_font = gfx_get_font();
-    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+    gfx_set_font(win_chrome_uses_palette_slim(w) ? UI_FONT_BODY : UI_FONT_CHROME);
     mx = win_menu_origin_x(w);
     for (i = 0; i < (int)m->nmenus; i++) {
         int tw = gfx_measure_text(m->menus[i].title);
@@ -5722,7 +5802,7 @@ static void menu_open_dropdown(int win, int idx)
     if (g_menu_open)
         menu_close();
     saved_font = gfx_get_font();
-    gfx_set_font((w->flags & UI_WF_SLIM_TITLE) ? UI_FONT_BODY : UI_FONT_CHROME);
+    gfx_set_font(win_chrome_uses_palette_slim(w) ? UI_FONT_BODY : UI_FONT_CHROME);
     mx = win_menu_origin_x(w);
     for (i = 0; i < idx; i++)
         mx += gfx_measure_text(m->menus[i].title) + 12;

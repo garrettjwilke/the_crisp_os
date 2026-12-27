@@ -6,6 +6,8 @@
 
 - Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Sound, Display, Network. Display reports the current screen and work-area size.
 
+- Themes: pick a preset, or edit patterns and fonts. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
+
 - Status Panel: choose the screen corner, shortcut, whether to show the corner mark, and the mark size. Big is 16x16 (default); Small is 8x8. Click the corner to open the panel.
 
 - User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. `Cmd-Q` still returns to the shell.

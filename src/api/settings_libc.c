@@ -412,7 +412,6 @@ static void set_draw(set_win_t *sw)
         set_sync_scroll(sw, &c, &sb_r, &page_r, &psb_r, &done_r);
         gfx_fill_rect(&c, GFX_PAT_WHITE);
         ui_w_sidebar_draw(&sb_r, &sw->sb);
-        gfx_vline(sb_r.x + sb_r.w, sb_r.y, sb_r.h);
         set_draw_page(sw, &page_r);
         if (psb_r.w > 0)
             ui_draw_scrollbar(&psb_r, &sw->page_sb);
