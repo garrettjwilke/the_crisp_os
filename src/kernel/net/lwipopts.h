@@ -25,21 +25,21 @@
 #define LWIP_ACD                    0
 
 #define MEM_ALIGNMENT               4
-#define MEM_SIZE                    (20 * 1024)
-#define MEMP_NUM_PBUF               16
+#define MEM_SIZE                    (32 * 1024)
+#define MEMP_NUM_PBUF               24
 #define MEMP_NUM_UDP_PCB            4
 #define MEMP_NUM_TCP_PCB            4
 #define MEMP_NUM_TCP_PCB_LISTEN     2
-#define MEMP_NUM_TCP_SEG            16
+#define MEMP_NUM_TCP_SEG            24
 #define MEMP_NUM_REASSDATA          2
 #define MEMP_NUM_ARP_QUEUE          4
-#define PBUF_POOL_SIZE              8
+#define PBUF_POOL_SIZE              12
 #define PBUF_POOL_BUFSIZE           1536
 
 #define TCP_MSS                     1460
-#define TCP_SND_BUF                 (4 * TCP_MSS)
-#define TCP_WND                     (4 * TCP_MSS)
-#define TCP_SND_QUEUELEN            8
+#define TCP_SND_BUF                 (8 * TCP_MSS)
+#define TCP_WND                     (8 * TCP_MSS)
+#define TCP_SND_QUEUELEN            16
 #define LWIP_WND_SCALE              0
 
 #define LWIP_NETIF_HOSTNAME         1

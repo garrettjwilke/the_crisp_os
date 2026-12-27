@@ -16,7 +16,7 @@
 #include "lwip/inet_chksum.h"
 #include "lwip/prot/icmp.h"
 
-#define SOCK_RX_MAX 6144
+#define SOCK_RX_MAX 12288
 #define SOCK_DGRAM_TMP 2048
 
 #define SOCK_STREAM 1
@@ -500,7 +500,8 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             sent += chunk;
         }
         tcp_output(s->tcp);
-        net_poll();
+        if (tcp_sndbuf(s->tcp) < (TCP_SND_BUF / 2))
+            net_poll();
         return (int32_t)len;
     }
     return -1;

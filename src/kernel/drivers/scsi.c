@@ -581,6 +581,8 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
             if (use_pdma && !out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, false);
                 n = len;
+            } else if (!out && buf && len >= 32) {
+                r = scsi_pdma_in_var(buf, len, &n);
             } else {
                 r = scsi_pio_in(out ? NULL : buf, out ? 0 : len, &n);
             }
@@ -589,6 +591,8 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
             if (use_pdma && out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, true);
                 n = len;
+            } else if (out && buf && len >= 32) {
+                r = scsi_pdma_out_var(buf, len, &n);
             } else {
                 r = scsi_pio_out(out ? buf : NULL, out ? len : 0, &n);
             }
