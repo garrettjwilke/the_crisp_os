@@ -79,7 +79,7 @@ void crisp_netcfg_set_auto(int on)
 
 int crisp_netcfg_get_mode(void)
 {
-    char ipath[512], wpath[512], mode[24], ssid[64];
+    char ipath[512], mode[24];
     sys_netif_info_t inf;
     sys_wifi_ap_t w;
 
@@ -91,29 +91,28 @@ int crisp_netcfg_get_mode(void)
         return CRISP_NETMODE_DHCP_WIFI;
     }
 
-    /* Default to bluescsi_ini when BlueSCSI already associated at boot
-     * and the user has no saved Crisp Wi-Fi SSID configured. */
+    /* Already associated at boot means bluescsi.ini joined before the OS. */
     memset(&inf, 0, sizeof(inf));
     if (net_info(&inf) == 0 && inf.present && inf.wifi) {
         memset(&w, 0, sizeof(w));
-        if (net_wifi_info(&w) == 0 && w.ssid[0]) {
-            path_join(wpath, sizeof(wpath), "network/wifi");
-            ssid[0] = '\0';
-            if (crisp_config_get(wpath, "ssid", ssid, sizeof(ssid)) != 0 || !ssid[0])
-                return CRISP_NETMODE_BLUESCSI_INI;
-        }
+        if (net_wifi_info(&w) == 0 && w.ssid[0])
+            return CRISP_NETMODE_BLUESCSI_INI;
     }
     return CRISP_NETMODE_DHCP_WIFI;
 }
 
 void crisp_netcfg_set_mode(int mode)
 {
-    char ipath[512];
+    char ipath[512], method[16];
 
     crisp_netcfg_ensure();
     path_join(ipath, sizeof(ipath), "network/interfaces");
     if (mode == CRISP_NETMODE_BLUESCSI_INI) {
         crisp_config_set(ipath, "mode", "bluescsi_ini");
+        method[0] = '\0';
+        if (crisp_config_get(ipath, "method", method, sizeof(method)) != 0 ||
+            strcmp(method, "static") != 0)
+            crisp_config_set(ipath, "method", "dhcp");
     } else {
         crisp_config_set(ipath, "mode", "dhcp_wifi");
         crisp_config_set(ipath, "method", "dhcp");
@@ -150,6 +149,88 @@ int crisp_netcfg_bring_up_static(const char *ip, const char *netmask,
     net_parse_ip(d, &cfg.dns);
     progress("Applying static address...");
     return net_cfg(&cfg);
+}
+
+static int is_stock_static(const char *address, const char *gateway)
+{
+    int stock_addr = !address || !address[0] ||
+                     strcmp(address, "10.0.0.2") == 0;
+    int stock_gw = !gateway || !gateway[0] ||
+                   strcmp(gateway, "10.0.0.1") == 0;
+    return stock_addr && stock_gw;
+}
+
+int crisp_netcfg_suggest_static(char *address, char *netmask,
+                                char *gateway, char *dns, int cap)
+{
+    sys_netif_info_t ni;
+    char ipbuf[20], maskbuf[20], gwbuf[20], dnsbuf[20];
+    uint32_t gw = 0, cur = 0, sug;
+
+    if (!address || !netmask || !gateway || !dns || cap < 16)
+        return -1;
+
+    memset(&ni, 0, sizeof(ni));
+    net_info(&ni);
+    if (!ni.gateway) {
+        uint32_t t0;
+        progress("Detecting LAN...");
+        if (net_dhcp_start() == 0) {
+            t0 = get_ticks();
+            for (;;) {
+                int st = (int)sys_call1(SYS_NETDHCP, 1);
+                if (st == 1)
+                    break;
+                if (st < 0)
+                    break;
+                if ((int32_t)(get_ticks() - t0) >= 600)
+                    break;
+                wait_ticks(6);
+            }
+            memset(&ni, 0, sizeof(ni));
+            net_info(&ni);
+        }
+        if (!ni.gateway) {
+            sys_netif_cfg_t down;
+            memset(&down, 0, sizeof(down));
+            net_cfg(&down);
+        }
+    }
+    if (!ni.gateway) {
+        if (!address[0])
+            strncpy(address, "10.0.0.2", (size_t)cap - 1);
+        if (!netmask[0])
+            strncpy(netmask, "255.255.255.0", (size_t)cap - 1);
+        if (!gateway[0])
+            strncpy(gateway, "10.0.0.1", (size_t)cap - 1);
+        if (!dns[0])
+            strncpy(dns, gateway, (size_t)cap - 1);
+        address[cap - 1] = netmask[cap - 1] = gateway[cap - 1] = dns[cap - 1] = '\0';
+        return -1;
+    }
+
+    gw = ni.gateway;
+    cur = ni.ip;
+    sug = (gw & 0xFFFFFF00u) | 250u;
+    if (sug == gw || (cur && sug == cur))
+        sug = (gw & 0xFFFFFF00u) | 249u;
+
+    net_format_ip(sug, ipbuf, sizeof(ipbuf));
+    net_format_ip(ni.netmask ? ni.netmask : 0xFFFFFF00u, maskbuf, sizeof(maskbuf));
+    net_format_ip(gw, gwbuf, sizeof(gwbuf));
+    net_format_ip(ni.dns ? ni.dns : gw, dnsbuf, sizeof(dnsbuf));
+
+    if (is_stock_static(address, gateway) || !address[0]) {
+        strncpy(address, ipbuf, (size_t)cap - 1);
+        address[cap - 1] = '\0';
+    }
+    strncpy(netmask, maskbuf, (size_t)cap - 1);
+    netmask[cap - 1] = '\0';
+    strncpy(gateway, gwbuf, (size_t)cap - 1);
+    gateway[cap - 1] = '\0';
+    strncpy(dns, dnsbuf, (size_t)cap - 1);
+    dns[cap - 1] = '\0';
+    return 0;
 }
 
 static void write_active_wifi(const char *ssid, const char *key)

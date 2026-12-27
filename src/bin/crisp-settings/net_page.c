@@ -319,8 +319,25 @@ static void reload_nets(void)
         g_list.selected = g_list.count ? 0 : -1;
 }
 
+static int adapter_present(void)
+{
+    sys_netif_info_t ni;
+
+    memset(&ni, 0, sizeof(ni));
+    net_info(&ni);
+    return ni.present ? 1 : 0;
+}
+
+static int stock_manual_fields(void)
+{
+    return (strcmp(g_address, "10.0.0.2") == 0 || !g_address[0]) &&
+           (strcmp(g_gateway, "10.0.0.1") == 0 || !g_gateway[0]);
+}
+
 void settings_net_init(void)
 {
+    char path[512], modev[24];
+
     memset(&g_list, 0, sizeof(g_list));
     g_list.selected = 0;
     g_view = NV_MAIN;
@@ -328,6 +345,11 @@ void settings_net_init(void)
     crisp_netcfg_set_progress(progress);
     crisp_netcfg_set_yield(yield_ui);
     g_mode = crisp_netcfg_get_mode();
+    crisp_config_path("network/interfaces", path, sizeof(path));
+    modev[0] = '\0';
+    if (adapter_present() &&
+        (crisp_config_get(path, "mode", modev, sizeof(modev)) != 0 || !modev[0]))
+        crisp_netcfg_set_mode(g_mode);
     load_iface();
     reload_nets();
 }
@@ -342,6 +364,19 @@ static void end_busy(void)
     ui_busy_end();
     reload_nets();
     settings_redraw_parent();
+}
+
+static void apply_manual_suggest(void)
+{
+    if (!stock_manual_fields())
+        return;
+    run_busy("Detecting LAN...");
+    crisp_netcfg_suggest_static(g_address, g_netmask, g_gateway, g_dns,
+                                (int)sizeof(g_address));
+    end_busy();
+    init_tf(&g_tf_ip, g_address, sizeof(g_address));
+    init_tf(&g_tf_gw, g_gateway, sizeof(g_gateway));
+    init_tf(&g_tf_dns, g_dns, sizeof(g_dns));
 }
 
 static void toast_conn(int ok, const char *fail)
@@ -507,6 +542,14 @@ void settings_net_draw(const gfx_rect_t *page)
     net_layout(page, &L);
     auto_on = crisp_netcfg_get_auto();
 
+    memset(&ni, 0, sizeof(ni));
+    net_info(&ni);
+    if (!ni.present) {
+        gfx_draw_header(page->x, page->y + 4, "Network");
+        gfx_draw_bold(page->x, page->y + 28, "No network SCSI detected.");
+        return;
+    }
+
     gfx_draw_header(page->x, page->y + 4,
                     g_mode == CRISP_NETMODE_BLUESCSI_INI ? "Network" :
                     g_view == NV_SCAN ? "Scan Wi-Fi" :
@@ -514,9 +557,6 @@ void settings_net_draw(const gfx_rect_t *page)
 
     draw_mode_radio(&L.rb_dhcp, "DHCP Wi-Fi", CRISP_NETMODE_DHCP_WIFI);
     draw_mode_radio(&L.rb_bs, "bluescsi.ini", CRISP_NETMODE_BLUESCSI_INI);
-
-    memset(&ni, 0, sizeof(ni));
-    net_info(&ni);
 
     if (g_mode == CRISP_NETMODE_BLUESCSI_INI) {
         int bs_manual = (strcmp(g_method, "static") == 0);
@@ -647,6 +687,8 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
 
     if (!page || !ev)
         return 0;
+    if (!adapter_present())
+        return 0;
     net_layout(page, &L);
 
     /* Mode radio toggle */
@@ -734,6 +776,7 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
         }
         if (hit(&L.rb_bs_manual, ev->x, ev->y)) {
             if (!bs_manual) {
+                apply_manual_suggest();
                 strcpy(g_method, "static");
                 save_iface();
                 sync_bs_focus();

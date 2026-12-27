@@ -69,11 +69,11 @@ DaynaPORT SCSI/Link is the shared path for Snow NAT and BlueSCSI v2 Wi-Fi. Setti
 
 1. `make`, then open one of the `emu/*.snoww` workspaces (Ethernet is attached on SCSI ID 4).
 2. After login the shell runs `net up --auto` when `auto=up` in `~/.config/network/interfaces`. If **Start desktop at boot** is on, the TTY is skipped and the desktop runs auto-connect after it paints, then toasts the result.
-3. Check with `net`, `ping 10.0.0.1`, `nslookup example.com`, and `nc example.com 80`. Settings → Network and `crisp-network` can scan, join, save, disconnect, and reconnect.
+3. Check with `net`, `ping 10.0.0.1`, `nslookup example.com`, and `nc example.com 80`. Settings → Network and `crisp-network` can scan, join, save, disconnect, and reconnect. With no saved mode, Snow Ethernet defaults to DHCP Wi-Fi. If no DaynaPORT adapter is attached, Settings → Network shows `No network SCSI detected.`
 4. Snow NAT answers ICMP on the gateway `10.0.0.1`. Use that as the emulator ping target.
 
 **BlueSCSI v2**
 
 1. Use DaynaPORT/network firmware. Put the network SCSI ID on a free slot that does not collide with the ID 0 / ID 2 disks.
-2. Join Wi-Fi in `bluescsi.ini` (`WiFiSSID` / password) or from the Mac with Settings → Network or `crisp-network` (scan, saved networks, add/delete, disconnect/reconnect). `net wifi scan` / `net wifi join` still work. Active join is saved in `~/.config/network/wifi`; the saved list is `~/.config/network/networks`.
-3. `net up`, then `ping` the LAN gateway or an internet host. `crisp-hwtest --all` records PASS/FAIL/SKIP, including Wi-Fi association on BlueSCSI and SKIP in Snow.
+2. Join Wi-Fi in `bluescsi.ini` (`WiFiSSID` / password) or from the Mac with Settings → Network or `crisp-network` (scan, saved networks, add/delete, disconnect/reconnect). `net wifi scan` / `net wifi join` still work. Active join is saved in `~/.config/network/wifi`; the saved list is `~/.config/network/networks`. If BlueSCSI is already associated and no mode is saved, Crisp defaults to bluescsi.ini + DHCP and auto-connects. Otherwise it defaults to DHCP Wi-Fi.
+3. `net up`, then `ping` the LAN gateway or an internet host. `crisp-hwtest --all` records PASS/FAIL/SKIP, including Wi-Fi association on BlueSCSI and SKIP in Snow. BlueSCSI cannot report the LAN subnet; switching Settings → Network to Manual IP fills Router/DNS from the live DHCP lease (or a short DHCP probe) and suggests host `.250` on that subnet.

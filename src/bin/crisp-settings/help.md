@@ -8,7 +8,7 @@
 
 - User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. `Cmd-Q` still returns to the shell.
 
-- Network: live adapter, link, IP, gateway, DNS, and Wi-Fi status. Scan and join Wi-Fi, manage saved networks, Connect / Disconnect / Reconnect, toggle auto-connect on boot, and edit DHCP or static interface settings. Config stays in `~/.config/network/`.
+- Network: live adapter, link, IP, gateway, DNS, and Wi-Fi status. If no DaynaPORT adapter is present, the page shows `No network SCSI detected.` Otherwise choose DHCP Wi-Fi or bluescsi.ini. Associated BlueSCSI with no saved mode defaults to bluescsi.ini + DHCP; otherwise the default is DHCP Wi-Fi. bluescsi.ini supports DHCP or Manual IP. Manual IP fills Router and DNS from the live DHCP lease and suggests `.250` on that subnet. Scan and join Wi-Fi, manage saved networks, Connect / Disconnect / Reconnect, toggle auto-connect on boot, and edit interface settings. Config stays in `~/.config/network/`.
 
 - File menu: Close (`Cmd-W`). Click the title-bar arrow to hide or show the menu strip.
 

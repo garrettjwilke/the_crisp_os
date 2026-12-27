@@ -27,6 +27,8 @@ int  crisp_netcfg_get_mode(void);
 void crisp_netcfg_set_mode(int mode);
 int  crisp_netcfg_bring_up_static(const char *ip, const char *netmask,
                                   const char *router, const char *dns);
+int  crisp_netcfg_suggest_static(char *address, char *netmask,
+                                 char *gateway, char *dns, int cap);
 
 void crisp_netcfg_load(crisp_netcfg_net_t *nets, int *nnets, int *active);
 void crisp_netcfg_save(const crisp_netcfg_net_t *nets, int nnets, int active);

@@ -18,17 +18,33 @@ static void ensure_defaults(void)
     crisp_config_path("network", dir, sizeof(dir));
     crisp_config_mkdirs(dir);
 
-    char tmp[16];
+    char tmp[16], modev[24], method[16];
     if (crisp_config_get(iface, "iface", tmp, sizeof(tmp)) != 0) {
-        crisp_config_write(iface,
+        int mode = crisp_netcfg_get_mode();
+        char body[256];
+        snprintf(body, sizeof(body),
             "# the crisp network interface config\n"
             "iface=dp0\n"
+            "mode=%s\n"
             "method=dhcp\n"
             "address=10.0.0.2\n"
             "netmask=255.0.0.0\n"
             "gateway=10.0.0.1\n"
             "dns=10.0.0.1\n"
-            "auto=up\n");
+            "auto=up\n",
+            mode == CRISP_NETMODE_BLUESCSI_INI ? "bluescsi_ini" : "dhcp_wifi");
+        crisp_config_write(iface, body);
+    } else {
+        modev[0] = '\0';
+        if (crisp_config_get(iface, "mode", modev, sizeof(modev)) != 0 || !modev[0]) {
+            int mode = crisp_netcfg_get_mode();
+            crisp_config_set(iface, "mode",
+                mode == CRISP_NETMODE_BLUESCSI_INI ? "bluescsi_ini" : "dhcp_wifi");
+            method[0] = '\0';
+            if (crisp_config_get(iface, "method", method, sizeof(method)) != 0 ||
+                strcmp(method, "static") != 0)
+                crisp_config_set(iface, "method", "dhcp");
+        }
     }
     if (crisp_config_get(wifi, "ssid", tmp, sizeof(tmp)) != 0) {
         crisp_config_write(wifi,
