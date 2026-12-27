@@ -101,6 +101,9 @@ uint32_t *proc_yield_sched(uint32_t *cur_sp)
     next->state = PROC_RUNNING;
     next->quantum = PROC_QUANTUM;
     g_current = next;
+    /* Detached exits stay zombies until reaped. Do that here so their
+     * image/stack/heap return immediately, without waiting for the next spawn. */
+    proc_reap_zombies();
     return next->sp;
 }
 
@@ -254,7 +257,8 @@ static void proc_reap(proc_t *p)
 void proc_reap_zombies(void)
 {
     for (int i = 1; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_ZOMBIE && g_procs[i].detached)
+        if (g_procs[i].state == PROC_ZOMBIE && g_procs[i].detached &&
+            &g_procs[i] != g_current)
             proc_reap(&g_procs[i]);
     }
 }
