@@ -804,7 +804,7 @@ int main(int argc, char **argv)
            (unsigned long)(get_free_ram() / 1024UL),
            bsz ? OTA_BOOT_PATH : "none",
            (unsigned long)(bsz / 1024UL));
-    puts("  Host : python3 scripts/crisp-ota.py app <name> | os");
+    puts("  Host : python3 scripts/crisp-ota.py app <name> | apps | os | update");
     puts("  Waiting for updates (press Ctrl-C to stop)...");
 
     for (;;) {

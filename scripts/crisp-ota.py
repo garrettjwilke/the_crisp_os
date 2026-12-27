@@ -10,7 +10,9 @@ Examples:
     python3 scripts/crisp-ota.py status
     python3 scripts/crisp-ota.py app crisp-terminal --build
     python3 scripts/crisp-ota.py app mytool --bin ./mytool --dest /apps/bin
+    python3 scripts/crisp-ota.py apps --build
     python3 scripts/crisp-ota.py os --build
+    python3 scripts/crisp-ota.py update --build
     python3 scripts/crisp-ota.py os --kernel-only
 """
 import argparse
@@ -380,7 +382,8 @@ def trim_boot_image(image_bytes):
 
 def cmd_app(args):
     if args.build:
-        run_make("os")
+        dest_dir = args.dest.rstrip("/") or "/bin"
+        run_make("apps" if dest_dir.startswith("/apps") else "os")
 
     name = args.name
     dest_dir = args.dest.rstrip("/") or "/bin"
@@ -391,22 +394,26 @@ def cmd_app(args):
             sys.exit(f"ERROR: binary not found: {args.bin}")
         uploads.append((f"{dest_dir}/{name}", args.bin))
     else:
-        b68k = os.path.join(REPO_ROOT, "build", "obj_68000", "bin", name)
-        b020 = os.path.join(REPO_ROOT, "build", "obj_68020", "bin", name)
+        bin_dir = "apps_bin" if dest_dir.startswith("/apps") else "bin"
+        b68k = os.path.join(REPO_ROOT, "build", "obj_68000", bin_dir, name)
+        b020 = os.path.join(REPO_ROOT, "build", "obj_68020", bin_dir, name)
         if not os.path.isfile(b68k) and not os.path.isfile(b020):
             sys.exit(
-                f"ERROR: built binary for '{name}' not found in build/obj_68000/bin or build/obj_68020/bin.\n"
+                f"ERROR: built binary for '{name}' not found in build/obj_68000/{bin_dir} "
+                f"or build/obj_68020/{bin_dir}.\n"
                 "Pass --build or --bin <path>."
             )
         if os.path.isfile(b68k):
             uploads.append((f"{dest_dir}/{name}", b68k))
-        if not args.no_68020 and dest_dir == "/bin" and os.path.isfile(b020):
-            uploads.append((f"/bin020/{name}", b020))
+        if not args.no_68020 and dest_dir in ("/bin", "/apps/bin") and os.path.isfile(b020):
+            dest020 = "/apps/bin020" if dest_dir == "/apps/bin" else "/bin020"
+            uploads.append((f"{dest020}/{name}", b020))
 
     if not args.no_help:
         hpath = find_help_file(name)
         if hpath:
-            uploads.append((f"/etc/help/{name}.md", hpath))
+            help_dest = "/apps/etc/help" if dest_dir.startswith("/apps") else "/etc/help"
+            uploads.append((f"{help_dest}/{name}.md", hpath))
 
     host = resolve_host(args.host, args.port)
     t_total = time.monotonic()
@@ -434,21 +441,31 @@ def cmd_app(args):
     return 0
 
 
+def walk_local_files(local_root, remote_root, app_from_basename=False):
+    """Return (remote_path, local_path, app_name_or_None) for every file under local_root."""
+    files = []
+    if not os.path.isdir(local_root):
+        return files
+    for dirpath, dirnames, filenames in os.walk(local_root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            if not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, local_root).replace(os.sep, "/")
+            remote = remote_root.rstrip("/") + "/" + rel
+            app_name = name if app_from_basename else None
+            files.append((remote, full, app_name))
+    return files
+
+
 def collect_os_files():
     """Return list of (remote_path, local_path, app_name_or_None) for /bin, /bin020, /etc/help."""
     files = []
-    bin68k = os.path.join(REPO_ROOT, "build", "obj_68000", "bin")
-    bin020 = os.path.join(REPO_ROOT, "build", "obj_68020", "bin")
-    if os.path.isdir(bin68k):
-        for name in sorted(os.listdir(bin68k)):
-            full = os.path.join(bin68k, name)
-            if os.path.isfile(full):
-                files.append((f"/bin/{name}", full, name))
-    if os.path.isdir(bin020):
-        for name in sorted(os.listdir(bin020)):
-            full = os.path.join(bin020, name)
-            if os.path.isfile(full):
-                files.append((f"/bin020/{name}", full, name))
+    files.extend(walk_local_files(
+        os.path.join(REPO_ROOT, "build", "obj_68000", "bin"), "/bin", True))
+    files.extend(walk_local_files(
+        os.path.join(REPO_ROOT, "build", "obj_68020", "bin"), "/bin020", True))
 
     seen_help = set()
     docs_help = os.path.join(REPO_ROOT, "docs", "help")
@@ -473,9 +490,149 @@ def collect_os_files():
     return files
 
 
-def cmd_os(args):
+def collect_apps_files():
+    """Return apps-disk files for /apps/bin, /apps/bin020, help, and the TCC SDK."""
+    files = []
+    files.extend(walk_local_files(
+        os.path.join(REPO_ROOT, "build", "obj_68000", "apps_bin"), "/apps/bin", True))
+    files.extend(walk_local_files(
+        os.path.join(REPO_ROOT, "build", "obj_68020", "apps_bin"), "/apps/bin020", True))
+
+    seen_help = set()
+    for help_root in (
+        os.path.join(REPO_ROOT, "src", "apps"),
+        os.path.join(REPO_ROOT, "ports"),
+    ):
+        if not os.path.isdir(help_root):
+            continue
+        for name in sorted(os.listdir(help_root)):
+            hp = os.path.join(help_root, name, "help.md")
+            fn = f"{name}.md"
+            if os.path.isfile(hp) and fn not in seen_help:
+                files.append((f"/apps/etc/help/{fn}", hp, None))
+                seen_help.add(fn)
+
+    sdk_root = os.path.join(REPO_ROOT, "build", "sdk_root")
+    sdk_usr = os.path.join(sdk_root, "usr")
+    if os.path.isdir(sdk_usr):
+        files.extend(walk_local_files(sdk_usr, "/apps/usr", False))
+    else:
+        files.extend(walk_local_files(
+            os.path.join(REPO_ROOT, "src", "api", "include"), "/apps/usr/include", False))
+        tcc_inc = os.path.join(REPO_ROOT, "ports", "tcc", "include")
+        files.extend(walk_local_files(tcc_inc, "/apps/usr/include", False))
+        extras = [
+            (os.path.join(REPO_ROOT, "src", "api", "crisp_user.h"),
+             "/apps/usr/include/crisp_user.h"),
+            (os.path.join(REPO_ROOT, "src", "kernel", "include", "crisp_api.h"),
+             "/apps/usr/include/crisp_api.h"),
+            (os.path.join(REPO_ROOT, "src", "kernel", "include", "syscall.h"),
+             "/apps/usr/include/syscall.h"),
+            (os.path.join(REPO_ROOT, "build", "obj_68000", "src", "api", "crt0.o"),
+             "/apps/usr/lib/crt0.o"),
+            (os.path.join(REPO_ROOT, "build", "obj_68000", "libcrisp.a"),
+             "/apps/usr/lib/libcrisp.a"),
+        ]
+        for local_path, remote_path in extras:
+            if os.path.isfile(local_path):
+                files.append((remote_path, local_path, None))
+    return files
+
+
+def apps_disk_mounted(cli):
+    raw = cli.get_file("/etc/mounts")
+    if raw is None:
+        return False
+    for line in raw.decode("ascii", errors="ignore").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "/apps":
+            return True
+    return False
+
+
+def diff_files(cli, files, manifest, new_manifest, label):
+    """Compare local files to the target manifest or live CRCs. Return changed uploads."""
+    changed = []
+    t_diff = time.monotonic()
+    if manifest is not None:
+        for remote_path, local_path, app_name in files:
+            data = open(local_path, "rb").read()
+            local_crc = crc32_bytes(data)
+            new_manifest[remote_path] = (len(data), local_crc)
+            if manifest.get(remote_path) == (len(data), local_crc):
+                continue
+            changed.append((remote_path, data, app_name))
+        print(
+            f"  Checked {len(files)} {label} files via manifest in "
+            f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
+        )
+    else:
+        print(f"  No manifest on target yet; scanning {len(files)} {label} files...")
+        for remote_path, local_path, app_name in files:
+            data = open(local_path, "rb").read()
+            local_crc = crc32_bytes(data)
+            new_manifest[remote_path] = (len(data), local_crc)
+            remote = cli.stat_crc(remote_path)
+            if remote is not None and remote[0] == len(data) and remote[1] == local_crc:
+                continue
+            changed.append((remote_path, data, app_name))
+        print(
+            f"  Scanned {len(files)} {label} files in "
+            f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
+        )
+    return changed
+
+
+def upload_changed(cli, changed, label):
+    if not changed:
+        print(f"  All {label} files are already up to date.")
+        return
+    print(f"  Uploading {len(changed)} changed {label} file(s)...")
+    stopped_apps = set()
+    for remote_path, data, app_name in changed:
+        if app_name and app_name not in stopped_apps:
+            killed = cli.stop_app(app_name)
+            if killed:
+                print(f"  Stopped {killed} running instance(s) of '{app_name}'.")
+            stopped_apps.add(app_name)
+        gui = is_crisp_gui_binary(data)
+        crc = cli.put_file(remote_path, data, gui_app=gui, progress_label=remote_path)
+        print(f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x})")
+
+
+def require_apps_disk(cli, files):
+    if not files:
+        sys.exit("ERROR: no apps disk files found. Run 'make apps' or pass --build.")
+    if not apps_disk_mounted(cli):
+        sys.exit("ERROR: /apps is not mounted. Attach HD10_the_crisp_apps.hda on SCSI ID 1.")
+
+
+def cmd_apps(args):
     if args.build:
-        run_make("os")
+        run_make("apps")
+    files = collect_apps_files()
+    host = resolve_host(args.host, args.port)
+    t_total = time.monotonic()
+    print(f"Updating apps disk on {host}:{args.port}...")
+    with OtaClient(host, args.port, timeout=60.0) as cli:
+        require_apps_disk(cli, files)
+        manifest = cli.load_manifest()
+        new_manifest = dict(manifest) if manifest is not None else {}
+        changed = diff_files(cli, files, manifest, new_manifest, "apps")
+        upload_changed(cli, changed, "apps")
+        if new_manifest != manifest:
+            cli.save_manifest(new_manifest)
+    print(f"Done: apps disk updated in {time.monotonic() - t_total:.2f}s.")
+    return 0
+
+
+def cmd_os(args):
+    include_apps = not args.kernel_only and not args.os_only
+    if args.build:
+        run_make(None if include_apps else "os")
 
     dsk_path = args.image or os.path.join(REPO_ROOT, "build", "the_crisp_os.dsk")
     if not os.path.isfile(dsk_path):
@@ -496,54 +653,21 @@ def cmd_os(args):
         if inf["boot_size"] == 0:
             sys.exit("ERROR: Target does not expose /dev/boot (flash an image with /dev/boot support first).")
 
-        t_diff = time.monotonic()
         manifest = cli.load_manifest()
         new_manifest = dict(manifest) if manifest is not None else {}
 
+        if include_apps:
+            apps_files = collect_apps_files()
+            require_apps_disk(cli, apps_files)
+            print("  Updating apps disk first...")
+            changed = diff_files(cli, apps_files, manifest, new_manifest, "apps")
+            upload_changed(cli, changed, "apps")
+
         if not args.kernel_only:
             files = collect_os_files()
-            changed = []
-            if manifest is not None:
-                for remote_path, local_path, app_name in files:
-                    data = open(local_path, "rb").read()
-                    local_crc = crc32_bytes(data)
-                    new_manifest[remote_path] = (len(data), local_crc)
-                    if manifest.get(remote_path) == (len(data), local_crc):
-                        continue
-                    changed.append((remote_path, data, app_name))
-                print(
-                    f"  Checked {len(files)} rootfs files via manifest in "
-                    f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
-                )
-            else:
-                print(f"  No manifest on target yet; scanning {len(files)} rootfs files...")
-                for remote_path, local_path, app_name in files:
-                    data = open(local_path, "rb").read()
-                    local_crc = crc32_bytes(data)
-                    new_manifest[remote_path] = (len(data), local_crc)
-                    remote = cli.stat_crc(remote_path)
-                    if remote is not None and remote[0] == len(data) and remote[1] == local_crc:
-                        continue
-                    changed.append((remote_path, data, app_name))
-                print(
-                    f"  Scanned {len(files)} rootfs files in "
-                    f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
-                )
-
-            if changed:
-                print(f"  Uploading {len(changed)} changed file(s)...")
-                stopped_apps = set()
-                for remote_path, data, app_name in changed:
-                    if app_name and app_name not in stopped_apps:
-                        killed = cli.stop_app(app_name)
-                        if killed:
-                            print(f"  Stopped {killed} running instance(s) of '{app_name}'.")
-                        stopped_apps.add(app_name)
-                    gui = is_crisp_gui_binary(data)
-                    crc = cli.put_file(remote_path, data, gui_app=gui, progress_label=remote_path)
-                    print(f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x})")
-            else:
-                print("  All rootfs binaries and help pages are already up to date.")
+            print("  Updating OS rootfs...")
+            changed = diff_files(cli, files, manifest, new_manifest, "rootfs")
+            upload_changed(cli, changed, "rootfs")
 
         boot_entry = (len(full_boot_bytes), full_boot_crc)
         need_boot = (
@@ -609,18 +733,32 @@ def build_parser():
     p_app.add_argument("name", help="App name (e.g. crisp-terminal, net, mytool)")
     p_app.add_argument("--bin", default=None, help="Custom binary file path to upload")
     p_app.add_argument("--dest", default="/bin", help="Destination directory on Mac (default /bin)")
-    p_app.add_argument("--build", action="store_true", help="Run 'make os' before uploading")
+    p_app.add_argument("--build", action="store_true", help="Run 'make os' or 'make apps' before uploading")
     p_app.add_argument("--no-68020", action="store_true", help="Skip /bin020/<name> upload")
     p_app.add_argument("--no-help", action="store_true", help="Skip /etc/help/<name>.md upload")
     p_app.set_defaults(func=cmd_app)
 
-    p_os = sub.add_parser("os", help="Update the crisp OS (changed files + boot/kernel + reboot)")
-    p_os.add_argument("--kernel-only", action="store_true", help="Only flash /dev/boot, skip rootfs diff")
+    p_apps = sub.add_parser("apps", help="Update the apps disk (/apps) without flashing the OS")
+    p_apps.add_argument("--build", action="store_true", help="Run 'make apps' before uploading")
+    p_apps.set_defaults(func=cmd_apps)
+
+    p_os = sub.add_parser("os", help="Update apps disk, then OS rootfs/boot, then reboot")
+    p_os.add_argument("--kernel-only", action="store_true", help="Only flash /dev/boot, skip apps and rootfs")
+    p_os.add_argument("--os-only", action="store_true", help="Skip the apps disk and update only HD00")
     p_os.add_argument("--force-boot", action="store_true", help="Always flash /dev/boot even if unchanged")
     p_os.add_argument("--image", default=None, help="Custom boot .dsk path (default build/the_crisp_os.dsk)")
-    p_os.add_argument("--build", action="store_true", help="Run 'make os' before uploading")
+    p_os.add_argument("--build", action="store_true", help="Run 'make' (or 'make os' with --os-only/--kernel-only)")
     p_os.add_argument("--no-reboot", action="store_true", help="Flash without rebooting")
     p_os.set_defaults(func=cmd_os)
+
+    p_upd = sub.add_parser("update", help="Same as os: apps first, then OS, then reboot")
+    p_upd.add_argument("--kernel-only", action="store_true", help="Only flash /dev/boot, skip apps and rootfs")
+    p_upd.add_argument("--os-only", action="store_true", help="Skip the apps disk and update only HD00")
+    p_upd.add_argument("--force-boot", action="store_true", help="Always flash /dev/boot even if unchanged")
+    p_upd.add_argument("--image", default=None, help="Custom boot .dsk path (default build/the_crisp_os.dsk)")
+    p_upd.add_argument("--build", action="store_true", help="Run 'make' (or 'make os' with --os-only/--kernel-only)")
+    p_upd.add_argument("--no-reboot", action="store_true", help="Flash without rebooting")
+    p_upd.set_defaults(func=cmd_os)
 
     p_reb = sub.add_parser("reboot", help="Reboot the Macintosh")
     p_reb.set_defaults(func=cmd_reboot)
