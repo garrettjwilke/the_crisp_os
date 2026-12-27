@@ -5136,6 +5136,28 @@ void ui_post_key(uint16_t key)
     if (menu_try_accel(key, kbd_mods()))
         return;
 
+    /* Cmd-Q quits the focused app. Desktop chrome keeps the shortcut unused
+     * so the corner panel can own leaving the desktop. */
+    {
+        uint16_t mods = kbd_mods();
+        uint16_t k = key;
+        ui_win_t *fw;
+
+        if (k >= 'A' && k <= 'Z')
+            k = (uint16_t)(k - 'A' + 'a');
+        fw = win_get(g_active_win);
+        if ((mods & UI_MOD_CMD) && k == 'q' && fw && fw->pid != g_owner &&
+            fw->type != UI_WIN_DESKTOP) {
+            kmemset(&ev, 0, sizeof(ev));
+            ev.type = UI_EV_CLOSE;
+            ev.win = (uint16_t)g_active_win;
+            ev.x = mouse_x();
+            ev.y = mouse_y();
+            ev_push(&ev);
+            return;
+        }
+    }
+
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_KEY;
     ev.win = (uint16_t)g_active_win;

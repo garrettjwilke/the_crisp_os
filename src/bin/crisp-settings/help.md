@@ -8,9 +8,11 @@
 
 - Themes: pick a preset, or edit patterns and fonts. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
 
-- Status Panel: choose the screen corner, shortcut, whether to show the corner mark, and the mark size. Big is 16x16 (default); Small is 8x8. Click the corner to open the panel.
+- Dock: Smart auto-hide hides the dock until the pointer reaches the bottom-center band. Hide dock when maximized does the same while any window is maximized. Fullscreen always autohides the dock, even when those options are off.
 
-- User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. `Cmd-Q` still returns to the shell.
+- Status Panel: choose the screen corner, shortcut, whether to show the corner mark, and the mark size. Big is 16x16 (default); Small is 8x8. Click the corner to open the panel. The panel footer has **TTY shell**, **Reboot**, and **Shut Down**.
+
+- User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. Use **TTY shell** in the corner panel to return to the shell.
 
 - Network: live adapter, link, IP, gateway, DNS, and Wi-Fi status. If no DaynaPORT adapter is present, the page shows `No network SCSI detected.` Otherwise choose DHCP Wi-Fi or bluescsi.ini. Associated BlueSCSI with no saved mode defaults to bluescsi.ini + DHCP; otherwise the default is DHCP Wi-Fi. bluescsi.ini supports DHCP or Manual IP. Manual IP fills Router and DNS from the live DHCP lease and suggests `.250` on that subnet. Scan and join Wi-Fi, manage saved networks, Connect / Disconnect / Reconnect, toggle auto-connect on boot, and edit interface settings. Config stays in `~/.config/network/`.
 

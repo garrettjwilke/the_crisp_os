@@ -49,11 +49,13 @@ static int g_dock_hidden;
 static int g_away_ms;
 static int g_watch_on;
 static int g_any_max;
+static int g_any_fs;
 
 static int dock_should_autohide(void)
 {
     return g_prefs.dock_autohide ||
-           (g_prefs.dock_hide_on_max && g_any_max);
+           (g_prefs.dock_hide_on_max && g_any_max) ||
+           g_any_fs;
 }
 
 static int dock_reveal_zone(int x, int y)
@@ -363,12 +365,15 @@ static void dock_sync(void)
         n = 0;
     g_run_sig = session_sig(wins, n);
     g_any_max = 0;
+    g_any_fs = 0;
     for (i = 0; i < n; i++) {
         int slot;
         char path[CRISP_APP_PATH];
         if (!wins[i].minimized) {
             if (wins[i].state_flags & UI_WINFO_MAXIMIZED)
                 g_any_max = 1;
+            if (wins[i].state_flags & UI_WINFO_FULLSCREEN)
+                g_any_fs = 1;
         }
         if (!wins[i].app[0])
             continue;
@@ -411,7 +416,7 @@ static void dock_sync(void)
     if (g_held >= g_nents)
         g_held = HOT_NONE;
     if (g_dock > 0 && !g_edit) {
-        int force_hide = g_prefs.dock_hide_on_max && g_any_max;
+        int force_hide = (g_prefs.dock_hide_on_max && g_any_max) || g_any_fs;
         if (force_hide && !g_dock_hidden) {
             g_dock_hidden = 1;
             g_away_ms = 0;

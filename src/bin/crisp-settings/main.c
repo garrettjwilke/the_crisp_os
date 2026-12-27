@@ -1066,7 +1066,7 @@ int main(int argc, char **argv)
                 int k = (int)ev.key;
                 if (k >= 'A' && k <= 'Z')
                     k += 'a' - 'A';
-                if (k != ' ' && k != 'q') {
+                if (k != ' ') {
                     g_prefs.panel_hotkey = k;
                     save_prefs();
                 }

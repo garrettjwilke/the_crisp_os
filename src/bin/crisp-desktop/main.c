@@ -629,7 +629,7 @@ int main(int argc, char **argv)
         puts("desktop - the crisp desktop shell");
         puts("  desktop          start the desktop");
         puts("  Cmd-Space        app launcher");
-        puts("  Cmd-Q            quit to the text console");
+        puts("  Cmd-Q            quit the focused app");
         puts("  Disk/Home/Trash  click to select, double-click to open");
         return 0;
     }
@@ -658,7 +658,6 @@ int main(int argc, char **argv)
     ui_hotkey_register(' ', UI_MOD_CMD);
     ui_hotkey_register(' ', UI_MOD_CTRL);
     ui_hotkey_register(' ', UI_MOD_CMD | UI_MOD_CTRL);
-    ui_hotkey_register('q', UI_MOD_CMD);
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
     ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
@@ -673,8 +672,6 @@ int main(int argc, char **argv)
                 launch_toggle();
             } else if (g_panel_hotkey_reg > 0 && ev.key == (uint16_t)g_panel_hotkey_reg) {
                 panel_toggle();
-            } else if (ev.key == 'q' || ev.key == 'Q') {
-                g_quit = 1;
             }
             continue;
         }
@@ -730,9 +727,6 @@ int main(int argc, char **argv)
         }
         if (ev.win == (uint16_t)g_desk)
             desk_event(&ev);
-        if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
-            (ev.key == 'q' || ev.key == 'Q'))
-            g_quit = 1;
     }
 
     apps_popup_close();
@@ -740,7 +734,7 @@ int main(int argc, char **argv)
     panel_close();
     panel_nub_close();
     launch_close();
-    /* Intentional Cmd-Q: close open GUI apps so none remain orphaned on console */
+    /* Leaving the desktop: close open GUI apps so none remain orphaned on console */
     {
         ui_win_info_t wins[16];
         int nw = ui_session_list(wins, 16);

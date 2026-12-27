@@ -651,17 +651,23 @@ static void tabs_rect(const gfx_rect_t *c, gfx_rect_t *r)
     r->h = 18;
 }
 
-static void footer_rects(const gfx_rect_t *c, gfx_rect_t *reboot_r, gfx_rect_t *power_r)
+static void footer_rects(const gfx_rect_t *c, gfx_rect_t *quit_r,
+                         gfx_rect_t *reboot_r, gfx_rect_t *power_r)
 {
-    int bw = (c->w - 16 - 6) / 2;
+    int bw = (c->w - 16 - 12) / 3;
     int y = c->h - 22;
 
-    reboot_r->x = 8;
+    quit_r->x = 8;
+    quit_r->y = (int16_t)y;
+    quit_r->w = (int16_t)bw;
+    quit_r->h = 18;
+
+    reboot_r->x = (int16_t)(8 + bw + 6);
     reboot_r->y = (int16_t)y;
     reboot_r->w = (int16_t)bw;
     reboot_r->h = 18;
 
-    power_r->x = (int16_t)(8 + bw + 6);
+    power_r->x = (int16_t)(8 + 2 * (bw + 6));
     power_r->y = (int16_t)y;
     power_r->w = (int16_t)(c->w - 8 - power_r->x);
     power_r->h = 18;
@@ -859,7 +865,7 @@ static void draw_apps_tab(const gfx_rect_t *c)
 
 void panel_draw(void)
 {
-    gfx_rect_t c, cfg_r, close_r, tr, badge, reboot_r, power_r;
+    gfx_rect_t c, cfg_r, close_r, tr, badge, quit_r, reboot_r, power_r;
 
     if (g_panel <= 0)
         return;
@@ -924,7 +930,8 @@ void panel_draw(void)
 
         /* Persistent Power Footer */
         gfx_hline(4, c.h - 27, c.w - 8);
-        footer_rects(&c, &reboot_r, &power_r);
+        footer_rects(&c, &quit_r, &reboot_r, &power_r);
+        ui_draw_button(&quit_r, "TTY shell", 0);
         ui_draw_button(&reboot_r, "Reboot", 0);
         ui_draw_button(&power_r, "Shut Down", 0);
     } while (ui_win_more_draw(g_panel));
@@ -1059,7 +1066,7 @@ void panel_event(const ui_event_t *ev)
     }
 
     if (ev->type == UI_EV_MOUSE_UP) {
-        gfx_rect_t reboot_r, power_r;
+        gfx_rect_t quit_r, reboot_r, power_r;
         header_rects(&c, &cfg_r, &close_r);
         if (gfx_rect_contains(&close_r, ev->x, ev->y)) {
             panel_close();
@@ -1084,7 +1091,12 @@ void panel_event(const ui_event_t *ev)
                 return;
             }
         }
-        footer_rects(&c, &reboot_r, &power_r);
+        footer_rects(&c, &quit_r, &reboot_r, &power_r);
+        if (gfx_rect_contains(&quit_r, ev->x, ev->y)) {
+            panel_close();
+            g_quit = 1;
+            return;
+        }
         if (gfx_rect_contains(&reboot_r, ev->x, ev->y)) {
             panel_request_power(UI_POWER_REBOOT);
             return;

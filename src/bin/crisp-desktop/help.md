@@ -13,10 +13,12 @@
 - Open the app launcher:
 `Cmd-Space`
 
-- Quit the desktop and return to the shell:
+- Quit the focused app:
 `Cmd-Q`
 
-- The dock sits at the bottom center and grows with the number of pinned and running apps. Hover an icon to see its name. Dock icons launch or raise apps. Terminal, Files, Editor, and Settings are pinned by default. GUI Lab stays in the launcher. Fullscreen apps leave the dock and corner button usable, and other apps can open and come to the front while an app stays fullscreen. When the dock is hidden, move the pointer to the bottom-center band of the screen to show it.
+- Return to the TTY shell from the corner panel **TTY shell** button, to the left of **Reboot** and **Shut Down**.
+
+- The dock sits at the bottom center and grows with the number of pinned and running apps. Hover an icon to see its name. Dock icons launch or raise apps. Terminal, Files, Editor, and Settings are pinned by default. GUI Lab stays in the launcher. Fullscreen always autohides the dock, even when Smart auto-hide and Hide dock when maximized are off. Other apps can still open and come to the front while an app stays fullscreen. When the dock is hidden, move the pointer to the bottom-center band of the screen to show it. The corner button stays usable in fullscreen.
 
 - Click Edit on the dock label strip to change pins. Select an icon, drag it to a new slot or use Move Left / Move Right, and Remove to unpin it. Click + to add an app. Save keeps the new pins; Cancel leaves them unchanged.
 
