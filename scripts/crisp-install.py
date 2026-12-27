@@ -15,6 +15,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 from mkcrispfs import BLOCK_SIZE, S_IFDIR, S_IFREG, CrispFSBuilder  # noqa: E402
 
+S_IFLNK = 0xA000
+S_IFMT = 0xF000
+
 
 class CrispFSEditor:
     """In-place non-destructive CRSPFS02 editor with block reclaim on overwrite."""
@@ -358,11 +361,15 @@ class CrispFSEditor:
         name = parts[-1]
         ino, _ = self._dir_lookup(parent, name)
         if ino:
-            if self._read_file_bytes(ino) == data:
-                return False
             in_d = self._read_inode(ino)
-            self._free_file_blocks(in_d)
-        else:
+            if (in_d['mode'] & S_IFMT) == S_IFREG and self._read_file_bytes(ino) == data:
+                return False
+            if (in_d['mode'] & S_IFMT) != S_IFREG:
+                self.unlink_file(dst_path)
+                ino = 0
+            else:
+                self._free_file_blocks(in_d)
+        if not ino:
             ino = self._alloc_inode()
             in_d = {
                 'mode': S_IFREG | 0o644,
@@ -377,6 +384,41 @@ class CrispFSEditor:
             self._write_inode(ino, in_d)
             self._dir_add(parent, name, ino, 1)
 
+        in_d['size'] = len(data)
+        for lblk in range((len(data) + 511) // 512):
+            pblk = self._inode_get_block(in_d, lblk, allocate=True)
+            chunk = data[lblk * 512:(lblk + 1) * 512]
+            base = pblk * BLOCK_SIZE
+            self.img[base:base + len(chunk)] = chunk
+            if len(chunk) < BLOCK_SIZE:
+                self.img[base + len(chunk):base + BLOCK_SIZE] = b'\0' * (BLOCK_SIZE - len(chunk))
+        self._write_inode(ino, in_d)
+        return True
+
+    def upsert_symlink(self, dst_path, target):
+        parts = [p for p in dst_path.split('/') if p]
+        parent = self.mkdir_p('/'.join(parts[:-1]))
+        name = parts[-1]
+        data = target.encode('ascii')
+        ino, _ = self._dir_lookup(parent, name)
+        if ino:
+            in_d = self._read_inode(ino)
+            if (in_d['mode'] & S_IFMT) == S_IFLNK and self._read_file_bytes(ino) == data:
+                return False
+            self.unlink_file(dst_path)
+        ino = self._alloc_inode()
+        in_d = {
+            'mode': S_IFLNK | 0o777,
+            'links': 1,
+            'tindirect': 0,
+            'size': 0,
+            'mtime': 0,
+            'direct': [0] * 10,
+            'indirect': 0,
+            'dindirect': 0,
+        }
+        self._write_inode(ino, in_d)
+        self._dir_add(parent, name, ino, 3)
         in_d['size'] = len(data)
         for lblk in range((len(data) + 511) // 512):
             pblk = self._inode_get_block(in_d, lblk, allocate=True)
@@ -438,6 +480,7 @@ def main():
     ap.add_argument('--put', action='append', default=[], help='Install file as HOST_FILE:DST_PATH')
     ap.add_argument('--put-dir', action='append', default=[], help='Install directory tree as HOST_DIR:DST_DIR')
     ap.add_argument('--delete', action='append', default=[], help='Remove a file from the image if present')
+    ap.add_argument('--symlink', action='append', default=[], help='Install symlink as TARGET:DST_PATH')
     a = ap.parse_args()
 
     ensure_image(a.hda, a.blocks, a.inodes, reset=a.reset)
@@ -480,6 +523,13 @@ def main():
                     updated += 1
                 else:
                     skipped += 1
+
+    for spec in a.symlink:
+        target, dst = spec.split(':', 1)
+        if ed.upsert_symlink(dst, target):
+            updated += 1
+        else:
+            skipped += 1
 
     ed.save()
     extra = f', {deleted} deleted' if deleted else ''

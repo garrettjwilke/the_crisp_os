@@ -296,6 +296,8 @@ int vfs_chdir(const char *path)
     proc_t *p = proc_current();
     if (!p)
         return -1;
+    if (kstrlen(abs) >= PROC_CWD_MAX)
+        return -1;
     kstrcpy(p->cwd, abs);
     return 0;
 }

@@ -10,6 +10,7 @@
 #include "vfs.h"
 
 #define PROC_MAX          16
+#define PROC_CWD_MAX      256
 #define PROC_QUANTUM      3U   /* 3 VBL ticks (~50 ms) per timeslice */
 #define PROC_STACK_CANARY 0xDEADBEEFUL
 #define PROC_FD_MAX       16
@@ -76,7 +77,7 @@ typedef struct proc {
     int          argc;
     char       **argv;
     uint32_t     flags;       /* CRX1 flags: 0 = console, 1 = GUI */
-    char         cwd[VFS_MAX_PATH];
+    char         cwd[PROC_CWD_MAX];
     proc_fd_t    fds[PROC_FD_MAX];
     env_var_t    env[ENV_MAX_VARS];
     void       (*sig_handler[PROC_SIG_MAX])(int);

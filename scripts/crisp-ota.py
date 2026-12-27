@@ -494,8 +494,8 @@ SSH_BIN_NAMES = {"crisp-ssh", "ssh", "sshd", "ssh-keygen"}
 
 
 def ssh_in_build():
-    """SSH is optional; ship it only when the apps build actually produced sshd."""
-    return os.path.isfile(os.path.join(REPO_ROOT, "build", "obj_68000", "apps_bin", "sshd"))
+    """SSH is optional; ship it only when the apps build actually produced crisp-ssh."""
+    return os.path.isfile(os.path.join(REPO_ROOT, "build", "obj_68000", "apps_bin", "crisp-ssh"))
 
 
 def collect_apps_files():
@@ -505,6 +505,12 @@ def collect_apps_files():
         os.path.join(REPO_ROOT, "build", "obj_68000", "apps_bin"), "/apps/bin", True))
     files.extend(walk_local_files(
         os.path.join(REPO_ROOT, "build", "obj_68020", "apps_bin"), "/apps/bin020", True))
+    if ssh_in_build():
+        for obj, dest in (("obj_68000", "/apps/bin"), ("obj_68020", "/apps/bin020")):
+            src = os.path.join(REPO_ROOT, "build", obj, "apps_bin", "crisp-ssh")
+            if os.path.isfile(src):
+                for name in ("ssh", "sshd", "ssh-keygen"):
+                    files.append((f"{dest}/{name}", src, None))
 
     src_apps = os.path.join(REPO_ROOT, "src", "apps")
     include_ssh = ssh_in_build()

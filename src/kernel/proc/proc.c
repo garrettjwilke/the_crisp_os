@@ -230,6 +230,16 @@ static void proc_reap(proc_t *p)
     if (p->stack_base) {
         if (*(uint32_t *)p->stack_base != PROC_STACK_CANARY)
             kprintf("proc: stack overflow detected in PID %u (%s)!\n", p->pid, p->name);
+#ifdef CRISP_DEBUG
+        else {
+            uint8_t *s = (uint8_t *)p->stack_base;
+            uint32_t unused = 4;
+            while (unused < p->stack_size && s[unused] == 0xA5)
+                unused++;
+            kdebug("stack: %s used %u / %u\n", p->name,
+                   p->stack_size - unused, p->stack_size);
+        }
+#endif
     }
 
     proc_release_io(p);
@@ -411,6 +421,7 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
         preempt_enable();
         return -4;
     }
+    kmemset(stack, 0xA5, stack_sz);
     *(uint32_t *)stack = PROC_STACK_CANARY;
 
     /* Copy argv into PID-owned memory so background jobs never dangle */

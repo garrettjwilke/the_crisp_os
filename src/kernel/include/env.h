@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-#define ENV_MAX_VARS 32
+#define ENV_MAX_VARS 16
 #define ENV_KEY_MAX  24
 #define ENV_VAL_MAX  96
 

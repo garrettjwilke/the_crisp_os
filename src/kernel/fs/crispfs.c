@@ -622,64 +622,82 @@ static int inode_read_bytes(crisp_state_t *st, uint32_t ino, void *buf, uint32_t
     return (int)done;
 }
 
-static int resolve_ino_depth(crisp_state_t *st, const char *rel, uint32_t *out_ino, int depth)
-{
-    uint32_t cur = 1; /* root inode */
-    const char *p = rel;
-    while (*p == '/')
-        p++;
-
-    while (*p) {
-        char comp[VFS_MAX_NAME];
-        size_t len = 0;
-        while (*p && *p != '/' && len < VFS_MAX_NAME - 1)
-            comp[len++] = *p++;
-        comp[len] = '\0';
-        while (*p && *p != '/')
-            p++;
-        while (*p == '/')
-            p++;
-
-        uint32_t next = 0;
-        if (dir_lookup_in(st, cur, comp, &next) != 0)
-            return -1;
-
-        crisp_inode_t in;
-        if (read_inode(st, next, &in) != 0)
-            return -1;
-        if (S_ISLNK(in.mode) && depth < 8) {
-            char target[VFS_MAX_PATH];
-            int n = inode_read_bytes(st, next, target, sizeof(target) - 1);
-            if (n < 0)
-                return -1;
-            target[n] = '\0';
-            char joined[VFS_MAX_PATH * 2];
-            if (target[0] == '/') {
-                kstrncpy(joined, target, sizeof(joined) - 1);
-            } else {
-                /* Follow relative to current directory path prefix */
-                kstrncpy(joined, target, sizeof(joined) - 1);
-            }
-            joined[sizeof(joined) - 1] = '\0';
-            if (*p) {
-                size_t jl = kstrlen(joined);
-                if (jl + 1 + kstrlen(p) < sizeof(joined)) {
-                    joined[jl] = '/';
-                    kstrcpy(joined + jl + 1, p);
-                }
-            }
-            return resolve_ino_depth(st, joined, out_ino, depth + 1);
-        }
-        cur = next;
-    }
-
-    *out_ino = cur;
-    return 0;
-}
+/* Path walk buffers live in BSS: spawn already runs near the caller stack limit,
+ * and a recursive follow used to put ~1.5 KB of path arrays on that stack. */
+static char g_resolve_path[VFS_MAX_PATH];
+static char g_resolve_target[VFS_MAX_PATH];
+static char g_resolve_next[VFS_MAX_PATH];
 
 static int resolve_ino(crisp_state_t *st, const char *rel, uint32_t *out_ino)
 {
-    return resolve_ino_depth(st, rel, out_ino, 0);
+    int depth;
+
+    if (!rel || !out_ino)
+        return -1;
+    kstrncpy(g_resolve_path, rel, sizeof(g_resolve_path) - 1);
+    g_resolve_path[sizeof(g_resolve_path) - 1] = '\0';
+
+    for (depth = 0; depth < 8; depth++) {
+        uint32_t cur = 1; /* root inode */
+        const char *p = g_resolve_path;
+        int followed = 0;
+
+        while (*p == '/')
+            p++;
+
+        while (*p) {
+            char comp[VFS_MAX_NAME];
+            size_t len = 0;
+            uint32_t next = 0;
+            crisp_inode_t in;
+
+            while (*p && *p != '/' && len < VFS_MAX_NAME - 1)
+                comp[len++] = *p++;
+            comp[len] = '\0';
+            while (*p && *p != '/')
+                p++;
+            while (*p == '/')
+                p++;
+
+            if (dir_lookup_in(st, cur, comp, &next) != 0)
+                return -1;
+            if (read_inode(st, next, &in) != 0)
+                return -1;
+            if (S_ISLNK(in.mode)) {
+                int n = inode_read_bytes(st, next, g_resolve_target,
+                                         sizeof(g_resolve_target) - 1);
+                size_t jl;
+                if (n < 0)
+                    return -1;
+                g_resolve_target[n] = '\0';
+                if (g_resolve_target[0] == '/') {
+                    kstrncpy(g_resolve_next, g_resolve_target, sizeof(g_resolve_next) - 1);
+                } else {
+                    /* Relative targets stay volume-local; join is still a TODO. */
+                    kstrncpy(g_resolve_next, g_resolve_target, sizeof(g_resolve_next) - 1);
+                }
+                g_resolve_next[sizeof(g_resolve_next) - 1] = '\0';
+                if (*p) {
+                    jl = kstrlen(g_resolve_next);
+                    if (jl + 1 + kstrlen(p) < sizeof(g_resolve_next)) {
+                        g_resolve_next[jl] = '/';
+                        kstrcpy(g_resolve_next + jl + 1, p);
+                    }
+                }
+                kstrncpy(g_resolve_path, g_resolve_next, sizeof(g_resolve_path) - 1);
+                g_resolve_path[sizeof(g_resolve_path) - 1] = '\0';
+                followed = 1;
+                break;
+            }
+            cur = next;
+        }
+
+        if (!followed) {
+            *out_ino = cur;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static int split_parent(crisp_state_t *st, const char *rel, uint32_t *parent_ino, char *leaf)

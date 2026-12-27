@@ -7,6 +7,7 @@
 #include "crisp.h"
 #include "radius.h"
 #include "kstring.h"
+#include "kalloc.h"
 
 static bool g_is_020;
 static bool g_radius_present;
@@ -217,9 +218,14 @@ static uint32_t __attribute__((noinline)) bench_hot_loop(volatile uint32_t *buf,
 
 void radius_run_cache_bench(sys_cache_bench_t *out)
 {
-    static uint32_t test_buf[2048]; /* 8 KB — fits inside 32 KB Radius SRAM cache */
+    uint32_t *test_buf;
     kmemset(out, 0, sizeof(*out));
     if (!g_is_020)
+        return;
+
+    /* 8 KB working set fits inside the 32 KB Radius SRAM cache. */
+    test_buf = (uint32_t *)kmalloc(2048U * sizeof(uint32_t));
+    if (!test_buf)
         return;
 
     /* 1. 68020 on-chip I-cache OFF vs ON */
@@ -250,6 +256,7 @@ void radius_run_cache_bench(sys_cache_bench_t *out)
         }
         out->sram_integrity_ok = ok ? 1 : 0;
     }
+    kfree(test_buf);
 }
 
 void radius_run_fpu_test(sys_fpu_test_t *out)

@@ -6,6 +6,7 @@
 #include "netif.h"
 #include "proc.h"
 #include "kstring.h"
+#include "kalloc.h"
 
 #include "lwip/udp.h"
 #include "lwip/tcp.h"
@@ -42,7 +43,7 @@ typedef struct {
     uint8_t  err;
     uint16_t rx_len;
     uint16_t rx_off;
-    uint8_t  rx[SOCK_RX_MAX];
+    uint8_t *rx;
     uint32_t peer_ip;
     uint16_t peer_port;
     uint16_t local_port;
@@ -77,7 +78,7 @@ int sock_is_fd(int fd)
 static void sock_dgram_push(ksock_t *s, const uint8_t *data, uint16_t len,
                             uint32_t ip, uint16_t port)
 {
-    if (!s || !data)
+    if (!s || !data || !s->rx)
         return;
     uint32_t need = (uint32_t)sizeof(ksock_dgram_hdr_t) + (uint32_t)len;
     if (need > (uint32_t)(SOCK_RX_MAX - s->rx_len)) {
@@ -151,7 +152,7 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t 
             s->eof = 1;
         return ERR_OK;
     }
-    if (!s) {
+    if (!s || !s->rx) {
         tcp_recved(tpcb, p->tot_len);
         pbuf_free(p);
         return ERR_OK;
@@ -203,6 +204,9 @@ static int sock_alloc_slot(uint16_t pid, uint8_t type, uint8_t proto)
     for (int i = 0; i < SOCK_FD_COUNT; i++) {
         if (!g_socks[i].used) {
             ksock_t *s = &g_socks[i];
+            uint8_t *rx = (uint8_t *)kmalloc_pid(SOCK_RX_MAX, pid);
+            if (!rx)
+                return -1;
             kmemset(s, 0, sizeof(*s));
             s->used = true;
             s->refs = 1;
@@ -210,6 +214,7 @@ static int sock_alloc_slot(uint16_t pid, uint8_t type, uint8_t proto)
             s->type = type;
             s->proto = proto;
             s->accept_fd = -1;
+            s->rx = rx;
             return SOCK_FD_BASE + i;
         }
     }
@@ -267,6 +272,10 @@ static void sock_free(ksock_t *s)
     if (s->raw) {
         raw_remove(s->raw);
         s->raw = NULL;
+    }
+    if (s->rx) {
+        kfree(s->rx);
+        s->rx = NULL;
     }
     kmemset(s, 0, sizeof(*s));
     s->accept_fd = -1;
@@ -511,7 +520,7 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
 {
     ksock_t *s = sock_get((int)fd);
     uint8_t *out = (uint8_t *)(uintptr_t)buf;
-    if (!s || !out)
+    if (!s || !out || !s->rx)
         return -1;
 
     uint32_t t0 = via_get_ticks();

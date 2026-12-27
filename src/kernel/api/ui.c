@@ -2300,6 +2300,7 @@ int ui_shutdown(void)
         kfree(g_console_save);
         g_console_save = NULL;
     }
+    fb_console_sync_back();
     fb_console_set_cursor(true);
     return 0;
 }
@@ -6324,6 +6325,7 @@ void ui_proc_exit(uint16_t pid)
         kfree(g_console_save);
         g_console_save = NULL;
     }
+    fb_console_sync_back();
     fb_console_set_cursor(true);
 }
 

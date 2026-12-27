@@ -26,6 +26,7 @@
  */
 #include "crisp.h"
 #include "kstring.h"
+#include "kalloc.h"
 #include "font_terminus_6x12.h"
 
 #define CON_MAX_ROWS 72
@@ -47,7 +48,7 @@ static bool      g_shadow_ok = false;
 static bool      g_wrap_pending = false;
 static uint8_t   g_batch;
 static uint8_t  *g_draw;
-static uint8_t   g_back[MAC_FB_STRIDE * MAC_FB_HEIGHT] __attribute__((aligned(4)));
+static uint8_t  *g_back;
 static uint8_t   g_cells[CON_MAX_ROWS][CON_MAX_COLS];
 static uint8_t   g_crev[CON_MAX_ROWS][CON_MAX_COLS];
 static uint8_t   g_dirty_row[CON_MAX_ROWS];
@@ -278,6 +279,42 @@ bool fb_console_is_suspended(void)
     return g_suspended;
 }
 
+void fb_console_attach_back(void)
+{
+    uint32_t bytes;
+
+    if (!g_fb.base || g_fb.stride != MAC_FB_STRIDE || g_fb.height != MAC_FB_HEIGHT)
+        return;
+    if (g_back)
+        return;
+    bytes = (uint32_t)g_fb.stride * g_fb.height;
+    g_back = (uint8_t *)kmalloc(bytes);
+    if (!g_back) {
+        g_draw = g_fb.base;
+        return;
+    }
+    kmemcpy(g_back, g_fb.base, bytes);
+    g_draw = g_back;
+}
+
+void fb_console_sync_back(void)
+{
+    uint32_t bytes;
+    if (!g_back || !g_fb.base)
+        return;
+    bytes = (uint32_t)g_fb.stride * g_fb.height;
+    kmemcpy(g_back, g_fb.base, bytes);
+}
+
+static void fb_console_drop_back(void)
+{
+    if (g_back) {
+        kfree(g_back);
+        g_back = NULL;
+    }
+    g_draw = g_fb.base;
+}
+
 void fb_console_suspend(void)
 {
     if (g_suspended)
@@ -287,6 +324,7 @@ void fb_console_suspend(void)
     if (g_cursor_on)
         draw_cursor_cell(false);
     g_suspended = true;
+    fb_console_drop_back();
 }
 
 void fb_console_resume(void)
@@ -295,6 +333,7 @@ void fb_console_resume(void)
         return;
     g_suspended = false;
     g_cursor_drawn = false;
+    fb_console_attach_back();
     if (g_cursor_on)
         draw_cursor_cell(true);
 }
@@ -315,10 +354,8 @@ void fb_console_init(const fb_info_t *fb)
     g_shadow_ok = false;
     g_batch = 0;
     g_defer_present = false;
-    if (g_fb.stride == MAC_FB_STRIDE && g_fb.height == MAC_FB_HEIGHT)
-        g_draw = g_back;
-    else
-        g_draw = g_fb.base;
+    g_back = NULL;
+    g_draw = g_fb.base;
     fb_console_clear();
 }
 

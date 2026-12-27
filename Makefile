@@ -51,7 +51,13 @@ endif
 OBJROOT := $(VARIANT_DIR)/obj_$(CPU)
 GEN_DIR := $(VARIANT_DIR)/gen
 
-CFLAGS  := -m$(CPU) $(OPT_FLAGS) -ffreestanding -fno-builtin -fno-stack-protector \
+ifeq ($(DEBUG),1)
+  KERNEL_OPT := $(OPT_FLAGS)
+else
+  KERNEL_OPT := -Os -DNDEBUG
+endif
+
+CFLAGS  := -m$(CPU) $(KERNEL_OPT) -ffreestanding -fno-builtin -fno-stack-protector \
            -fno-store-merging $(FRAME_FLAGS) --param=min-pagesize=0 \
            -Wall -Wextra -Werror -Isrc/kernel/include -I$(GEN_DIR) \
            -Isrc/kernel/net -Isrc/kernel/net/lwip/include
@@ -237,7 +243,8 @@ install-app: check-toolchain
 	python3 scripts/crisp-install.py --hda $(BUILD)/HD10_the_crisp_apps.hda \
 		--put $(BUILD)/obj_68000/apps_bin/$(APP):/bin/$(APP) \
 		--put $(BUILD)/obj_68020/apps_bin/$(APP):/bin020/$(APP) \
-		$$help_arg
+		$$help_arg \
+		$(if $(filter crisp-ssh,$(APP)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
 
 # Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch release HD00/HD10.
 debug: check-toolchain
@@ -422,7 +429,7 @@ $(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/bin/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-desktop crisp-files crisp-settings crisp-terminal crisp-text-edit crisp-monitor crisp-network crisp-dbg crisp-ota net,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota,$*),32768,$(if $(filter crisp-desktop crisp-files crisp-settings crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),16384,8192))
 
 # ---- Optional / Apps Disk binaries (src/apps/<name>/ -> HD10:/apps/bin) ----
 
@@ -451,7 +458,7 @@ $(OBJROOT)/apps_bin/crisp-book: src/apps/crisp-book/main.c src/apps/crisp-book/h
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-book/crisp-book.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-book/crisp-book.elf $@ --flags 1 --stack 32768
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-book/crisp-book.elf $@ --flags 1 --stack 16384
 
 NUGWIKI_CORE := \
 	ports/nugwiki/src/wiki.c \
@@ -477,7 +484,7 @@ $(OBJROOT)/apps_bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/h
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf $@ --flags 1 --stack 32768
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf $@ --flags 1 --stack 16384
 
 nugwiki-data:
 	@test -f ports/nugwiki/scripts/setup-data.sh || { echo "ports/nugwiki submodule missing"; exit 1; }
@@ -525,7 +532,7 @@ $(OBJROOT)/apps_bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wild
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 16384
 
 $(OBJROOT)/apps_bin/crisp-ssh: $(wildcard src/apps/crisp-ssh/*.c) $(wildcard src/apps/crisp-ssh/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-ssh
@@ -543,9 +550,6 @@ ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-ssh/crisp-ssh.elf
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-ssh/crisp-ssh.elf $@ --flags 0 --stack 32768
-	cp $@ $(OBJROOT)/apps_bin/ssh
-	cp $@ $(OBJROOT)/apps_bin/sshd
-	cp $@ $(OBJROOT)/apps_bin/ssh-keygen
 
 $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/$*
@@ -562,7 +566,7 @@ $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildca
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-book crisp-wiki crisp-share make,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-share make,$*),16384,8192)
 
 # ---- Third-party ports (ports/<name>/ -> HD10:/apps/bin) ----
 
@@ -673,8 +677,10 @@ $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68
 
 TCC_SDK_ROOT := $(VARIANT_DIR)/sdk_root
 SSH_BIN_NAMES := crisp-ssh ssh sshd ssh-keygen
+SSH_LINK_NAMES := ssh sshd ssh-keygen
 SSH_DISK_PATHS := $(foreach n,$(SSH_BIN_NAMES),/bin/$(n) /bin020/$(n)) \
                   /etc/help/crisp-ssh.md /etc/settings/ssh.conf
+SSH_SYMLINKS := $(foreach n,$(SSH_LINK_NAMES),/bin/crisp-ssh:/bin/$(n) /bin020/crisp-ssh:/bin020/$(n))
 .PHONY: install-apps-disk
 install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
                    $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
@@ -682,6 +688,8 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
                    $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
+	@rm -f $(addprefix $(VARIANT_DIR)/obj_68000/apps_bin/,$(SSH_LINK_NAMES)) \
+	       $(addprefix $(VARIANT_DIR)/obj_68020/apps_bin/,$(SSH_LINK_NAMES))
 ifeq ($(WITH_SSH),0)
 	@rm -f $(addprefix $(VARIANT_DIR)/obj_68000/apps_bin/,$(SSH_BIN_NAMES)) \
 	       $(addprefix $(VARIANT_DIR)/obj_68020/apps_bin/,$(SSH_BIN_NAMES))
@@ -709,7 +717,7 @@ endif
 		--put-dir $(TCC_SDK_ROOT)/help:/etc/help \
 		--put-dir $(TCC_SDK_ROOT)/settings:/etc/settings \
 		--put-dir $(TCC_SDK_ROOT)/usr:/usr \
-		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)))
+		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
 
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.
 $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)

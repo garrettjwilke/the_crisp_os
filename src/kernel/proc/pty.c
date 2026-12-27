@@ -12,6 +12,7 @@
 #include "kstring.h"
 #include "netif.h"
 #include "gui.h"
+#include "kalloc.h"
 
 #define PTY_BUF 1024
 
@@ -34,8 +35,8 @@ typedef struct {
     uint8_t  raw;
     uint16_t in_r, in_w, in_n;     /* master -> slave */
     uint16_t out_r, out_w, out_n;  /* slave -> master */
-    uint8_t  in_buf[PTY_BUF];
-    uint8_t  out_buf[PTY_BUF];
+    uint8_t *in_buf;
+    uint8_t *out_buf;
     k_termios_t termios;
     crisp_winsize_t winsize;
     uint16_t master_pid;
@@ -90,9 +91,20 @@ int pty_open_master(void)
     int i;
     for (i = 0; i < PTY_MAX; i++) {
         if (!g_pty[i].used) {
+            uint8_t *in_buf = (uint8_t *)kmalloc(PTY_BUF);
+            uint8_t *out_buf = (uint8_t *)kmalloc(PTY_BUF);
+            if (!in_buf || !out_buf) {
+                if (in_buf)
+                    kfree(in_buf);
+                if (out_buf)
+                    kfree(out_buf);
+                return -1;
+            }
             kmemset(&g_pty[i], 0, sizeof(g_pty[i]));
             g_pty[i].used = 1;
             g_pty[i].master_refs = 1;
+            g_pty[i].in_buf = in_buf;
+            g_pty[i].out_buf = out_buf;
             pty_reset_termios(&g_pty[i]);
             g_pty[i].winsize.ws_col = 80;
             g_pty[i].winsize.ws_row = 24;
@@ -137,8 +149,13 @@ void pty_unref(int idx, int master)
         if (p->slave_refs > 0)
             p->slave_refs--;
     }
-    if (p->master_refs == 0 && p->slave_refs == 0)
+    if (p->master_refs == 0 && p->slave_refs == 0) {
+        if (p->in_buf)
+            kfree(p->in_buf);
+        if (p->out_buf)
+            kfree(p->out_buf);
         kmemset(p, 0, sizeof(*p));
+    }
 }
 
 static int ring_put(uint8_t *buf, uint16_t *w, uint16_t *n, uint8_t c)

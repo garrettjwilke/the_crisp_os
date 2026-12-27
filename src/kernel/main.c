@@ -253,6 +253,7 @@ void kmain(void)
     uint32_t heap_end = (uint32_t)(uintptr_t)fb.base - 0x4000UL;
     uint32_t heap_size = heap_end - (uint32_t)(uintptr_t)_kernel_end;
     kalloc_init(_kernel_end, heap_size);
+    fb_console_attach_back();
     proc_init();
     env_init();
 

@@ -275,6 +275,8 @@ void     gfx_extent_enable(int on);
 
 void     fb_console_suspend(void);
 void     fb_console_resume(void);
+void     fb_console_attach_back(void);
+void     fb_console_sync_back(void);
 void     fb_console_get_fb(fb_info_t *out);
 bool     fb_console_is_suspended(void);
 
