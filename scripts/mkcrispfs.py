@@ -238,6 +238,9 @@ def main():
     ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
     ap.add_argument('--ports-dir', default=None, help='Directory of port folders (ports/) containing help.md')
     ap.add_argument('--fonts-dir', default=None, help='Directory of compiled .cfnt files to install in /etc/fonts')
+    ap.add_argument('--include-bins', default=None, help='Comma-separated allowlist of /bin names to include')
+    ap.add_argument('--no-ota', action='store_true', help='Omit /etc/ota.manifest to save space (e.g. floppy builds)')
+    ap.add_argument('--seed-home', default=None, help='Pre-create /home/<user> with XDG layout and boot_desktop=1')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     ap.add_argument('--tree', default=None, help='Populate volume root recursively from a host directory (used with --empty)')
     a = ap.parse_args()
@@ -278,9 +281,15 @@ def main():
         b = data.encode('utf-8') if isinstance(data, str) else data
         ota_manifest.append(f'{rpath} {len(b)} {zlib.crc32(b) & 0xFFFFFFFF:08x}\n')
 
+    include_bins = None
+    if a.include_bins:
+        include_bins = set(x.strip() for x in a.include_bins.split(',') if x.strip())
+
     gui_apps = []
     if a.bin_dir and os.path.isdir(a.bin_dir):
         for name in sorted(os.listdir(a.bin_dir)):
+            if include_bins is not None and name not in include_bins:
+                continue
             full = os.path.join(a.bin_dir, name)
             if os.path.isfile(full):
                 raw_bin = open(full, 'rb').read()
@@ -357,7 +366,8 @@ def main():
         motd_text = 'Welcome to the crisp OS!\n'
     fs.add_file(etc, 'motd', motd_text)
     record_ota('/etc/motd', motd_text)
-    fs.add_file(etc, 'ota.manifest', ''.join(sorted(ota_manifest)))
+    if not a.no_ota:
+        fs.add_file(etc, 'ota.manifest', ''.join(sorted(ota_manifest)))
     fs.add_file(etc, 'hostname', 'the-crisp\n')
     fs.add_file(etc, 'crisp.conf',
                 '# the crisp OS configuration\n'
@@ -395,6 +405,30 @@ def main():
                 '  ls -l /dev\n'
                 '  mount /dev/sd1 /mnt\n'
                 '  df\n')
+
+    if a.seed_home:
+        uname = a.seed_home.strip()
+        fs.add_file(home, '.crisp_user', uname + '\n')
+        uhome = fs.mkdir(home, uname)
+        ucfg = fs.mkdir(uhome, '.config')
+        udesk = fs.mkdir(ucfg, 'desktop')
+        fs.add_file(udesk, 'prefs', 'boot_desktop=1\n')
+        fs.add_file(udesk, 'dock',
+                    '/bin/crisp-terminal\n'
+                    '/bin/crisp-files\n'
+                    '/bin/crisp-text-edit\n'
+                    '/bin/crisp-monitor\n'
+                    f'/home/{uname}/Documents\n')
+        ulocal = fs.mkdir(uhome, '.local')
+        fs.mkdir(ulocal, 'bin')
+        ushare = fs.mkdir(ulocal, 'share')
+        fs.mkdir(ushare, 'Trash')
+        fs.mkdir(uhome, '.cache')
+        udocs = fs.mkdir(uhome, 'Documents')
+        fs.add_file(udocs, 'Welcome.txt',
+                    'Welcome to the crisp OS (Single-Floppy Edition)!\n\n'
+                    'Everything is running from an 800K floppy RAM disk.\n'
+                    'Press Cmd-Q on the desktop to drop to /bin/sh.\n')
 
     raw = fs.finalize()
     open(a.out, 'wb').write(raw)

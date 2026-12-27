@@ -22,20 +22,24 @@
 #define S2_INFO_REFNUM  26  /* word: BtDskRfn (0xB34) */
 #define S2_K020_OFF     28  /* long: 68020 kernel offset from payload_off (0 = none) */
 #define S2_K020_LEN     32  /* long: 68020 kernel size in bytes (512-byte aligned) */
-#define S2_ENTRY        36  /* stage 2 code entry point */
+#define S2_RD_OFF       36  /* long: ramdisk offset from payload_off (0 = none) */
+#define S2_RD_LEN       40  /* long: ramdisk size in bytes (512-byte aligned) */
+#define S2_ENTRY        44  /* stage 2 code entry point */
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
 typedef struct {
-    uint32_t magic;       /* BOOT_INFO_MAGIC ("CRSP") */
-    uint32_t memtop;      /* Mac ROM MemTop (e.g. 0x00400000) */
-    uint32_t scrn_base;   /* Mac ROM ScrnBase (e.g. 0x003FA700) */
-    uint32_t kernel_size; /* Kernel binary size in bytes */
-    uint16_t rom_version; /* Word at 0x400008 (0x0075=Plus, 0x0276=SE/Classic) */
-    uint16_t boot_drive;  /* BootDrive */
-    int16_t  boot_refnum; /* BtDskRfn */
-    uint16_t cpu_type;    /* 0 = 68000, 20 = 68020+ */
+    uint32_t magic;        /* BOOT_INFO_MAGIC ("CRSP") */
+    uint32_t memtop;       /* Mac ROM MemTop (e.g. 0x00400000) */
+    uint32_t scrn_base;    /* Mac ROM ScrnBase (e.g. 0x003FA700) */
+    uint32_t kernel_size;  /* Kernel binary size in bytes */
+    uint16_t rom_version;  /* Word at 0x400008 (0x0075=Plus, 0x0276=SE/Classic) */
+    uint16_t boot_drive;   /* BootDrive */
+    int16_t  boot_refnum;  /* BtDskRfn */
+    uint16_t cpu_type;     /* 0 = 68000, 20 = 68020+ */
+    uint32_t ramdisk_addr; /* Physical RAM address of loaded rootfs (0 = none) */
+    uint32_t ramdisk_size; /* Ramdisk byte length (0 = none) */
 } boot_info_t;
 #endif
 

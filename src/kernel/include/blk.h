@@ -12,15 +12,17 @@
 #define BLK_MAX_DEVS     8
 
 typedef struct blk_dev {
-    char     name[12];       /* e.g. "sd0", "sd0p4", "sd1" */
+    char     name[12];       /* e.g. "sd0", "sd0p4", "sd1", "root" */
     uint8_t  scsi_id;        /* 0..6 */
     bool     present;
     uint32_t start_lba;      /* partition offset in 512-byte sectors */
     uint32_t num_sectors;    /* size in 512-byte sectors */
+    uint8_t *ram_base;       /* non-NULL for RAM-backed block devices */
     char     vendor[28];     /* INQUIRY vendor/product */
 } blk_dev_t;
 
 void       scsi_init(void);
+int        blk_register_ramdisk(const char *name, void *base, uint32_t num_sectors);
 int        blk_count(void);
 blk_dev_t *blk_get(int index);
 blk_dev_t *blk_find(const char *name);

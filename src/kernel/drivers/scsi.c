@@ -716,6 +716,11 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
     if (lba + count > dev->num_sectors)
         return -1;
 
+    if (dev->ram_base) {
+        kmemcpy(buf, dev->ram_base + lba * 512U, count * 512U);
+        return 0;
+    }
+
     uint8_t *dst = (uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
 
@@ -767,6 +772,11 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
         return -1;
     if (lba + count > dev->num_sectors)
         return -1;
+
+    if (dev->ram_base) {
+        kmemcpy(dev->ram_base + lba * 512U, buf, count * 512U);
+        return 0;
+    }
 
     const uint8_t *src = (const uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
@@ -920,6 +930,29 @@ void scsi_init(void)
 
         scan_apm_partitions(d);
     }
+}
+
+int blk_register_ramdisk(const char *name, void *base, uint32_t num_sectors)
+{
+    if (!name || !name[0] || !base || num_sectors == 0)
+        return -1;
+    if (g_dev_count >= BLK_MAX_DEVS)
+        return -1;
+
+    /* If a SCSI partition already claimed this name (e.g. "root"), rename it
+     * so the floppy's self-contained RAM disk takes precedence. */
+    blk_dev_t *existing = blk_find(name);
+    if (existing && kstrcmp(name, "root") == 0)
+        kstrcpy(existing->name, "hdroot");
+
+    blk_dev_t *d = &g_devs[g_dev_count++];
+    kmemset(d, 0, sizeof(*d));
+    kstrncpy(d->name, name, sizeof(d->name) - 1);
+    d->present = true;
+    d->num_sectors = num_sectors;
+    d->ram_base = (uint8_t *)base;
+    kstrcpy(d->vendor, "the crisp RAM disk");
+    return 0;
 }
 
 int blk_count(void)
