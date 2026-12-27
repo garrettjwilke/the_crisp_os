@@ -49,6 +49,15 @@ void tui_cursor(int on)
     fputs(on ? "\x1b[?25h" : "\x1b[?25l", stdout);
 }
 
+/* Present a completed off-screen frame on fb_console while keeping cursor hidden */
+static void tui_present(void)
+{
+    tui_cursor(1);
+    fflush(stdout);
+    tui_cursor(0);
+    fflush(stdout);
+}
+
 void tui_puts(const char *s)
 {
     if (s)
@@ -326,7 +335,7 @@ int tui_menu(const char *title, const char *subtitle,
     tui_box(3, 0, g_scr.rows - 4, g_scr.cols, NULL);
     tui_menu_draw_all_rows(items, n, top, inner_h, selected);
     tui_footer("Up/Down move   Enter select   q back");
-    fflush(stdout);
+    tui_present();
 
     int row_w = g_scr.cols - 4;
     for (;;) {
@@ -380,7 +389,7 @@ int tui_menu(const char *title, const char *subtitle,
             tui_list_row(4 + (old_sel - top), 2, row_w, &items[old_sel], 0);
             tui_list_row(4 + (selected - top), 2, row_w, &items[selected], 1);
         }
-        fflush(stdout);
+        tui_present();
     }
 }
 
@@ -391,20 +400,21 @@ void tui_busy(const char *title, const char *message)
     tui_box(4, 2, 8, g_scr.cols - 4, title);
     tui_text(6, 4, g_scr.cols - 8, message ? message : "");
     tui_footer("Please wait");
-    fflush(stdout);
+    tui_present();
 }
 
 void tui_message(const char *title, const char *message)
 {
     tui_busy(title, message);
     tui_footer("Press any key");
+    tui_present();
     tui_getkey();
 }
 
 void tui_pause(const char *hint)
 {
     tui_footer(hint ? hint : "Press any key to continue");
-    tui_cursor(0);
+    tui_present();
     tui_getkey();
 }
 
@@ -432,10 +442,12 @@ int tui_input(const char *title, const char *prompt,
         vis = 1;
 
     /* Draw frame ONCE — keystrokes only update the single input line */
+    int hide = password ? 1 : 0;
     tui_clear();
     tui_header(title ? title : "Input", NULL);
     tui_box(4, 2, 7, g_scr.cols - 4, prompt);
-    tui_footer("Type text   Enter save   Esc cancel");
+    tui_footer(password ? "Type text   Tab show/hide   Enter save   Esc cancel"
+                        : "Type text   Enter save   Esc cancel");
 
     for (;;) {
         int start = 0;
@@ -444,7 +456,7 @@ int tui_input(const char *title, const char *prompt,
         tui_goto(7, 4);
         int drawn = 0;
         for (int i = 0; i < vis && start + i < len; i++) {
-            putchar(password ? '*' : buf[start + i]);
+            putchar(hide ? '*' : buf[start + i]);
             drawn++;
         }
         while (drawn < vis) {
@@ -463,6 +475,10 @@ int tui_input(const char *title, const char *prompt,
         }
         if (k == TUI_KEY_ESC) {
             return -1;
+        }
+        if (k == '\t' && password) {
+            hide = !hide;
+            continue;
         }
         if (k == TUI_KEY_BACK) {
             if (cursor > 0) {
@@ -519,7 +535,7 @@ int tui_checkbox(const char *title, const char *label, int *checked)
     tui_goto(6, 4);
     tui_printf("[%c] %s", on ? 'x' : ' ', label ? label : "");
     tui_footer("Space toggle   Enter save   Esc cancel");
-    fflush(stdout);
+    tui_present();
 
     for (;;) {
         int k = tui_getkey();
@@ -527,7 +543,7 @@ int tui_checkbox(const char *title, const char *label, int *checked)
             on = !on;
             tui_goto(6, 5);
             putchar(on ? 'x' : ' ');
-            fflush(stdout);
+            tui_present();
         } else if (k == TUI_KEY_ENTER) {
             if (checked)
                 *checked = on;

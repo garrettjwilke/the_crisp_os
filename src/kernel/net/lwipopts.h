@@ -50,7 +50,20 @@
 #define DNS_MAX_SERVERS             2
 #define SO_REUSE                    1
 
-#define LWIP_STATS                  0
+#define LWIP_STATS                  1
+#define LWIP_STATS_DISPLAY          0
+#define LINK_STATS                  1
+#define ETHARP_STATS                0
+#define IP_STATS                    1
+#define IPFRAG_STATS                0
+#define ICMP_STATS                  0
+#define IGMP_STATS                  0
+#define UDP_STATS                   1
+#define TCP_STATS                   1
+#define MEM_STATS                   1
+#define MEMP_STATS                  1
+#define SYS_STATS                   0
+#define MIB2_STATS                  0
 #define LWIP_DEBUG                  0
 
 #define CHECKSUM_GEN_IP             1

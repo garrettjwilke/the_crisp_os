@@ -40,5 +40,10 @@ int32_t sys_netdns(const char *name, uint32_t *ip_out);
 int32_t sys_wifi_scan(sys_wifi_ap_t *out, uint32_t max);
 int32_t sys_wifi_join(const sys_wifi_join_t *req);
 int32_t sys_wifi_info(sys_wifi_ap_t *out);
+int32_t sys_netstats(sys_netstats_t *out, uint32_t reset);
+
+/* Kernel telemetry counters & anomaly ring buffer */
+extern sys_netstats_t g_net_stats;
+void net_dbg_event(uint8_t kind, uint8_t code, uint16_t val);
 
 #endif /* THE_CRISP_NET_H */

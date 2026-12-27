@@ -268,9 +268,37 @@ static void refresh_pin_avail(void)
     }
 }
 
+static int migrate_pin_path(char *path, size_t cap)
+{
+    static const struct { const char *old_p; const char *new_p; } map[] = {
+        { "/bin/terminal",      "/bin/crisp-terminal"     },
+        { "/bin/files",         "/bin/crisp-files"        },
+        { "/bin/editor",        "/bin/crisp-text-edit"    },
+        { "/bin/settings",      "/bin/crisp-settings"     },
+        { "/bin/monitor",       "/bin/crisp-monitor"      },
+        { "/bin/epubReader",    "/apps/bin/crisp-book"    },
+        { "/bin/crisp-wiki",    "/apps/bin/crisp-wiki"    },
+        { "/bin/crisp-browser", "/apps/bin/crisp-browser" },
+        { "/bin/crisp-gui-lab", "/apps/bin/crisp-gui-lab" },
+    };
+    struct stat st;
+    int i;
+    if (stat(path, &st) == 0)
+        return 0;
+    for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++) {
+        if (strcmp(path, map[i].old_p) == 0) {
+            strncpy(path, map[i].new_p, cap - 1);
+            path[cap - 1] = '\0';
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void load_pins_once(void)
 {
     char home[96], dl[CRISP_APP_PATH];
+    int i, migrated = 0;
     if (g_pins_loaded)
         return;
     crisp_xdg_home(home, sizeof(home));
@@ -286,6 +314,11 @@ static void load_pins_once(void)
         strncpy(g_pins[4], dl, CRISP_APP_PATH - 1);
         g_npins = 5;
         crisp_dock_save(g_pins, g_npins);
+    } else {
+        for (i = 0; i < g_npins; i++)
+            migrated |= migrate_pin_path(g_pins[i], CRISP_APP_PATH);
+        if (migrated)
+            crisp_dock_save(g_pins, g_npins);
     }
     refresh_pin_avail();
     g_pins_loaded = 1;

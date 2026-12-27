@@ -11,7 +11,9 @@ int net_dhcp_wait(int timeout_ticks);
 int net_dns(const char *name, uint32_t *ip_out);
 int net_wifi_scan(sys_wifi_ap_t *out, int max);
 int net_wifi_join(const char *ssid, const char *key);
+int net_wifi_join_ch(const char *ssid, const char *key, uint8_t channel);
 int net_wifi_info(sys_wifi_ap_t *out);
+int net_stats(sys_netstats_t *out, int reset);
 int sock_poll(int fd, int timeout_ticks);
 
 void net_format_ip(uint32_t ip, char *out, int cap);

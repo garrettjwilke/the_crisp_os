@@ -8,6 +8,7 @@
 #include "crisp.h"
 #include "blk.h"
 #include "daynaport.h"
+#include "net.h"
 #include "proc.h"
 #include "kstring.h"
 
@@ -78,17 +79,35 @@ static int dp_tx(const uint8_t *frame, uint32_t len)
     cdb[5] = 0; /* single-packet mode */
     uint32_t got = 0;
     int st = dp_cmd(cdb, 6, (void *)frame, len, 1, &got);
-    return st == 0 ? 0 : -1;
+    if (st == 0) {
+        g_net_stats.dp_tx_frames++;
+        g_net_stats.dp_tx_bytes += len;
+        return 0;
+    }
+    g_net_stats.dp_tx_errors++;
+    g_net_stats.dp_last_scsi_status = (uint32_t)st;
+    net_dbg_event(NET_EV_DP_TX_ERR, (uint8_t)st, (uint16_t)len);
+    return -1;
 }
 
 static void pq_push(const uint8_t *frame, uint32_t len)
 {
-    if (g_pq_n >= 4 || len == 0 || len > NETIF_FRAME_MAX)
+    if (len == 0 || len > NETIF_FRAME_MAX) {
+        g_net_stats.dp_rx_malformed++;
+        net_dbg_event(NET_EV_DP_TRUNC, 1, (uint16_t)len);
         return;
+    }
+    if (g_pq_n >= 4) {
+        g_net_stats.dp_rx_queue_drops++;
+        net_dbg_event(NET_EV_DP_RX_DROP, g_pq_n, (uint16_t)len);
+        return;
+    }
     kmemcpy(g_pktq[g_pq_w], frame, len);
     g_pktlen[g_pq_w] = (uint16_t)len;
     g_pq_w = (uint8_t)((g_pq_w + 1) & 3);
     g_pq_n++;
+    g_net_stats.dp_rx_frames++;
+    g_net_stats.dp_rx_bytes += len;
 }
 
 static int pq_pop(uint8_t *frame, uint32_t cap, uint32_t *out_len)
@@ -110,27 +129,45 @@ static int dp_fill_queue(void)
 {
     uint8_t cdb[6] = { DP_READ6, 0, 0, 0x1F, 0xFF, 0 };
     uint32_t got = 0;
+    g_net_stats.dp_read6_calls++;
     int st = dp_cmd(cdb, 6, g_rx, sizeof(g_rx), 0, &got);
-    if (st != 0)
+    if (st != 0) {
+        g_net_stats.dp_last_scsi_status = (uint32_t)st;
         return -1;
-    if (got < 6)
+    }
+    if (got < 6) {
+        g_net_stats.dp_read6_empty++;
         return 0;
+    }
 
     uint32_t off = 0;
+    int pushed = 0;
     while (off + 6 <= got) {
         uint16_t plen = (uint16_t)(((uint16_t)g_rx[off] << 8) | g_rx[off + 1]);
         uint8_t flags = g_rx[off + 5];
-        if (plen == 0)
+        if (plen == 0) {
+            if (pushed == 0)
+                g_net_stats.dp_read6_empty++;
             break;
-        if (off + 6U + plen > got)
+        }
+        if (off + 6U + plen > got) {
+            g_net_stats.dp_rx_malformed++;
+            net_dbg_event(NET_EV_DP_TRUNC, 2, plen);
             break;
+        }
         /* plen includes 4-byte FCS */
         uint32_t flen = (plen >= 4) ? (uint32_t)(plen - 4) : 0;
-        if (flen >= 14 && flen <= NETIF_FRAME_MAX)
+        if (flen >= 14 && flen <= NETIF_FRAME_MAX) {
             pq_push(g_rx + off + 6, flen);
+            pushed++;
+        } else {
+            g_net_stats.dp_rx_malformed++;
+            net_dbg_event(NET_EV_DP_TRUNC, 3, (uint16_t)flen);
+        }
         off += 6U + plen;
         if ((flags & DP_MORE) == 0)
             break;
+        g_net_stats.dp_read6_multi++;
     }
     return (int)g_pq_n;
 }
@@ -185,8 +222,8 @@ int daynaport_probe(netif_hw_t *hw)
             kmemcpy(hw->mac, macbuf, 6);
 
         /* Probe BlueSCSI Wi-Fi INFO; Snow CHECK CONDITIONs unknown opcodes. */
-        uint8_t wcdb[6] = { DP_WIFI, DP_WIFI_INFO, 0, 0, 64, 0 };
-        uint8_t winfo[66];
+        uint8_t wcdb[6] = { DP_WIFI, DP_WIFI_INFO, 0, 0, 80, 0 };
+        uint8_t winfo[80];
         kmemset(winfo, 0, sizeof(winfo));
         hw->wifi = (dp_cmd(wcdb, 6, winfo, sizeof(winfo), 0, &got) == 0);
 
@@ -252,7 +289,7 @@ int daynaport_wifi_scan(dayna_wifi_ap_t *out, int max)
     return n;
 }
 
-int daynaport_wifi_join(const char *ssid, const char *key)
+int daynaport_wifi_join(const char *ssid, const char *key, uint8_t channel)
 {
     if (!g_hw || !g_hw->wifi || !ssid)
         return -1;
@@ -261,6 +298,7 @@ int daynaport_wifi_join(const char *ssid, const char *key)
     kstrncpy((char *)req, ssid, 63);
     if (key)
         kstrncpy((char *)(req + 64), key, 63);
+    req[128] = channel;
     uint8_t cdb[6] = { DP_WIFI, DP_WIFI_JOIN, 0, 0, 130, 0 };
     return dp_cmd(cdb, 6, req, sizeof(req), 1, NULL) == 0 ? 0 : -1;
 }

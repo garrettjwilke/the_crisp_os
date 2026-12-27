@@ -143,8 +143,11 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t 
         return ERR_OK;
     }
     /* Apply TCP backpressure instead of silently dropping bytes when rx is full. */
-    if (p->tot_len > (uint16_t)(SOCK_RX_MAX - s->rx_len))
+    if (p->tot_len > (uint16_t)(SOCK_RX_MAX - s->rx_len)) {
+        g_net_stats.sock_tcp_backpressure++;
+        net_dbg_event(NET_EV_TCP_BACKPRESSURE, 0, p->tot_len);
         return ERR_MEM;
+    }
     if (s->rx_off && s->rx_off + s->rx_len + p->tot_len > SOCK_RX_MAX) {
         kmemmove(s->rx, s->rx + s->rx_off, s->rx_len);
         s->rx_off = 0;
@@ -171,7 +174,8 @@ static err_t tcp_connected_cb(void *arg, struct tcp_pcb *tpcb, err_t err)
 static void tcp_err_cb(void *arg, err_t err)
 {
     ksock_t *s = (ksock_t *)arg;
-    (void)err;
+    g_net_stats.sock_tcp_err_resets++;
+    net_dbg_event(NET_EV_TCP_ERR, (uint8_t)(int8_t)err, 0);
     if (s) {
         s->tcp = NULL;
         s->err = 1;
@@ -454,6 +458,7 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             uint16_t chunk = (uint16_t)((len - sent) > 1024 ? 1024 : (len - sent));
             err_t e = tcp_write(s->tcp, p + sent, chunk, TCP_WRITE_FLAG_COPY);
             if (e != ERR_OK) {
+                g_net_stats.sock_tcp_tx_retries++;
                 net_poll();
                 proc_sleep_ticks(1);
                 continue;
@@ -479,8 +484,11 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
         net_poll();
         if (s->rx_len)
             break;
-        if ((via_get_ticks() - t0) > 300)
+        if ((via_get_ticks() - t0) > 300) {
+            g_net_stats.sock_recv_timeouts++;
+            net_dbg_event(NET_EV_SOCK_TIMEOUT, s->type, s->local_port);
             return -1;
+        }
         proc_sleep_ticks(1);
     }
     if (s->rx_len == 0)
@@ -525,7 +533,7 @@ int32_t sys_pollsock(uint32_t fd, uint32_t events, uint32_t timeout_ticks)
     uint32_t t0 = via_get_ticks();
     for (;;) {
         net_poll();
-        if (s->rx_len || s->eof || s->err || s->connected)
+        if (s->rx_len || s->eof || s->err || s->connected || s->accept_pcb)
             return 1;
         if ((via_get_ticks() - t0) >= timeout_ticks)
             return 0;

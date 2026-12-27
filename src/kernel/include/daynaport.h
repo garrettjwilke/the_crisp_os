@@ -21,7 +21,7 @@ typedef struct {
 
 int  daynaport_probe(netif_hw_t *hw);
 int  daynaport_wifi_scan(dayna_wifi_ap_t *out, int max);
-int  daynaport_wifi_join(const char *ssid, const char *key);
+int  daynaport_wifi_join(const char *ssid, const char *key, uint8_t channel);
 int  daynaport_wifi_info(char *ssid_out, uint32_t ssid_cap, int *rssi_out);
 
 #endif /* THE_CRISP_DAYNAPORT_H */

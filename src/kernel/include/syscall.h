@@ -75,6 +75,7 @@
 #define SYS_SPAWNFD     67
 #define SYS_PROCTAB     68
 #define SYS_REALLOC     69
+#define SYS_NETSTATS    70
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16
@@ -205,8 +206,98 @@ typedef struct {
 } sys_wifi_ap_t;
 
 typedef struct {
-    char ssid[64];
-    char key[64];
+    char    ssid[64];
+    char    key[64];
+    uint8_t channel;
+    uint8_t pad[3];
 } sys_wifi_join_t;
+
+#define NET_DBG_EVENTS_MAX 32
+
+#define NET_EV_SCSI_RESET       1
+#define NET_EV_SCSI_TIMEOUT     2
+#define NET_EV_SCSI_SEL_FAIL    3
+#define NET_EV_DP_RX_DROP       4
+#define NET_EV_DP_TRUNC         5
+#define NET_EV_DP_TX_ERR        6
+#define NET_EV_LWIP_PBUF_FAIL   7
+#define NET_EV_TCP_BACKPRESSURE 8
+#define NET_EV_TCP_ERR          9
+#define NET_EV_SOCK_TIMEOUT     10
+
+typedef struct {
+    uint32_t tick;
+    uint8_t  kind;
+    uint8_t  code;
+    uint16_t val;
+} sys_netevent_t;
+
+typedef struct {
+    uint32_t uptime_ticks;
+    uint32_t reset_ticks;
+
+    /* SCSI layer (scsi_xfer) */
+    uint32_t scsi_xfer_calls;
+    uint32_t scsi_select_fails;
+    uint32_t scsi_phase_timeouts;
+    uint32_t scsi_bus_resets;
+    uint32_t scsi_bytes_in;
+    uint32_t scsi_bytes_out;
+    uint32_t scsi_xfer_ticks_total;
+    uint32_t scsi_xfer_ticks_max;
+
+    /* DaynaPORT driver */
+    uint32_t dp_read6_calls;
+    uint32_t dp_read6_empty;
+    uint32_t dp_read6_multi;
+    uint32_t dp_rx_frames;
+    uint32_t dp_rx_bytes;
+    uint32_t dp_rx_queue_drops;
+    uint32_t dp_rx_malformed;
+    uint32_t dp_tx_frames;
+    uint32_t dp_tx_bytes;
+    uint32_t dp_tx_errors;
+    uint32_t dp_last_scsi_status;
+
+    /* Kernel net / socket layer */
+    uint32_t net_poll_calls;
+    uint32_t net_pbuf_alloc_fails;
+    uint32_t net_input_drops;
+    uint32_t sock_tcp_backpressure;
+    uint32_t sock_tcp_tx_retries;
+    uint32_t sock_tcp_err_resets;
+    uint32_t sock_recv_timeouts;
+
+    /* lwIP stats */
+    uint32_t lwip_link_xmit;
+    uint32_t lwip_link_recv;
+    uint32_t lwip_link_drop;
+    uint32_t lwip_ip_xmit;
+    uint32_t lwip_ip_recv;
+    uint32_t lwip_ip_drop;
+    uint32_t lwip_ip_chkerr;
+    uint32_t lwip_tcp_xmit;
+    uint32_t lwip_tcp_recv;
+    uint32_t lwip_tcp_drop;
+    uint32_t lwip_tcp_chkerr;
+    uint32_t lwip_tcp_rterr;
+    uint32_t lwip_tcp_memerr;
+    uint32_t lwip_tcp_err;
+    uint32_t lwip_udp_xmit;
+    uint32_t lwip_udp_recv;
+    uint32_t lwip_udp_drop;
+    uint32_t lwip_udp_chkerr;
+    uint32_t lwip_mem_used;
+    uint32_t lwip_mem_max;
+    uint32_t lwip_mem_err;
+    uint32_t lwip_pbuf_used;
+    uint32_t lwip_pbuf_max;
+    uint32_t lwip_pbuf_err;
+
+    /* Anomaly event ring (chronological order, newest last) */
+    uint32_t event_total;
+    uint32_t event_count;
+    sys_netevent_t events[NET_DBG_EVENTS_MAX];
+} sys_netstats_t;
 
 #endif /* THE_CRISP_SYSCALL_H */

@@ -10,6 +10,7 @@
 #include "blk.h"
 #include "proc.h"
 #include "kstring.h"
+#include "net.h"
 
 /* NCR 5380 registers */
 #define S_RD(r)   (*(volatile uint8_t *)(0x00580000UL + ((uint32_t)(r) << 4)))
@@ -23,6 +24,7 @@
 #define R_TCR 3
 #define R_CSB 4
 #define R_BSR 5
+#define R_RPIR 7
 
 #define W_ODR  0
 #define W_ICR  1
@@ -144,15 +146,27 @@ static void scsi_release(void)
     S_WR(W_MR)  = 0;
     S_WR(W_TCR) = 0;
     S_WR(W_ODR) = 0;
+    (void)S_RD(R_RPIR);
 }
+
+static uint8_t g_in_scsi_xfer;
 
 static void scsi_reset(void)
 {
+    g_net_stats.scsi_bus_resets++;
+    net_dbg_event(NET_EV_SCSI_RESET, g_in_scsi_xfer, 0);
     S_WR(W_MR)  = 0;
     S_WR(W_ICR) = ICR_RST;
     scsi_udelay(50);
     S_WR(W_ICR) = 0;
-    scsi_udelay(50000);
+    (void)S_RD(R_RPIR);
+    /* Wait ~100 ms (6 VIA ticks if IRQ active, else delay loop) */
+    uint32_t t0 = via_get_ticks();
+    uint32_t spins = 0;
+    while ((via_get_ticks() - t0) < 6 && spins < 200000U) {
+        spins++;
+        __asm__ __volatile__("nop; nop; nop");
+    }
 }
 
 static int scsi_bus_free(void)
@@ -223,16 +237,24 @@ static int scsi_byte_in(uint8_t *b)
     return 0;
 }
 
-static int scsi_req_phase(uint32_t iters)
+static int scsi_req_phase(uint32_t max_ticks)
 {
-    while (iters--) {
+    uint32_t t0 = via_get_ticks();
+    uint32_t spins = 0;
+    for (;;) {
         uint8_t csb = S_RD(R_CSB);
         if (!(csb & CSB_BSY))
             return -2; /* bus free */
         if (csb & CSB_REQ)
             return (int)((csb & CSB_PHASE) >> 2);
+        if ((++spins & 0x3FFU) == 0) {
+            if ((via_get_ticks() - t0) >= max_ticks)
+                return -1;
+            /* Fallback if VIA interrupts are disabled during early boot */
+            if (spins >= 2000000U)
+                return -1;
+        }
     }
-    return -1;
 }
 
 static int pdma_wait(void)
@@ -347,8 +369,13 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
                        uint8_t *buf, uint32_t len, bool out, bool use_pdma,
                        uint32_t *got)
 {
-    if (scsi_select(id) != 0)
+    if (scsi_select(id) != 0) {
+        if (g_in_scsi_xfer) {
+            g_net_stats.scsi_select_fails++;
+            net_dbg_event(NET_EV_SCSI_SEL_FAIL, id, cdb ? cdb[0] : 0);
+        }
         return -1;
+    }
 
     int ci = 0;
     uint32_t n = 0;
@@ -356,11 +383,16 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
     uint8_t b;
 
     for (;;) {
-        int ph = scsi_req_phase(500000);
+        int ph = scsi_req_phase(180); /* 3 seconds at 60 Hz, CPU-speed independent */
         if (ph == -2)
             break; /* bus free -> done */
-        if (ph < 0)
+        if (ph < 0) {
+            if (g_in_scsi_xfer) {
+                g_net_stats.scsi_phase_timeouts++;
+                net_dbg_event(NET_EV_SCSI_TIMEOUT, id, (uint16_t)n);
+            }
             goto fail;
+        }
 
         S_WR(W_TCR) = (uint8_t)ph;
         int r = 0;
@@ -429,8 +461,24 @@ static int scsi_cmd(uint8_t id, const uint8_t *cdb, int clen,
 int scsi_xfer(uint8_t id, const uint8_t *cdb, int clen,
               void *buf, uint32_t len, int out, uint32_t *got)
 {
-    return scsi_cmd_ex(id, cdb, clen, (uint8_t *)buf, len, out ? true : false,
-                       false, got);
+    uint32_t xgot = 0;
+    uint32_t t0 = via_get_ticks();
+    g_in_scsi_xfer = 1;
+    int st = scsi_cmd_ex(id, cdb, clen, (uint8_t *)buf, len, out ? true : false,
+                         false, &xgot);
+    g_in_scsi_xfer = 0;
+    uint32_t dt = via_get_ticks() - t0;
+    g_net_stats.scsi_xfer_calls++;
+    g_net_stats.scsi_xfer_ticks_total += dt;
+    if (dt > g_net_stats.scsi_xfer_ticks_max)
+        g_net_stats.scsi_xfer_ticks_max = dt;
+    if (out)
+        g_net_stats.scsi_bytes_out += xgot;
+    else
+        g_net_stats.scsi_bytes_in += xgot;
+    if (got)
+        *got = xgot;
+    return st;
 }
 
 int scsi_inquiry(uint8_t id, uint8_t *inq, uint32_t len)
@@ -449,6 +497,26 @@ static uint32_t read_be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+static void scsi_clear_sense(uint8_t id)
+{
+    uint8_t sense[18];
+    uint8_t cdb[6] = { 0x03, 0, 0, 0, 18, 0 }; /* REQUEST SENSE */
+    scsi_cmd(id, cdb, 6, sense, sizeof(sense), false, false);
+}
+
+static int scsi_blk_cmd(uint8_t id, const uint8_t *cdb, int clen,
+                        uint8_t *buf, uint32_t len, bool out)
+{
+    for (int tries = 0; tries < 3; tries++) {
+        int st = scsi_cmd(id, cdb, clen, buf, len, out, true);
+        if (st == 0)
+            return 0;
+        if (st == 0x02) /* CHECK CONDITION (e.g. UNIT ATTENTION after bus reset) */
+            scsi_clear_sense(id);
+    }
+    return -1;
 }
 
 int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
@@ -484,7 +552,7 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         cdb[7] = (uint8_t)(chunk >> 8);
         cdb[8] = (uint8_t)(chunk);
 
-        int st = scsi_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false, true);
+        int st = scsi_blk_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false);
         if (st != 0) {
             preempt_enable();
             return -1;
@@ -526,7 +594,7 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
         cdb[7] = (uint8_t)(chunk >> 8);
         cdb[8] = (uint8_t)(chunk);
 
-        int st = scsi_cmd(dev->scsi_id, cdb, 10, (uint8_t *)src, chunk * 512U, true, true);
+        int st = scsi_blk_cmd(dev->scsi_id, cdb, 10, (uint8_t *)src, chunk * 512U, true);
         if (st != 0) {
             preempt_enable();
             return -1;

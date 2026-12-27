@@ -226,8 +226,14 @@ int crisp_config_get(const char *path, const char *key, char *val, size_t cap)
             continue;
         if (strncmp(p, key, klen) == 0 && (p[klen] == '=' || p[klen] == ' ')) {
             p += klen;
-            while (*p == ' ' || *p == '=')
+            if (*p == '=') {
                 p++;
+            } else {
+                while (*p == ' ')
+                    p++;
+                if (*p == '=')
+                    p++;
+            }
             size_t n = 0;
             while (p[n] && p[n] != '\n' && p[n] != '\r' && n + 1 < cap) {
                 val[n] = p[n];
@@ -335,14 +341,14 @@ int net_dhcp_start(void)
 
 int net_dhcp_wait(int timeout_ticks)
 {
-    uint32_t t0 = 0;
-    /* get_ticks via SYS_TICKS not declared here; poll status in a loop */
-    for (int i = 0; i < timeout_ticks; i++) {
+    uint32_t t0 = (uint32_t)sys_call0(SYS_TICKS);
+    while ((int32_t)((uint32_t)sys_call0(SYS_TICKS) - t0) < timeout_ticks) {
         int st = sys_call1(SYS_NETDHCP, 1);
         if (st == 1)
             return 0;
+        if (st < 0)
+            return -1;
         sys_call1(SYS_SLEEP, 1);
-        (void)t0;
     }
     return -1;
 }
@@ -357,7 +363,7 @@ int net_wifi_scan(sys_wifi_ap_t *out, int max)
     return sys_call2(SYS_WIFI_SCAN, (uint32_t)(uintptr_t)out, (uint32_t)max);
 }
 
-int net_wifi_join(const char *ssid, const char *key)
+int net_wifi_join_ch(const char *ssid, const char *key, uint8_t channel)
 {
     sys_wifi_join_t req;
     memset(&req, 0, sizeof(req));
@@ -365,12 +371,23 @@ int net_wifi_join(const char *ssid, const char *key)
         strncpy(req.ssid, ssid, sizeof(req.ssid) - 1);
     if (key)
         strncpy(req.key, key, sizeof(req.key) - 1);
+    req.channel = channel;
     return sys_call1(SYS_WIFI_JOIN, (uint32_t)(uintptr_t)&req);
+}
+
+int net_wifi_join(const char *ssid, const char *key)
+{
+    return net_wifi_join_ch(ssid, key, 0);
 }
 
 int net_wifi_info(sys_wifi_ap_t *out)
 {
     return sys_call1(SYS_WIFI_INFO, (uint32_t)(uintptr_t)out);
+}
+
+int net_stats(sys_netstats_t *out, int reset)
+{
+    return sys_call2(SYS_NETSTATS, (uint32_t)(uintptr_t)out, (uint32_t)(reset ? 1 : 0));
 }
 
 int sock_poll(int fd, int timeout_ticks)

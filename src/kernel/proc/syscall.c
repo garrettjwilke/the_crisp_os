@@ -434,6 +434,9 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_WIFI_INFO:
         return sys_wifi_info((sys_wifi_ap_t *)(uintptr_t)a1);
 
+    case SYS_NETSTATS:
+        return sys_netstats((sys_netstats_t *)(uintptr_t)a1, a2);
+
     case SYS_DUP:
         return fd_dup(cur, (int)a1);
 
