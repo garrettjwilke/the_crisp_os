@@ -185,7 +185,8 @@ static void build_font_path(char *out, size_t cap, const char *filename)
 void font_scan_disk(void)
 {
     uint32_t idx = 0;
-    vfs_dirent_t de;
+    vfs_dirent_t batch[8];
+    int got;
 
     if (g_disk_scanned)
         return;
@@ -194,48 +195,53 @@ void font_scan_disk(void)
         return;
     g_disk_scanned = 1;
 
-    while (g_slot_count < FONT_MAX && vfs_readdir("/etc/fonts", idx, &de) == 0) {
-        char path[VFS_MAX_PATH];
-        cfnt_header_t hdr;
-        int fd;
-        int n;
+    while (g_slot_count < FONT_MAX &&
+           (got = vfs_readdir_batch("/etc/fonts", idx, batch, 8)) > 0) {
+        int bi;
+        idx += (uint32_t)got;
+        for (bi = 0; bi < got && g_slot_count < FONT_MAX; bi++) {
+            vfs_dirent_t *de = &batch[bi];
+            char path[VFS_MAX_PATH];
+            cfnt_header_t hdr;
+            int fd;
+            int n;
 
-        idx++;
-        if (!S_ISREG(de.mode) || !has_cfnt_ext(de.name))
-            continue;
-        build_font_path(path, sizeof(path), de.name);
-        fd = vfs_open(path, O_RDONLY);
-        if (fd < 0)
-            continue;
-        n = vfs_read(fd, &hdr, (uint32_t)sizeof(hdr));
-        vfs_close(fd);
-        if (n != (int)sizeof(hdr))
-            continue;
-        if (hdr.magic[0] != 'C' || hdr.magic[1] != 'F' ||
-            hdr.magic[2] != 'N' || hdr.magic[3] != 'T' ||
-            hdr.version != 1)
-            continue;
-        if (hdr.glyph_count == 0 || hdr.height == 0 || hdr.height > 32 ||
-            hdr.row_bytes == 0 || hdr.row_bytes > 3)
-            continue;
+            if (!S_ISREG(de->mode) || !has_cfnt_ext(de->name))
+                continue;
+            build_font_path(path, sizeof(path), de->name);
+            fd = vfs_open(path, O_RDONLY);
+            if (fd < 0)
+                continue;
+            n = vfs_read(fd, &hdr, (uint32_t)sizeof(hdr));
+            vfs_close(fd);
+            if (n != (int)sizeof(hdr))
+                continue;
+            if (hdr.magic[0] != 'C' || hdr.magic[1] != 'F' ||
+                hdr.magic[2] != 'N' || hdr.magic[3] != 'T' ||
+                hdr.version != 1)
+                continue;
+            if (hdr.glyph_count == 0 || hdr.height == 0 || hdr.height > 32 ||
+                hdr.row_bytes == 0 || hdr.row_bytes > 3)
+                continue;
 
-        {
-            font_slot_t *s = &g_slots[g_slot_count++];
-            kmemset(s, 0, sizeof(*s));
-            s->used = 1;
-            s->src = FONT_SRC_DISK;
-            kstrncpy(s->filename, de.name, VFS_MAX_NAME - 1);
-            s->filename[VFS_MAX_NAME - 1] = '\0';
-            copy_name(s->font.name, hdr.name);
-            s->font.flags = (uint16_t)(hdr.flags | GFX_FONT_F_DISK);
-            s->font.first_char = hdr.first_char;
-            s->font.glyph_count = hdr.glyph_count;
-            s->font.height = hdr.height;
-            s->font.ascent = hdr.ascent;
-            s->font.descent = hdr.descent;
-            s->font.leading = hdr.leading;
-            s->font.max_width = hdr.max_width;
-            s->font.row_bytes = hdr.row_bytes;
+            {
+                font_slot_t *s = &g_slots[g_slot_count++];
+                kmemset(s, 0, sizeof(*s));
+                s->used = 1;
+                s->src = FONT_SRC_DISK;
+                kstrncpy(s->filename, de->name, VFS_MAX_NAME - 1);
+                s->filename[VFS_MAX_NAME - 1] = '\0';
+                copy_name(s->font.name, hdr.name);
+                s->font.flags = (uint16_t)(hdr.flags | GFX_FONT_F_DISK);
+                s->font.first_char = hdr.first_char;
+                s->font.glyph_count = hdr.glyph_count;
+                s->font.height = hdr.height;
+                s->font.ascent = hdr.ascent;
+                s->font.descent = hdr.descent;
+                s->font.leading = hdr.leading;
+                s->font.max_width = hdr.max_width;
+                s->font.row_bytes = hdr.row_bytes;
+            }
         }
     }
 }

@@ -67,8 +67,9 @@
 static blk_dev_t g_devs[BLK_MAX_DEVS];
 static int       g_dev_count;
 
-/* 64-sector (32 KB) LRU block cache — eliminates redundant SCSI reads */
-#define BCACHE_SLOTS 64
+/* 64-sector (32 KB) 2-way set-associative LRU block cache (32 sets x 2 ways) */
+#define BCACHE_SETS  32
+#define BCACHE_SLOTS (BCACHE_SETS * 2)
 typedef struct {
     bool     valid;
     uint8_t  scsi_id;
@@ -80,37 +81,44 @@ typedef struct {
 static bcache_slot_t g_bcache[BCACHE_SLOTS];
 static uint32_t      g_bcache_clock;
 
+static inline int bcache_set_base(uint8_t scsi_id, uint32_t abs_lba)
+{
+    return (int)(((abs_lba ^ (uint32_t)scsi_id) & (BCACHE_SETS - 1U)) << 1);
+}
+
 static bcache_slot_t *bcache_lookup(uint8_t scsi_id, uint32_t abs_lba)
 {
-    for (int i = 0; i < BCACHE_SLOTS; i++) {
-        if (g_bcache[i].valid && g_bcache[i].scsi_id == scsi_id &&
-            g_bcache[i].abs_lba == abs_lba) {
-            g_bcache[i].age = ++g_bcache_clock;
-            return &g_bcache[i];
-        }
+    int base = bcache_set_base(scsi_id, abs_lba);
+    bcache_slot_t *s0 = &g_bcache[base];
+    if (s0->valid && s0->scsi_id == scsi_id && s0->abs_lba == abs_lba) {
+        s0->age = ++g_bcache_clock;
+        return s0;
+    }
+    bcache_slot_t *s1 = &g_bcache[base + 1];
+    if (s1->valid && s1->scsi_id == scsi_id && s1->abs_lba == abs_lba) {
+        s1->age = ++g_bcache_clock;
+        return s1;
     }
     return NULL;
 }
 
 static bcache_slot_t *bcache_alloc(uint8_t scsi_id, uint32_t abs_lba)
 {
-    int victim = 0;
-    uint32_t best_age = 0xFFFFFFFFUL;
-    for (int i = 0; i < BCACHE_SLOTS; i++) {
-        if (!g_bcache[i].valid) {
-            victim = i;
-            break;
-        }
-        if (g_bcache[i].age < best_age) {
-            best_age = g_bcache[i].age;
-            victim = i;
-        }
-    }
-    g_bcache[victim].valid = true;
-    g_bcache[victim].scsi_id = scsi_id;
-    g_bcache[victim].abs_lba = abs_lba;
-    g_bcache[victim].age = ++g_bcache_clock;
-    return &g_bcache[victim];
+    int base = bcache_set_base(scsi_id, abs_lba);
+    bcache_slot_t *s0 = &g_bcache[base];
+    bcache_slot_t *s1 = &g_bcache[base + 1];
+    bcache_slot_t *v;
+    if (!s0->valid)
+        v = s0;
+    else if (!s1->valid)
+        v = s1;
+    else
+        v = (s0->age <= s1->age) ? s0 : s1;
+    v->valid = true;
+    v->scsi_id = scsi_id;
+    v->abs_lba = abs_lba;
+    v->age = ++g_bcache_clock;
+    return v;
 }
 
 /* ~1 us delay loop calibrated for 7.83 MHz 68000 */
@@ -260,10 +268,34 @@ static int scsi_pdma_sectors(uint8_t *p, uint32_t bytes, bool out)
     if (out) {
         volatile uint8_t *bsr = &S_RD(R_BSR);
         volatile uint8_t *dack = &DACK_WR;
-        while (bytes--) {
-            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
-                goto stop;
-            *dack = *p++;
+        while (bytes > 0) {
+            /* Fast register-pinned 68k ASM write loop while DRQ stays high */
+            uint32_t chunk = (bytes > 65536U) ? 65536U : bytes;
+            uint32_t rem_m1 = chunk - 1U;
+            uint32_t left = 0;
+            __asm__ __volatile__(
+                "1:\n\t"
+                "btst   #6,(%2)\n\t"
+                "beq.s  2f\n\t"
+                "move.b (%0)+,(%3)\n\t"
+                "dbra   %1,1b\n\t"
+                "moveq  #0,%4\n\t"
+                "bra.s  3f\n"
+                "2:\n\t"
+                "addq.w #1,%1\n\t"
+                "moveq  #0,%4\n\t"
+                "move.w %1,%4\n"
+                "3:\n\t"
+                : "+a"(p), "+d"(rem_m1), "+a"(bsr), "+a"(dack), "=d"(left)
+                :
+                : "memory", "cc");
+            bytes -= (chunk - left);
+            if (left > 0) {
+                if ((err = pdma_wait()) != 0)
+                    goto stop;
+                *dack = *p++;
+                bytes--;
+            }
         }
         for (uint32_t k = 0; k < 5000; k++) {
             if ((S_RD(R_BSR) & BSR_DRQ) || !(S_RD(R_CSB) & CSB_BSY) ||

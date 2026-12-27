@@ -69,7 +69,7 @@ vec_irq_nmi:
 | Output: d0 = return value
 
 vec_trap0:
-	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	movem.l	%d1/%a0-%a1,-(%sp)
 	move.l	%d4,-(%sp)
 	move.l	%d3,-(%sp)
 	move.l	%d2,-(%sp)
@@ -77,7 +77,7 @@ vec_trap0:
 	move.l	%d0,-(%sp)
 	jsr	syscall_dispatch
 	lea	20(%sp),%sp
-	movem.l	(%sp)+,%d1-%d7/%a0-%a6
+	movem.l	(%sp)+,%d1/%a0-%a1
 	rte
 
 | ---- TRAP #1: the crisp shared GUI/GFX API ----
@@ -85,7 +85,7 @@ vec_trap0:
 | Output: d0 = return value
 
 vec_trap1:
-	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	movem.l	%d1/%a0-%a1,-(%sp)
 	move.l	%d4,-(%sp)
 	move.l	%d3,-(%sp)
 	move.l	%d2,-(%sp)
@@ -93,7 +93,7 @@ vec_trap1:
 	move.l	%d0,-(%sp)
 	jsr	api_dispatch
 	lea	20(%sp),%sp
-	movem.l	(%sp)+,%d1-%d7/%a0-%a6
+	movem.l	(%sp)+,%d1/%a0-%a1
 	rte
 
 | ---- TRAP #2: unified yield / scheduler switch ----

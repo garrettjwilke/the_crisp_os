@@ -21,4 +21,12 @@ int crisp_config_set(const char *path, const char *key, const char *val);
 /* Build ~/.config/<app>/<rel> into out. */
 int crisp_config_app_path(const char *app, const char *rel, char *out, size_t cap);
 
+/* Read an integer key with default and [min_v, max_v] clamping. */
+int crisp_config_get_int(const char *path, const char *key,
+                         int def, int min_v, int max_v);
+
+/* Read a string key into out with fallback default. */
+void crisp_config_get_str(const char *path, const char *key,
+                          char *out, size_t cap, const char *def);
+
 #endif

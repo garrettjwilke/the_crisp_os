@@ -999,6 +999,108 @@ int ui_busy_end(void)
     return (int)api_call0(API_UI_BUSY_END);
 }
 
+const gfx_icon_set_t *ui_app_icon(const char *name)
+{
+    return (const gfx_icon_set_t *)(uintptr_t)api_call1(API_UI_APP_ICON,
+                                                        (uint32_t)(uintptr_t)name);
+}
+
+const gfx_icon_set_t *ui_file_icon(const char *name, uint16_t mode)
+{
+    return (const gfx_icon_set_t *)(uintptr_t)api_call2(API_UI_FILE_ICON,
+                                                        (uint32_t)(uintptr_t)name,
+                                                        (uint32_t)mode);
+}
+
+int gfx_truncate_text(const char *src, char *dst, int cap, int max_w,
+                      const char *ellipsis)
+{
+    gfx_trunc_req_t req;
+    req.src = src;
+    req.dst = dst;
+    req.cap = (int16_t)cap;
+    req.max_w = (int16_t)max_w;
+    req.font_id = GFX_FONT_CURRENT;
+    req.pad = 0;
+    req.ellipsis = ellipsis;
+    return (int)api_call1(API_GFX_TRUNCATE_TEXT, (uint32_t)(uintptr_t)&req);
+}
+
+int gfx_font_resolve(const char *name, int fallback_id)
+{
+    int id;
+    if (name && name[0]) {
+        id = gfx_font_find(name);
+        if (id >= 0)
+            return id;
+    }
+    return fallback_id;
+}
+
+const char *gfx_font_display_name(const char *stored, int fallback_id,
+                                  char *buf, int cap)
+{
+    gfx_font_info_t fi;
+    int id = gfx_font_resolve(stored, fallback_id);
+    if (!buf || cap <= 0)
+        return stored ? stored : "";
+    if (gfx_font_info(id, &fi) == 0 && fi.name[0]) {
+        int i = 0;
+        while (i + 1 < cap && fi.name[i]) {
+            buf[i] = fi.name[i];
+            i++;
+        }
+        buf[i] = '\0';
+        return buf;
+    }
+    if (stored && stored[0]) {
+        int i = 0;
+        while (i + 1 < cap && stored[i]) {
+            buf[i] = stored[i];
+            i++;
+        }
+        buf[i] = '\0';
+        return buf;
+    }
+    buf[0] = '\0';
+    return buf;
+}
+
+gfx_rect_t gfx_rect_from_drag(const gfx_rect_t *bounds,
+                              int x0, int y0, int x1, int y1)
+{
+    gfx_rect_t r;
+    int a = x0 < x1 ? x0 : x1;
+    int b = x0 < x1 ? x1 : x0;
+    int c = y0 < y1 ? y0 : y1;
+    int d = y0 < y1 ? y1 : y0;
+    if (bounds) {
+        if (a < bounds->x) a = bounds->x;
+        if (c < bounds->y) c = bounds->y;
+        if (b > bounds->x + bounds->w) b = bounds->x + bounds->w;
+        if (d > bounds->y + bounds->h) d = bounds->y + bounds->h;
+    }
+    if (b < a) b = a;
+    if (d < c) d = c;
+    r.x = (int16_t)a;
+    r.y = (int16_t)c;
+    r.w = (int16_t)(b - a);
+    r.h = (int16_t)(d - c);
+    return r;
+}
+
+void ui_win_center(ui_win_desc_t *d, int w, int h)
+{
+    gfx_rect_t wa;
+    if (!d)
+        return;
+    ui_get_work_area(&wa);
+    d->w = (int16_t)w;
+    d->h = (int16_t)h;
+    d->x = (int16_t)(wa.x + (wa.w - w) / 2);
+    d->y = (int16_t)(wa.y + (wa.h - h) / 3);
+}
+
 int ui_dnd_begin_ex(const char *mime, const void *data, uint16_t len)
 {
     ui_dnd_ex_req_t req;

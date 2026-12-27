@@ -14,13 +14,26 @@ void kputs(const char *s)
     fb_console_puts(s);
 }
 
+extern int crisp_u32_to_dec_asm(uint32_t u, char *buf_rev);
+
 static void print_uint(uint32_t val, uint32_t base, int width, char pad, bool upper)
 {
     char buf[16];
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     int n = 0;
 
-    if (val == 0) {
+    if (base == 10U) {
+        n = crisp_u32_to_dec_asm(val, buf);
+    } else if (base == 16U) {
+        if (val == 0) {
+            buf[n++] = '0';
+        } else {
+            while (val) {
+                buf[n++] = digits[val & 15U];
+                val >>= 4;
+            }
+        }
+    } else if (val == 0) {
         buf[n++] = '0';
     } else {
         while (val) {

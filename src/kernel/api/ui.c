@@ -10,6 +10,8 @@
  */
 #include "gui.h"
 #include "ui_theme.h"
+#include "gen_icons.h"
+#include "vfs.h"
 #include "proc.h"
 #include "kalloc.h"
 #include "kstring.h"
@@ -424,9 +426,15 @@ static ui_client_t *ui_client_pid(uint16_t pid)
 static ui_client_t *ui_client_cur(void)
 {
     proc_t *cur = proc_current();
+    proc_t *base;
+    int slot;
     if (!cur)
         return NULL;
-    return ui_client_pid(cur->pid);
+    base = proc_get(0);
+    slot = (int)(cur - base);
+    if (slot < 0 || slot >= PROC_MAX)
+        return NULL;
+    return &g_cli[slot];
 }
 
 static uint16_t ev_target_pid(const ui_event_t *ev)
@@ -1506,11 +1514,11 @@ static int apply_draw_piece(int win)
     gfx_set_origin(0, 0);
     if (w->chrome_dirty) {
         gfx_set_clip(&g_pieces[g_piece_i]);
-        draw_window(w, win, 1);
+        draw_window(w, win, !g_draw_preserve);
     }
 
     if (rect_intersect(&content_dmg, &content, &g_pieces[g_piece_i])) {
-        if (!g_draw_preserve) {
+        if (!g_draw_preserve && !w->chrome_dirty) {
             gfx_set_clip(&content_dmg);
             fill_pat_or_id(content_dmg.x, content_dmg.y,
                            content_dmg.w, content_dmg.h,
@@ -2919,7 +2927,7 @@ static int win_maximize_internal(int win, int maximized)
     ui_event_t ev;
     gfx_rect_t c;
 
-    if (!w || (w->flags & UI_WF_MODAL))
+    if (!w || (w->flags & UI_WF_MODAL) || !(w->flags & UI_WF_RESIZABLE))
         return -1;
     maximized = maximized ? 1 : 0;
     if (w->maximized == (uint8_t)maximized)
@@ -3552,23 +3560,26 @@ void ui_win_end_draw(void)
                               g_pieces[p].w, g_pieces[p].h);
         }
     }
-    /* Restore chrome only when it was actually damaged. Repainting the
-     * title, menus, and grow box on every keystroke made typing crawl. */
+    /* Restore chrome only when it was damaged outside the already-drawn dirty rect. */
     if (w && w->chrome_dirty) {
         gfx_rect_t wr;
-        int n;
         win_damage_rect(w, &wr);
-        n = build_visible_pieces(g_draw_win, &wr);
-        gfx_set_origin(0, 0);
-        gfx_extent_enable(0);
-        for (p = 0; p < n; p++) {
-            gfx_set_clip(&g_pieces[p]);
-            draw_window(w, g_draw_win, 0);
-            if (dimmed)
-                gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
-                             g_pieces[p].w, g_pieces[p].h);
-            gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
-                              g_pieces[p].w, g_pieces[p].h);
+        if (!w->dirty_on ||
+            w->dirty.x > wr.x || w->dirty.y > wr.y ||
+            w->dirty.x + w->dirty.w < wr.x + wr.w ||
+            w->dirty.y + w->dirty.h < wr.y + wr.h) {
+            int n = build_visible_pieces(g_draw_win, &wr);
+            gfx_set_origin(0, 0);
+            gfx_extent_enable(0);
+            for (p = 0; p < n; p++) {
+                gfx_set_clip(&g_pieces[p]);
+                draw_window(w, g_draw_win, 0);
+                if (dimmed)
+                    gfx_dim_rect(g_pieces[p].x, g_pieces[p].y,
+                                 g_pieces[p].w, g_pieces[p].h);
+                gfx_queue_present(g_pieces[p].x, g_pieces[p].y,
+                                  g_pieces[p].w, g_pieces[p].h);
+            }
         }
     }
     if (w && !keep_dirty) {
@@ -6670,4 +6681,79 @@ void ui_float_label_hide(void)
     ui_gui_lock();
     gfx_float_label_hide();
     ui_gui_unlock();
+}
+
+const gfx_icon_set_t *ui_app_icon(const char *name)
+{
+    if (!name || !name[0])
+        return &g_icon_app;
+    if (kstrcmp(name, "files") == 0)
+        return &g_icon_files;
+    if (kstrcmp(name, "settings") == 0)
+        return &g_icon_settings;
+    if (kstrcmp(name, "desktop") == 0)
+        return &g_icon_desktop;
+    if (kstrcmp(name, "crisp-gui-lab") == 0)
+        return &g_icon_gui_lab;
+    if (kstrcmp(name, "terminal") == 0)
+        return &g_icon_terminal;
+    if (kstrcmp(name, "editor") == 0)
+        return &g_icon_editor;
+    if (kstrcmp(name, "epubReader") == 0)
+        return &g_icon_epub;
+    if (kstrcmp(name, "monitor") == 0)
+        return &g_icon_monitor;
+    if (kstrcmp(name, "crisp-browser") == 0 || kstrcmp(name, "browser") == 0)
+        return &g_icon_browser;
+    if (kstrcmp(name, "crisp-wiki") == 0 || kstrcmp(name, "wiki") == 0)
+        return &g_icon_wiki;
+    if (kstrcmp(name, "folder") == 0)
+        return &g_icon_folder;
+    if (kstrcmp(name, "file_txt") == 0)
+        return &g_icon_file_txt;
+    if (kstrcmp(name, "file_bin") == 0)
+        return &g_icon_file_bin;
+    if (kstrcmp(name, "trash") == 0)
+        return &g_icon_trash;
+    if (kstrcmp(name, "disk") == 0)
+        return &g_icon_disk;
+    if (kstrcmp(name, "apps") == 0)
+        return &g_icon_apps;
+    if (kstrcmp(name, "up") == 0)
+        return &g_icon_up;
+    return &g_icon_app;
+}
+
+static int ext_ci_eq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+        if (ca != cb)
+            return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+const gfx_icon_set_t *ui_file_icon(const char *name, uint16_t mode)
+{
+    const char *dot;
+    if (S_ISDIR(mode))
+        return &g_icon_folder;
+    if (!name || !name[0])
+        return &g_icon_file_bin;
+    dot = kstrrchr(name, '.');
+    if (dot) {
+        if (ext_ci_eq(dot, ".txt") || ext_ci_eq(dot, ".md") ||
+            ext_ci_eq(dot, ".log") || ext_ci_eq(dot, ".c") ||
+            ext_ci_eq(dot, ".h") || ext_ci_eq(dot, ".sh") ||
+            ext_ci_eq(dot, ".conf") || ext_ci_eq(dot, ".cfg") ||
+            ext_ci_eq(dot, ".ini") || ext_ci_eq(dot, ".pat") ||
+            ext_ci_eq(dot, ".thm") || ext_ci_eq(dot, ".json"))
+            return &g_icon_file_txt;
+        if (ext_ci_eq(dot, ".epub"))
+            return &g_icon_epub;
+    }
+    return &g_icon_file_bin;
 }

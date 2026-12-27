@@ -2,6 +2,7 @@
  * the crisp OS — standard Alert/Confirm/Open/Save/Progress dialogs
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -13,11 +14,20 @@
 #define DLG_MAX_ENTS 64
 #define DLG_SB_W     14
 
+typedef struct {
+    char        names[DLG_MAX_ENTS][256];
+    char        labels[DLG_MAX_ENTS][258];
+    uint16_t    modes[DLG_MAX_ENTS];
+    const char *items[DLG_MAX_ENTS];
+} dlg_dir_buf_t;
+
 static int g_show_hidden = -1;
-static char dlg_names[DLG_MAX_ENTS][256];
-static char dlg_labels[DLG_MAX_ENTS][258];
-static uint16_t dlg_modes[DLG_MAX_ENTS];
-static const char *dlg_items[DLG_MAX_ENTS];
+static dlg_dir_buf_t *g_dlg_buf;
+
+#define dlg_names  (g_dlg_buf->names)
+#define dlg_labels (g_dlg_buf->labels)
+#define dlg_modes  (g_dlg_buf->modes)
+#define dlg_items  (g_dlg_buf->items)
 
 int ui_name_is_hidden(const char *name)
 {
@@ -258,6 +268,8 @@ static int dlg_run(const char *title, const char *msg, int confirm)
         }
     }
     ui_win_destroy(win);
+    free(g_dlg_buf);
+    g_dlg_buf = NULL;
     return result;
 }
 
@@ -493,6 +505,9 @@ static int file_dialog(char *path, int cap, int save)
     struct stat st;
     if (!path || cap < 2)
         return -1;
+    g_dlg_buf = (dlg_dir_buf_t *)malloc(sizeof(dlg_dir_buf_t));
+    if (!g_dlg_buf)
+        return -1;
 
     dlg_home_dir(dir, (int)sizeof(dir));
     if (path[0] == '/') {
@@ -537,8 +552,11 @@ static int file_dialog(char *path, int cap, int save)
     d.title = save ? "Save File" : "Open File";
     dlg_center(&d, 320, 240);
     win = ui_win_create(&d);
-    if (win < 0)
+    if (win < 0) {
+        free(g_dlg_buf);
+        g_dlg_buf = NULL;
         return -1;
+    }
     ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
 
     for (;;) {
@@ -629,6 +647,8 @@ static int file_dialog(char *path, int cap, int save)
         }
     }
     ui_win_destroy(win);
+    free(g_dlg_buf);
+    g_dlg_buf = NULL;
     return result;
 }
 
@@ -794,6 +814,8 @@ int ui_save_file_in_dir(const char *title, const char *dir,
         }
     }
     ui_win_destroy(win);
+    free(g_dlg_buf);
+    g_dlg_buf = NULL;
     return result;
 }
 
@@ -1117,5 +1139,7 @@ int ui_prompt(const char *title, const char *label, char *buf, int cap)
         }
     }
     ui_win_destroy(win);
+    free(g_dlg_buf);
+    g_dlg_buf = NULL;
     return result;
 }

@@ -50,24 +50,11 @@ static const char *state_name(uint8_t st)
     return "?";
 }
 
-static int ci_strcmp(const char *a, const char *b)
-{
-    while (*a && *b) {
-        unsigned char ca = (unsigned char)*a++;
-        unsigned char cb = (unsigned char)*b++;
-        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
-        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
-        if (ca != cb)
-            return (int)ca - (int)cb;
-    }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-
 static int proc_cmp(const sys_procinfo_t *a, const sys_procinfo_t *b)
 {
     int d = 0;
     if (g_table.sort_col == 1) {
-        d = ci_strcmp(a->name, b->name);
+        d = strcasecmp(a->name, b->name);
     } else if (g_table.sort_col == 2) {
         d = (a->ticks < b->ticks) ? -1 : (a->ticks > b->ticks ? 1 : 0);
     } else if (g_table.sort_col == 3) {

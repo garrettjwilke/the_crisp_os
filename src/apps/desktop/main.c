@@ -46,10 +46,10 @@ static const char *desk_icon_name(int i)
 static const gfx_icon_set_t *desk_icon_set(int i)
 {
     if (i == DI_HOME)
-        return &g_icon_folder;
+        return ui_app_icon("folder");
     if (i == DI_TRASH)
-        return &g_icon_trash;
-    return &g_icon_disk;
+        return ui_app_icon("trash");
+    return ui_app_icon("disk");
 }
 
 static void desk_icon_geom(int i, const gfx_rect_t *c, gfx_rect_t *icon,

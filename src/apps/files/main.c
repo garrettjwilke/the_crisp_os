@@ -251,15 +251,7 @@ static void files_prefs_save(void)
 
 static int ci_cmp(const char *a, const char *b)
 {
-    while (*a && *b) {
-        unsigned char ca = (unsigned char)*a++;
-        unsigned char cb = (unsigned char)*b++;
-        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
-        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
-        if (ca != cb)
-            return (int)ca - (int)cb;
-    }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+    return strcasecmp(a, b);
 }
 
 static const char *file_type_label(const file_ent_t *e)
@@ -599,13 +591,7 @@ static void join_path(char *out, size_t cap, const char *dir, const char *name)
 
 static const gfx_icon_set_t *icon_for(const file_ent_t *e)
 {
-    const char *dot;
-    if (is_dir_mode(e->mode))
-        return &g_icon_folder;
-    dot = strrchr(e->name, '.');
-    if (dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".md") || !strcmp(dot, ".log")))
-        return &g_icon_file_txt;
-    return &g_icon_file_bin;
+    return ui_file_icon(e->name, e->mode);
 }
 
 static void layout(const gfx_rect_t *c, gfx_rect_t *up_btn, gfx_rect_t *bc,
@@ -648,34 +634,7 @@ static int icon_cols(const gfx_rect_t *list)
 
 static void fit_icon_label(char *out, size_t cap, const char *name, int max_w)
 {
-    size_t n;
-    char tmp[32];
-
-    if (!out || cap == 0)
-        return;
-    out[0] = '\0';
-    if (!name)
-        return;
-    strncpy(out, name, cap - 1);
-    out[cap - 1] = '\0';
-    if (gfx_measure_text(out) <= max_w)
-        return;
-    n = strlen(out);
-    while (n > 1) {
-        n--;
-        memcpy(tmp, out, n);
-        tmp[n] = '\0';
-        if (n + 2 < sizeof(tmp)) {
-            tmp[n] = '.';
-            tmp[n + 1] = '.';
-            tmp[n + 2] = '\0';
-        }
-        if (gfx_measure_text(tmp) <= max_w) {
-            strncpy(out, tmp, cap - 1);
-            out[cap - 1] = '\0';
-            return;
-        }
-    }
+    gfx_truncate_text(name, out, (int)cap, max_w, "..");
 }
 
 static void draw_up_button(const gfx_rect_t *r, int pressed)
@@ -861,30 +820,9 @@ static void select_all(const gfx_rect_t *list)
 static void marquee_rect(const gfx_rect_t *list, int x0, int y0, int x1, int y1,
                          gfx_rect_t *out)
 {
-    int min_x = list->x;
-    int min_y = list->y;
-    int max_x = list->x + list->w - 1;
-    int max_y = list->y + list->h - 1;
-    int rx0, ry0, rx1, ry1;
-
-    if (max_x < min_x) max_x = min_x;
-    if (max_y < min_y) max_y = min_y;
-    if (x0 < min_x) x0 = min_x;
-    if (y0 < min_y) y0 = min_y;
-    if (x0 > max_x) x0 = max_x;
-    if (y0 > max_y) y0 = max_y;
-    if (x1 < min_x) x1 = min_x;
-    if (y1 < min_y) y1 = min_y;
-    if (x1 > max_x) x1 = max_x;
-    if (y1 > max_y) y1 = max_y;
-    rx0 = x0 < x1 ? x0 : x1;
-    rx1 = x0 > x1 ? x0 : x1;
-    ry0 = y0 < y1 ? y0 : y1;
-    ry1 = y0 > y1 ? y0 : y1;
-    out->x = (int16_t)rx0;
-    out->y = (int16_t)ry0;
-    out->w = (int16_t)(rx1 - rx0 + 1);
-    out->h = (int16_t)(ry1 - ry0 + 1);
+    *out = gfx_rect_from_drag(list, x0, y0, x1, y1);
+    if (out->w == 0) out->w = 1;
+    if (out->h == 0) out->h = 1;
 }
 
 static void draw(void)

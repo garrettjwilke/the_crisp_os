@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  16
+#define CRISP_API_VERSION  17
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -185,6 +185,9 @@
 #define API_UI_W_TABSIDE_LAY    170
 #define API_UI_W_TABSIDE_DR     171
 #define API_UI_W_TABSIDE_EV     172
+#define API_UI_APP_ICON         173
+#define API_UI_FILE_ICON        174
+#define API_GFX_TRUNCATE_TEXT   175
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -574,6 +577,16 @@ typedef struct {
 } gfx_text_req_t;
 
 typedef struct {
+    const char *src;
+    char       *dst;
+    int16_t     cap;
+    int16_t     max_w;
+    int16_t     font_id;   /* GFX_FONT_CURRENT (-1) = active font */
+    int16_t     pad;
+    const char *ellipsis;  /* NULL or "" = hard truncate without ellipsis */
+} gfx_trunc_req_t;
+
+typedef struct {
     const char *text;
     uint16_t    len;
     uint8_t     font_id;   /* 0xFF = block default font */
@@ -605,6 +618,9 @@ typedef struct {
 
 typedef struct gfx_icon gfx_icon_t;
 
+/* rt_doc_t.flags */
+#define RT_DOC_INVERT  (1U << 0)
+
 typedef struct {
     const rt_block_t *blocks;
     uint16_t          block_count;
@@ -619,7 +635,7 @@ typedef struct {
     int32_t           sel_start;
     int32_t           sel_end;
     uint16_t          hover_link;
-    uint16_t          pad;
+    uint16_t          flags;     /* RT_DOC_* */
     int32_t           caret;
     const char       *search;
     uint16_t          search_len;

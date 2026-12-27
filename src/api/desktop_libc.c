@@ -95,29 +95,7 @@ static void catalog_sort(crisp_app_ent_t *out, int n)
 
 const gfx_icon_set_t *crisp_app_icon(const char *name)
 {
-    if (!name || !name[0])
-        return &g_icon_app;
-    if (!strcmp(name, "files"))
-        return &g_icon_files;
-    if (!strcmp(name, "settings"))
-        return &g_icon_settings;
-    if (!strcmp(name, "desktop"))
-        return &g_icon_desktop;
-    if (!strcmp(name, "crisp-gui-lab"))
-        return &g_icon_gui_lab;
-    if (!strcmp(name, "terminal"))
-        return &g_icon_terminal;
-    if (!strcmp(name, "editor"))
-        return &g_icon_editor;
-    if (!strcmp(name, "epubReader"))
-        return &g_icon_epub;
-    if (!strcmp(name, "monitor"))
-        return &g_icon_monitor;
-    if (!strcmp(name, "crisp-browser") || !strcmp(name, "browser"))
-        return &g_icon_browser;
-    if (!strcmp(name, "crisp-wiki") || !strcmp(name, "wiki"))
-        return &g_icon_wiki;
-    return &g_icon_app;
+    return ui_app_icon(name);
 }
 
 static __attribute__((noinline)) int catalog_load_index(const char *idx_path, crisp_app_ent_t *out, int max, int n)

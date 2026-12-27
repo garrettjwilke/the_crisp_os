@@ -964,7 +964,7 @@ void dock_draw(void)
             int sep1_x, sep2_x;
             all_apps_cell_rect(&ac);
             all_apps_slot_rect(&as);
-            gfx_draw_icon_size(ac.x, ac.y, &g_icon_apps, icon);
+            gfx_draw_icon_size(ac.x, ac.y, ui_app_icon("apps"), icon);
             if (g_hot == HOT_APPS || g_held == HOT_APPS || apps_popup_is_apps_mode())
                 gfx_invert_rect(&as);
 
@@ -996,7 +996,7 @@ void dock_draw(void)
             {
                 int sel = g_edit ? (i == g_sel || i == g_drag_over) : (i == g_hot || i == g_held);
                 gfx_draw_icon_size(cell.x, cell.y,
-                                   g_ents[i].is_dir ? &g_icon_folder : crisp_app_icon(g_ents[i].name),
+                                   g_ents[i].is_dir ? ui_app_icon("folder") : crisp_app_icon(g_ents[i].name),
                                    icon);
                 if (!g_ents[i].avail) {
                     gfx_rect_t dim = cell;

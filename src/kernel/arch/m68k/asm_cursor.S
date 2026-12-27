@@ -254,8 +254,61 @@ cbb_done:
 | void fb_cursor_blit_asm(const fb_cursor_op_t *op)
 	.globl	fb_cursor_blit_asm
 fb_cursor_blit_asm:
-	movem.l	%d2-%d7/%a2-%a3,-(%sp)
-	movea.l	36(%sp),%a2
+	movem.l	%d2-%d7/%a2-%a4,-(%sp)
+	movea.l	40(%sp),%a2
+	move.w	OP_X(%a2),%d0
+	move.w	OP_Y(%a2),%d1
+	bsr	cursor_fast_ok
+	beq	fcb_slow
+
+	| On-screen fast path: 1 mulu.w total, zero per-byte bounds checks
+	movea.l	OP_FB(%a2),%a0
+	move.w	%d1,%d2
+	mulu.w	OP_STRIDE+2(%a2),%d2
+	adda.l	%d2,%a0
+	move.w	%d0,%d2
+	asr.w	#3,%d2
+	adda.w	%d2,%a0
+	move.w	%d0,%d2
+	andi.w	#7,%d2			| shift 0..7
+	movea.l	OP_MASK(%a2),%a1
+	movea.l	OP_INK(%a2),%a4
+	movea.l	OP_SAVE(%a2),%a3
+	move.l	OP_STRIDE(%a2),%d6
+	moveq	#15,%d7
+fcb_fast:
+	moveq	#0,%d0
+	move.w	(%a1)+,%d0
+	lsl.l	#8,%d0
+	lsr.l	%d2,%d0
+	not.l	%d0			| ~mask24
+	moveq	#0,%d1
+	move.w	(%a4)+,%d1
+	lsl.l	#8,%d1
+	lsr.l	%d2,%d1			| ink24
+	move.b	2(%a3),%d3
+	and.b	%d0,%d3
+	or.b	%d1,%d3
+	move.b	%d3,2(%a0)
+	lsr.l	#8,%d0
+	lsr.l	#8,%d1
+	move.b	1(%a3),%d3
+	and.b	%d0,%d3
+	or.b	%d1,%d3
+	move.b	%d3,1(%a0)
+	lsr.l	#8,%d0
+	lsr.l	#8,%d1
+	move.b	(%a3),%d3
+	and.b	%d0,%d3
+	or.b	%d1,%d3
+	move.b	%d3,(%a0)
+	addq.l	#3,%a3
+	adda.l	%d6,%a0
+	dbra	%d7,fcb_fast
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4
+	rts
+
+fcb_slow:
 	movea.l	OP_SAVE(%a2),%a3
 	moveq	#15,%d7
 	move.w	OP_Y(%a2),%d6
@@ -271,7 +324,7 @@ fcb_skip:
 	addq.l	#3,%a3
 	addq.w	#1,%d6
 	dbra	%d7,fcb_row
-	movem.l	(%sp)+,%d2-%d7/%a2-%a3
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4
 	rts
 
 | void fb_cursor_restamp_asm(const fb_cursor_op_t *op)
@@ -305,6 +358,7 @@ fcm_copy:
 
 	| Build new save at SAVE from framebuffer, then patch bytes that
 	| still belong to the old strip.
+	| Hoist row base pointer (1 mulu.w per visible row instead of per byte).
 	movea.l	OP_SAVE(%a2),%a3
 	moveq	#15,%d7
 	move.w	OP_Y(%a2),%d6
@@ -312,33 +366,28 @@ fcm_newrow:
 	move.w	OP_X(%a2),%d3
 	asr.w	#3,%d3
 	moveq	#2,%d5
-	move.w	%d6,%d0
-	sub.w	OP_Y(%a2),%d0		| row index 0..15
-	move.w	%d0,%d4
-	mulu.w	#3,%d4
-	lea	(%sp,%d4.w),%a4		| old save row if same y? rebuilt below
+	cmp.w	#0,%d6
+	blt	fcm_newrow_off
+	cmp.w	OP_HEIGHT(%a2),%d6
+	bge	fcm_newrow_off
+	movea.l	OP_FB(%a2),%a0
+	move.w	%d6,%d2
+	mulu.w	OP_STRIDE+2(%a2),%d2
+	adda.l	%d2,%a0			| a0 = row base for all 3 bytes!
+	move.w	%d6,%d4
+	sub.w	OP_OLDY(%a2),%d4	| d4 = row - old_y (invariant across 3 bytes)
 fcm_newcol:
 	clr.b	(%a3)
-	cmp.w	#0,%d6
-	blt	fcm_newnext
-	cmp.w	OP_HEIGHT(%a2),%d6
-	bge	fcm_newnext
 	tst.w	%d3
 	bmi	fcm_newnext
 	cmp.w	OP_STRIDE+2(%a2),%d3
 	bge	fcm_newnext
 	| default: live framebuffer
-	movea.l	OP_FB(%a2),%a0
-	move.w	%d6,%d2
-	mulu.w	OP_STRIDE+2(%a2),%d2
-	adda.l	%d2,%a0
 	move.b	(%a0,%d3.w),(%a3)
 	| override from old save if covered
-	move.w	%d6,%d0
-	sub.w	OP_OLDY(%a2),%d0
-	cmp.w	#0,%d0
+	cmp.w	#0,%d4
 	blt	fcm_newnext
-	cmp.w	#16,%d0
+	cmp.w	#16,%d4
 	bge	fcm_newnext
 	move.w	%d3,%d1
 	move.w	OP_OLDX(%a2),%d2
@@ -348,13 +397,21 @@ fcm_newcol:
 	blt	fcm_newnext
 	cmp.w	#3,%d1
 	bge	fcm_newnext
-	mulu.w	#3,%d0
+	move.w	%d4,%d0
+	add.w	%d0,%d0
+	add.w	%d4,%d0			| d0 = d4 * 3 (no mulu!)
 	add.w	%d1,%d0
 	move.b	(%sp,%d0.w),(%a3)
 fcm_newnext:
 	addq.l	#1,%a3
 	addq.w	#1,%d3
 	dbra	%d5,fcm_newcol
+	bra.s	fcm_newrow_done
+fcm_newrow_off:
+	clr.b	(%a3)+
+	clr.b	(%a3)+
+	clr.b	(%a3)+
+fcm_newrow_done:
 	addq.w	#1,%d6
 	dbra	%d7,fcm_newrow
 
@@ -372,16 +429,20 @@ fcm_oldrow:
 	blt	fcm_oldskip
 	cmp.w	OP_HEIGHT(%a2),%d6
 	bge	fcm_oldskip
+	movea.l	OP_FB(%a2),%a0
+	move.w	%d6,%d2
+	mulu.w	OP_STRIDE+2(%a2),%d2
+	adda.l	%d2,%a0			| a0 = row base for all 3 bytes!
 	move.w	OP_OLDX(%a2),%d3
 	asr.w	#3,%d3
 	moveq	#2,%d5
+	move.w	%d6,%d4
+	sub.w	OP_Y(%a2),%d4		| d4 = old_row - new_y
 fcm_oldcol:
 	| skip if this byte is inside the new strip
-	move.w	%d6,%d0
-	sub.w	OP_Y(%a2),%d0
-	cmp.w	#0,%d0
+	cmp.w	#0,%d4
 	blt	fcm_restore
-	cmp.w	#16,%d0
+	cmp.w	#16,%d4
 	bge	fcm_restore
 	move.w	%d3,%d1
 	move.w	OP_X(%a2),%d2
@@ -396,10 +457,6 @@ fcm_restore:
 	bmi	fcm_oldnext
 	cmp.w	OP_STRIDE+2(%a2),%d3
 	bge	fcm_oldnext
-	movea.l	OP_FB(%a2),%a0
-	move.w	%d6,%d2
-	mulu.w	OP_STRIDE+2(%a2),%d2
-	adda.l	%d2,%a0
 	move.b	(%a4),(%a0,%d3.w)
 fcm_oldnext:
 	addq.l	#1,%a4

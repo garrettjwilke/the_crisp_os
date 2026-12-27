@@ -304,23 +304,12 @@ static void sync_sidebar_list(void)
 
 static int resolve_font_id(const char *name, int fallback)
 {
-	int id;
-	if (!name || !name[0])
-		return fallback;
-	id = gfx_font_find(name);
-	return id >= 0 ? id : fallback;
+	return gfx_font_resolve(name, fallback);
 }
 
 static void font_name_for_id(int id, char *out, int cap)
 {
-	gfx_font_info_t fi;
-	if (!out || cap < 2)
-		return;
-	out[0] = '\0';
-	if (gfx_font_info(id, &fi) == 0 && fi.name[0]) {
-		strncpy(out, fi.name, (size_t)cap - 1);
-		out[cap - 1] = '\0';
-	}
+	gfx_font_display_name(NULL, id, out, cap);
 }
 
 static void map_legacy_fonts(void)

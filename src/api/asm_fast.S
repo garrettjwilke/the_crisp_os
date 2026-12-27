@@ -550,3 +550,63 @@ wtc_diff:
 	sub.l	%d1,%d0
 	movem.l	(%sp)+,%d2-%d4
 	rts
+
+| int crisp_u32_to_dec_asm(uint32_t u, char *buf_rev)
+| Writes reversed ASCII decimal digits into buf_rev, returns digit count.
+	.globl	crisp_u32_to_dec_asm
+crisp_u32_to_dec_asm:
+	move.l	4(%sp),%d0		| u
+	movea.l	8(%sp),%a0		| buf_rev
+	movea.l	%a0,%a1
+	tst.l	%d0
+	bne.s	au2d_nz
+	move.b	#'0',(%a0)+
+	moveq	#1,%d0
+	rts
+au2d_nz:
+#ifdef __mc68020__
+au2d_020:
+	divul.l	#10,%d1:%d0		| d0 = q, d1 = rem
+	addi.b	#'0',%d1
+	move.b	%d1,(%a0)+
+	tst.l	%d0
+	bne.s	au2d_020
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	rts
+#else
+	cmpi.l	#655360,%d0
+	bcs.s	au2d_small
+	move.l	%d2,-(%sp)
+au2d_big:
+	move.l	%d0,%d1
+	clr.w	%d1
+	swap	%d1
+	divu.w	#10,%d1
+	move.w	%d1,%d2
+	move.w	%d0,%d1
+	divu.w	#10,%d1
+	swap	%d2
+	move.w	%d1,%d2
+	move.l	%d2,%d0
+	swap	%d1
+	addi.b	#'0',%d1
+	move.b	%d1,(%a0)+
+	cmpi.l	#655360,%d0
+	bcc.s	au2d_big
+	move.l	(%sp)+,%d2
+	tst.l	%d0
+	beq.s	au2d_done
+au2d_small:
+	divu.w	#10,%d0
+	swap	%d0
+	addi.b	#'0',%d0
+	move.b	%d0,(%a0)+
+	clr.w	%d0
+	swap	%d0
+	bne.s	au2d_small
+au2d_done:
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	rts
+#endif

@@ -530,6 +530,12 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_busy_end();
     case API_UI_BUSY_UPDATE:
         return ui_busy_update((const char *)(uintptr_t)a1);
+    case API_UI_APP_ICON:
+        return (int32_t)(uintptr_t)ui_app_icon((const char *)(uintptr_t)a1);
+    case API_UI_FILE_ICON:
+        return (int32_t)(uintptr_t)ui_file_icon((const char *)(uintptr_t)a1, (uint16_t)a2);
+    case API_GFX_TRUNCATE_TEXT:
+        return gfx_truncate_text((const gfx_trunc_req_t *)(uintptr_t)a1);
 
     default:
         return -1;

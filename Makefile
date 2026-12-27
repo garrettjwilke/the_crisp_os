@@ -75,6 +75,7 @@ KERNEL_ASM_SRCS := \
 	src/kernel/arch/m68k/vectors.S \
 	src/kernel/arch/m68k/asm_fb.S \
 	src/kernel/arch/m68k/asm_cursor.S \
+	src/kernel/arch/m68k/asm_net.S \
 	src/kernel/lib/asm_string.S
 
 KERNEL_C_SRCS := \
@@ -146,7 +147,8 @@ KERNEL_OBJS := \
 	$(patsubst %.c,$(OBJROOT)/%.o,$(KERNEL_C_SRCS)) \
 	$(patsubst %.c,$(OBJROOT)/%.o,$(LWIP_C_SRCS)) \
 	$(OBJROOT)/gen/gen_cursors.o \
-	$(OBJROOT)/gen/gen_patterns.o
+	$(OBJROOT)/gen/gen_patterns.o \
+	$(OBJROOT)/gen/gen_icons.o
 
 LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
                -Wno-unused-function -Wno-address-of-packed-member
@@ -346,9 +348,9 @@ $(OBJROOT)/src/api/desktop_libc.o: src/api/desktop_libc.c src/api/include/crisp_
 
 $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/kernel/include/crisp_api.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
-	$(CC) $(APP_CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----

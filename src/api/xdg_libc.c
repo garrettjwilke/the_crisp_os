@@ -230,3 +230,33 @@ int crisp_open_file(const char *path)
     }
     return ui_app_launch_arg(app, path);
 }
+
+int crisp_config_get_int(const char *path, const char *key,
+                         int def, int min_v, int max_v)
+{
+    char val[32];
+    int v;
+    if (!path || !key)
+        return def;
+    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+        return def;
+    v = atoi(val);
+    if (v < min_v) v = min_v;
+    if (v > max_v) v = max_v;
+    return v;
+}
+
+void crisp_config_get_str(const char *path, const char *key,
+                          char *out, size_t cap, const char *def)
+{
+    if (!out || cap == 0)
+        return;
+    if (path && key && crisp_config_get(path, key, out, cap) == 0 && out[0])
+        return;
+    if (def) {
+        strncpy(out, def, cap - 1);
+        out[cap - 1] = '\0';
+    } else {
+        out[0] = '\0';
+    }
+}

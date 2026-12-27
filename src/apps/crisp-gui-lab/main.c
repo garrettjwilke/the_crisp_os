@@ -195,11 +195,11 @@ typedef struct {
 
 static drag_icon_item_t g_drag_items[3] = {
     { 16,  12, "notes.txt", "text/plain",
-      "Hello from notes.txt! Dropped via Crisp MIME DnD.", &g_icon_file_txt },
+      "Hello from notes.txt! Dropped via Crisp MIME DnD.", NULL },
     { 92,  12, "docs",      "inode/directory",
-      "/home/docs", &g_icon_folder },
+      "/home/docs", NULL },
     { 164, 12, "app",       "application/x-crisp-app",
-      "/bin/crisp-gui-lab", &g_icon_app }
+      "/bin/crisp-gui-lab", NULL }
 };
 static int g_drag_idx = -1;
 static int16_t g_drag_off_x;
@@ -1392,15 +1392,23 @@ static void draw_icons_window(void)
         return;
     }
     do {
+        static const char *const names[] = {
+            "app", "apps", "browser", "desktop", "disk", "editor",
+            "epubReader", "file_bin", "file_txt", "files", "folder",
+            "crisp-gui-lab", "monitor", "settings", "terminal",
+            "trash", "up", "wiki"
+        };
+        int n = (int)(sizeof(names) / sizeof(names[0]));
         gfx_draw_header(4, 2, "PNG Icons (32x32 & 16x16)");
-        for (i = 0; i < CRISP_ICON_COUNT; i++) {
+        for (i = 0; i < n; i++) {
+            const gfx_icon_set_t *ic = ui_app_icon(names[i]);
             int col = i % 3;
             int row = i / 3;
             int x = 10 + col * 86;
             int y = 24 + row * 64;
-            gfx_draw_icon_size(x, y, g_all_icons[i], GFX_ICON_LARGE);
-            gfx_draw_icon_size(x + 38, y + 8, g_all_icons[i], GFX_ICON_SMALL);
-            gfx_draw_text(x, y + 36, g_all_icon_names[i]);
+            gfx_draw_icon_size(x, y, ic, GFX_ICON_LARGE);
+            gfx_draw_icon_size(x + 38, y + 8, ic, GFX_ICON_SMALL);
+            gfx_draw_text(x, y + 36, names[i]);
         }
     } while (ui_win_more_draw(g_wins[WT_ICONS]));
     ui_win_end_draw();
@@ -1810,7 +1818,10 @@ int main(int argc, char **argv)
         return 1;
     }
     ui_win_set_menu(g_main, g_lab_menus, 1, UI_MENU_FIXED);
-    ui_win_set_icon(g_main, &g_icon_gui_lab);
+    ui_win_set_icon(g_main, ui_app_icon("crisp-gui-lab"));
+    g_drag_items[0].icon = ui_app_icon("file_txt");
+    g_drag_items[1].icon = ui_app_icon("folder");
+    g_drag_items[2].icon = ui_app_icon("app");
     ui_hotkey_register(' ', UI_MOD_CMD);
 
     for (i = 1; i < argc; i++) {

@@ -558,6 +558,8 @@ int vfprintf(FILE *fp, const char *fmt, va_list ap)
 __attribute__((weak))
 char *strpbrk(const char *s, const char *accept)
 {
+    if (!s || !accept)
+        return NULL;
     while (*s) {
         const char *a = accept;
         while (*a) {
@@ -566,6 +568,59 @@ char *strpbrk(const char *s, const char *accept)
             a++;
         }
         s++;
+    }
+    return NULL;
+}
+
+static inline unsigned char to_lower_ascii(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c;
+}
+
+int strcasecmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        unsigned char ca = to_lower_ascii((unsigned char)*a);
+        unsigned char cb = to_lower_ascii((unsigned char)*b);
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        a++;
+        b++;
+    }
+    return (int)to_lower_ascii((unsigned char)*a) -
+           (int)to_lower_ascii((unsigned char)*b);
+}
+
+int strncasecmp(const char *a, const char *b, size_t n)
+{
+    while (n > 0 && *a && *b) {
+        unsigned char ca = to_lower_ascii((unsigned char)*a);
+        unsigned char cb = to_lower_ascii((unsigned char)*b);
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        a++;
+        b++;
+        n--;
+    }
+    if (n == 0)
+        return 0;
+    return (int)to_lower_ascii((unsigned char)*a) -
+           (int)to_lower_ascii((unsigned char)*b);
+}
+
+char *strcasestr(const char *haystack, const char *needle)
+{
+    size_t nlen;
+    if (!haystack || !needle)
+        return NULL;
+    nlen = strlen(needle);
+    if (nlen == 0)
+        return (char *)haystack;
+    for (; *haystack; haystack++) {
+        if (to_lower_ascii((unsigned char)*haystack) ==
+            to_lower_ascii((unsigned char)*needle) &&
+            strncasecmp(haystack, needle, nlen) == 0)
+            return (char *)haystack;
     }
     return NULL;
 }
