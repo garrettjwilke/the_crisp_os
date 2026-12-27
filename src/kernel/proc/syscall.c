@@ -318,6 +318,10 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         mach_reboot();
         return 0;
 
+    case SYS_POWEROFF:
+        mach_poweroff();
+        return 0;
+
     case SYS_PIPE:
         return pipe_create_fds((int *)(uintptr_t)a1);
 

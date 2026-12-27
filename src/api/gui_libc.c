@@ -1331,3 +1331,13 @@ int ui_scroll_defer_event(ui_scroll_defer_t *sd, const gfx_rect_t *sb_r,
 
     return UI_SCROLL_NONE;
 }
+
+int ui_win_set_unsaved(int win, int unsaved)
+{
+    return (int)api_call2(API_UI_WIN_SET_UNSAVED, (uint32_t)win, (uint32_t)unsaved);
+}
+
+int ui_win_power_notify(int win, int action)
+{
+    return (int)api_call2(API_UI_WIN_POWER_NOTIFY, (uint32_t)win, (uint32_t)action);
+}

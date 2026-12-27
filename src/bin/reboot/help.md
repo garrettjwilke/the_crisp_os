@@ -1,5 +1,5 @@
 # reboot
-> Restart the machine.
+> Unmount all disks and restart the machine.
 
-- Reboot:
+- Reboot immediately:
 `reboot`

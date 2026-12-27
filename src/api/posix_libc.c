@@ -746,6 +746,8 @@ void yield(void) { sys_call0(SYS_YIELD); }
 void sleep_ticks(uint32_t ticks) { sys_call1(SYS_SLEEP, ticks); }
 uint32_t get_ticks(void) { return (uint32_t)sys_call0(SYS_TICKS); }
 int meminfo(sys_meminfo_t *out) { return sys_call1(SYS_MEMINFO, (uint32_t)(uintptr_t)out); }
+void crisp_reboot(void) { sys_call0(SYS_REBOOT); }
+void crisp_poweroff(void) { sys_call0(SYS_POWEROFF); }
 
 /* =========================================================================
  * <crisp_tty.h> — Shared consistent CLI line editor

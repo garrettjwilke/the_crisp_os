@@ -261,6 +261,8 @@ void kmain(void)
 
 void __attribute__((noreturn)) mach_reboot(void)
 {
+    preempt_disable();
+    vfs_umount_all();
     irq_disable();
     radius_prepare_reset();
 
@@ -301,4 +303,58 @@ void __attribute__((noreturn)) mach_reboot(void)
 
     __asm__ __volatile__("jmp (%0)" : : "a"(target));
     __builtin_unreachable();
+}
+
+void __attribute__((noreturn)) mach_poweroff(void)
+{
+    static const char serial_msg[] =
+        "\r\nthe crisp OS: all disks unmounted. It is now safe to turn off power.\r\n";
+    fb_info_t *fb;
+
+    preempt_disable();
+    vfs_umount_all();
+
+    cursor_enable(false);
+    fb_console_suspend();
+
+    fb = gfx_fb();
+    if (fb && fb->base && fb->width && fb->height) {
+        int bw = 310, bh = 74;
+        int bx = ((int)fb->width - bw) / 2;
+        int by = ((int)fb->height - bh) / 2;
+        const char *l1 = "It is now safe to turn off";
+        const char *l2 = "your Macintosh.";
+        gfx_text_req_t req;
+        int w1, w2;
+
+        gfx_reset_clip();
+        gfx_set_origin(0, 0);
+        gfx_fill_rect(0, 0, fb->width, fb->height, GFX_PAT_GRAY);
+        gfx_fill_rect(bx, by, bw, bh, GFX_PAT_WHITE);
+        gfx_box(bx, by, bw, bh, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
+
+        kmemset(&req, 0, sizeof(req));
+        req.font_id = UI_FONT_CHROME;
+        req.len = -1;
+        req.style = GFX_TEXT_NORMAL;
+        req.text = l1;
+        w1 = gfx_measure_text_ex(&req);
+        req.x = (int16_t)(bx + (bw - w1) / 2);
+        req.y = (int16_t)(by + 20);
+        gfx_draw_text_ex(&req);
+
+        req.text = l2;
+        w2 = gfx_measure_text_ex(&req);
+        req.x = (int16_t)(bx + (bw - w2) / 2);
+        req.y = (int16_t)(by + 40);
+        gfx_draw_text_ex(&req);
+        gfx_present_all();
+    }
+
+    for (const char *p = serial_msg; *p; p++)
+        scc_putc(*p);
+
+    irq_disable();
+    for (;;)
+        __asm__ __volatile__("stop #0x2700");
 }

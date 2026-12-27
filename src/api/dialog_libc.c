@@ -84,16 +84,27 @@ static void dlg_inset(gfx_rect_t *r, int pad)
     if (r->h < 0) r->h = 0;
 }
 
-static void dlg_btns(const gfx_rect_t *c, gfx_rect_t *ok, gfx_rect_t *cancel, int two)
+static int dlg_btn_w(const char *label)
+{
+    int w = label ? gfx_measure_text(label) + 18 : 64;
+    if (w < 64)
+        w = 64;
+    if (w > 120)
+        w = 120;
+    return w;
+}
+
+static void dlg_btns(const gfx_rect_t *c, gfx_rect_t *ok, gfx_rect_t *cancel,
+                     int two, const char *ok_label, const char *cancel_label)
 {
     gfx_rect_t rem = *c;
     gfx_rect_t row;
 
     dlg_inset(&rem, 2);
     row = gfx_rect_split_bottom(&rem, 18, 0);
-    *ok = gfx_rect_split_right(&row, 64, two ? 6 : 0);
+    *ok = gfx_rect_split_right(&row, dlg_btn_w(ok_label), two ? 6 : 0);
     if (two)
-        *cancel = gfx_rect_split_right(&row, 64, 0);
+        *cancel = gfx_rect_split_right(&row, dlg_btn_w(cancel_label), 0);
     else {
         cancel->x = cancel->y = 0;
         cancel->w = cancel->h = 0;
@@ -180,7 +191,9 @@ static void dlg_draw_msg(const gfx_rect_t *r, const char *msg)
     }
 }
 
-static int dlg_run(const char *title, const char *msg, int confirm)
+static int dlg_run(const char *title, const char *msg, int confirm,
+                   int sys_critical,
+                   const char *ok_label, const char *cancel_label)
 {
     ui_win_desc_t d;
     ui_event_t ev;
@@ -188,11 +201,18 @@ static int dlg_run(const char *title, const char *msg, int confirm)
     int result = 0;
     int dw, dh, inner, lines, fh;
     gfx_rect_t wa;
-    ui_button_t okb = { "OK", UI_W_DEFAULT, 0, 0 };
-    ui_button_t cab = { "Cancel", UI_W_CANCEL, 0, 0 };
+    ui_button_t okb;
+    ui_button_t cab;
+
+    memset(&okb, 0, sizeof(okb));
+    okb.label = (ok_label && ok_label[0]) ? ok_label : "OK";
+    okb.flags = UI_W_DEFAULT;
+    memset(&cab, 0, sizeof(cab));
+    cab.label = (cancel_label && cancel_label[0]) ? cancel_label : "Cancel";
+    cab.flags = UI_W_CANCEL;
 
     memset(&d, 0, sizeof(d));
-    d.type = UI_WIN_MODAL;
+    d.type = sys_critical ? UI_WIN_SYS_MODAL : UI_WIN_MODAL;
     d.title = title ? title : "Alert";
     ui_get_work_area(&wa);
     dw = 340;
@@ -217,7 +237,8 @@ static int dlg_run(const char *title, const char *msg, int confirm)
     if (win < 0)
         return 0;
     ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
-    crisp_beep();
+    if (!sys_critical)
+        crisp_beep();
 
     for (;;) {
         if (ui_wait_event(&ev) <= 0)
@@ -238,7 +259,7 @@ static int dlg_run(const char *title, const char *msg, int confirm)
             ev.win == (uint16_t)win) {
             gfx_rect_t c, ok, cancel;
             if (ui_win_content(win, &c) == 0) {
-                dlg_btns(&c, &ok, &cancel, confirm);
+                dlg_btns(&c, &ok, &cancel, confirm, okb.label, cab.label);
                 if (ui_w_button_event(&ok, &okb, &ev) == 2) {
                     result = 1;
                     break;
@@ -255,7 +276,7 @@ static int dlg_run(const char *title, const char *msg, int confirm)
             if (ui_win_content(win, &c) == 0) {
                 do {
                     gfx_rect_t rem = c;
-                    dlg_btns(&c, &ok, &cancel, confirm);
+                    dlg_btns(&c, &ok, &cancel, confirm, okb.label, cab.label);
                     dlg_inset(&rem, 2);
                     gfx_rect_split_bottom(&rem, 18, 6);
                     dlg_draw_msg(&rem, msg);
@@ -275,13 +296,25 @@ static int dlg_run(const char *title, const char *msg, int confirm)
 
 int ui_alert(const char *title, const char *msg)
 {
-    dlg_run(title, msg, 0);
+    dlg_run(title, msg, 0, 0, "OK", "Cancel");
     return 0;
 }
 
 int ui_confirm(const char *title, const char *msg)
 {
-    return dlg_run(title, msg, 1);
+    return dlg_run(title, msg, 1, 0, "OK", "Cancel");
+}
+
+int ui_confirm_ex(const char *title, const char *msg,
+                  const char *ok_label, const char *cancel_label)
+{
+    return dlg_run(title, msg, 1, 0, ok_label, cancel_label);
+}
+
+int ui_sys_confirm(const char *title, const char *msg,
+                   const char *ok_label, const char *cancel_label)
+{
+    return dlg_run(title, msg, 1, 1, ok_label, cancel_label);
 }
 
 static void dlg_join(char *out, int cap, const char *dir, const char *name)
@@ -1097,7 +1130,7 @@ int ui_prompt(const char *title, const char *label, char *buf, int cap)
             break;
         if (ui_win_content(win, &c) != 0)
             continue;
-        dlg_btns(&c, &ok, &cancel, 1);
+        dlg_btns(&c, &ok, &cancel, 1, okb.label, cab.label);
         field = c;
         dlg_inset(&field, 8);
         lab = gfx_rect_split_top(&field, 14, 4);
@@ -1123,7 +1156,7 @@ int ui_prompt(const char *title, const char *label, char *buf, int cap)
         }
         if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
             do {
-                dlg_btns(&c, &ok, &cancel, 1);
+                dlg_btns(&c, &ok, &cancel, 1, okb.label, cab.label);
                 field = c;
                 dlg_inset(&field, 8);
                 lab = gfx_rect_split_top(&field, 14, 4);

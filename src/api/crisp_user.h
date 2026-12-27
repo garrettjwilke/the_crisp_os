@@ -31,5 +31,7 @@ void     sleep_ticks(uint32_t ticks);
 uint32_t get_ticks(void);
 int      meminfo(sys_meminfo_t *out);
 int      crisp_proc_list(sys_procinfo_t *out, int max);
+void     crisp_reboot(void);
+void     crisp_poweroff(void);
 
 #endif /* THE_CRISP_USER_H */

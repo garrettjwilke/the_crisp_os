@@ -212,6 +212,7 @@ void kputc(char c);
 void kputs(const char *s);
 void panic(const char *msg);
 void mach_reboot(void) __attribute__((noreturn));
+void mach_poweroff(void) __attribute__((noreturn));
 
 /* VIA & timer (kernel/drivers/via.c) */
 void via_init(void);

@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  17
+#define CRISP_API_VERSION  18
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -188,6 +188,8 @@
 #define API_UI_APP_ICON         173
 #define API_UI_FILE_ICON        174
 #define API_GFX_TRUNCATE_TEXT   175
+#define API_UI_WIN_SET_UNSAVED  176
+#define API_UI_WIN_POWER_NOTIFY 177
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
@@ -348,6 +350,11 @@
 #define UI_EV_DROP         20
 #define UI_EV_OPEN         21
 #define UI_EV_SETTINGS     22
+#define UI_EV_POWER_REQ    23
+
+/* Power action values for UI_EV_POWER_REQ (ev.key) / ui_win_power_notify() */
+#define UI_POWER_OFF       0
+#define UI_POWER_REBOOT    1
 
 #define UI_KEY_TAB     9
 #define UI_KEY_ESC     27
@@ -526,6 +533,7 @@ typedef struct {
 
 #define UI_WINFO_MAXIMIZED  (1U << 0)
 #define UI_WINFO_FULLSCREEN (1U << 1)
+#define UI_WINFO_UNSAVED    (1U << 2)
 
 /* Owner-only snapshot of one session window, including minimized windows. */
 typedef struct {

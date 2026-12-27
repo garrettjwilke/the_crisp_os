@@ -536,6 +536,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return (int32_t)(uintptr_t)ui_file_icon((const char *)(uintptr_t)a1, (uint16_t)a2);
     case API_GFX_TRUNCATE_TEXT:
         return gfx_truncate_text((const gfx_trunc_req_t *)(uintptr_t)a1);
+    case API_UI_WIN_SET_UNSAVED:
+        return ui_win_set_unsaved((int)a1, (int)a2);
+    case API_UI_WIN_POWER_NOTIFY:
+        return ui_win_power_notify((int)a1, (int)a2);
 
     default:
         return -1;

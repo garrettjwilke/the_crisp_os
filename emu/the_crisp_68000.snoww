@@ -14,49 +14,264 @@
   ],
   "viewport_scale": 2.0,
   "rom_path": "../../mac68k-linux/roms/MacSE.ROM",
-  "display_card_rom_path": null,
   "pram_path": null,
   "extension_rom_path": null,
-  "scsi_targets": [
+  "devices": [
     {
-      "Disk": "../build/HD00_the_crisp_os.hda"
+      "bus": "SCSI",
+      "slot": "0",
+      "model": "ScsiHardDisk",
+      "function": {
+        "HardDisk": {
+          "media": "../build/HD00_the_crisp_os.hda"
+        }
+      }
     },
-    "None",
     {
-      "Disk": "../build/HD20_the_crisp_home.hda"
+      "bus": "SCSI",
+      "slot": "1",
+      "model": "ScsiHardDisk",
+      "function": {
+        "HardDisk": {
+          "media": "../build/HD10_the_crisp_apps.hda"
+        }
+      }
     },
     {
-      "Disk": "../build/HD30_nugwiki.hda"
+      "bus": "SCSI",
+      "slot": "2",
+      "model": "ScsiHardDisk",
+      "function": {
+        "HardDisk": {
+          "media": "../build/HD20_the_crisp_home.hda"
+        }
+      }
     },
-    "Ethernet",
-    "None",
-    "None"
+    {
+      "bus": "SCSI",
+      "slot": "3",
+      "model": "ScsiHardDisk",
+      "function": {
+        "HardDisk": {
+          "media": "../build/HD30_nugwiki.hda"
+        }
+      }
+    },
+    {
+      "bus": "SCSI",
+      "slot": "4",
+      "model": "DaynaPortScsiLink",
+      "function": {
+        "Ethernet": {
+          "mac": [
+            0,
+            128,
+            25,
+            191,
+            97,
+            172
+          ],
+          "link": "NAT"
+        }
+      }
+    }
   ],
   "windows": {},
   "init_args": {
     "audio_disabled": false,
-    "monitor": null,
     "mouse_mode": "Absolute",
     "start_fastforward": false,
     "ram_size": null,
-    "override_fdd_type": null,
     "pmmu_enabled": false,
     "fpu_enabled": false,
-    "vram_size": null,
-    "overclock": null
+    "iie_joystick_emulation": true,
+    "overclock": null,
+    "cache_flush_workaround": false,
+    "vm_pflush_workaround": false
   },
   "model": "SE",
   "scaling_algorithm": "Linear",
   "pause_on_state_load": false,
   "shared_dir": null,
   "disassembly_labels": true,
+  "disassembly_physical": false,
   "floppy_images": [],
   "custom_datetime": null,
   "framebuffer_mode": "Centered",
   "shader_enabled": false,
-  "ethernet_link_type": "NAT",
+  "shader_configs": [
+    {
+      "id": "ImageAdjustment",
+      "enabled": false,
+      "parameters": {
+        "ia_monitor_gamma": 2.2,
+        "ia_B": 1.0,
+        "ia_luminance": 1.0,
+        "ia_LMASK": 0.0,
+        "ia_FLIP_HORZ": 0.0,
+        "ia_R": 1.0,
+        "ia_YPOS": 0.0,
+        "ia_bright_boost": 0.0,
+        "ia_G": 1.0,
+        "ia_ZOOM": 1.0,
+        "ia_GRAIN_STR": 0.0,
+        "ia_FLIP_VERT": 0.0,
+        "ia_BOTMASK": 0.0,
+        "ia_black_level": 0.0,
+        "ia_RMASK": 0.0,
+        "ia_SHARPEN": 0.0,
+        "ia_saturation": 1.0,
+        "ia_overscan_percent_x": 0.0,
+        "ia_contrast": 1.0,
+        "ia_TOPMASK": 0.0,
+        "ia_target_gamma": 2.2,
+        "ia_XPOS": 0.0,
+        "ia_overscan_percent_y": 0.0
+      }
+    },
+    {
+      "id": "GdvScanlines",
+      "enabled": true,
+      "parameters": {
+        "SCANLINE": 1.0,
+        "BEAM": 5.0
+      }
+    },
+    {
+      "id": "CrtLottes",
+      "enabled": true,
+      "parameters": {
+        "MASK_INTENSITY": 0.0,
+        "SCANLINE_THINNESS": 0.7,
+        "MASK": 0.0,
+        "SCAN_BLUR": 1.6,
+        "TRINITRON_CURVE": 0.0,
+        "CRT_GAMMA": 2.1,
+        "CORNER": 2.0,
+        "CURVATURE": 0.0
+      }
+    }
+  ],
   "serial_bridges": [
     null,
     null
-  ]
+  ],
+  "iie_joystick_bindings": [
+    [
+      {
+        "Key": "KeyX"
+      },
+      {
+        "Key": "Digit2"
+      },
+      {
+        "Key": "AltLeft"
+      },
+      {
+        "Key": "NumpadDecimal"
+      },
+      {
+        "Pad": "East"
+      }
+    ],
+    [
+      {
+        "Key": "KeyZ"
+      },
+      {
+        "Key": "Digit1"
+      },
+      {
+        "Key": "ControlLeft"
+      },
+      {
+        "Key": "Numpad0"
+      },
+      {
+        "Pad": "West"
+      }
+    ],
+    [
+      {
+        "Key": "KeyJ"
+      },
+      {
+        "Key": "Numpad4"
+      },
+      {
+        "Key": "ArrowLeft"
+      },
+      {
+        "Key": "KeyA"
+      },
+      {
+        "Pad": "DPadLeft"
+      }
+    ],
+    [
+      {
+        "Key": "KeyL"
+      },
+      {
+        "Key": "Numpad6"
+      },
+      {
+        "Key": "ArrowRight"
+      },
+      {
+        "Key": "KeyD"
+      },
+      {
+        "Pad": "DPadRight"
+      }
+    ],
+    [
+      {
+        "Key": "KeyI"
+      },
+      {
+        "Key": "Numpad8"
+      },
+      {
+        "Key": "ArrowUp"
+      },
+      {
+        "Key": "KeyW"
+      },
+      {
+        "Pad": "DPadUp"
+      }
+    ],
+    [
+      {
+        "Key": "KeyM"
+      },
+      {
+        "Key": "Numpad2"
+      },
+      {
+        "Key": "ArrowDown"
+      },
+      {
+        "Key": "KeyS"
+      },
+      {
+        "Pad": "DPadDown"
+      }
+    ]
+  ],
+  "nat_network": null,
+  "afp_shared_dir": null,
+  "afp_volume_name": "Snow",
+  "afp_max_version": "Max22",
+  "afp_settings": {
+    "scan_depth": 16,
+    "scan_entries_cap": 20000000,
+    "hidden_files": "Hide",
+    "follow_symlinks": false,
+    "probe_apple_double": true,
+    "wire_debug": false,
+    "read_only": true,
+    "mangle_case_clashes": true
+  }
 }

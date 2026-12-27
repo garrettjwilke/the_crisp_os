@@ -71,6 +71,8 @@ int      ui_win_set_geom(int win, const gfx_rect_t *r);
 int      ui_win_invalidate(int win, const gfx_rect_t *r);
 int      ui_win_set_flags(int win, uint32_t flags);
 int      ui_win_set_title(int win, const char *title);
+int      ui_win_set_unsaved(int win, int unsaved);
+int      ui_win_power_notify(int win, int action);
 int      ui_win_minimize(int win, int minimized);
 int      ui_win_maximize(int win, int maximized);
 int      ui_win_fullscreen(int win, int fullscreen);
@@ -235,6 +237,10 @@ int      crisp_beep(void);
 int      crisp_snd_play(const uint8_t *pcm, uint16_t len);
 int      ui_alert(const char *title, const char *msg);
 int      ui_confirm(const char *title, const char *msg);
+int      ui_confirm_ex(const char *title, const char *msg,
+                       const char *ok_label, const char *cancel_label);
+int      ui_sys_confirm(const char *title, const char *msg,
+                        const char *ok_label, const char *cancel_label);
 int      ui_open_file(char *path, int cap);
 int      ui_save_file(char *path, int cap);
 int      ui_save_file_in_dir(const char *title, const char *dir,

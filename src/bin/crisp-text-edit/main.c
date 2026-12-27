@@ -58,8 +58,10 @@ static void set_title(void)
         nm = slash ? slash + 1 : g_path;
     }
     snprintf(g_title, sizeof(g_title), "%s%s", g_dirty ? "*" : "", nm);
-    if (g_win > 0)
+    if (g_win > 0) {
         ui_win_set_title(g_win, g_title);
+        ui_win_set_unsaved(g_win, g_dirty);
+    }
 }
 
 static void mark_dirty(void)
@@ -342,6 +344,17 @@ int main(int argc, char **argv)
             draw();
             continue;
         }
+        if (ev.type == UI_EV_POWER_REQ) {
+            if (g_dirty) {
+                const char *msg = (ev.key == UI_POWER_REBOOT)
+                    ? "Save changes before rebooting?"
+                    : "Save changes before shutting down?";
+                if (ui_confirm_ex("Unsaved Changes", msg, "Save", "Cancel"))
+                    do_save();
+                draw();
+            }
+            continue;
+        }
         if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
             draw();
             continue;
@@ -351,9 +364,15 @@ int main(int argc, char **argv)
         {
             gfx_rect_t view;
             uint16_t before_len = g_tv.len;
+            uint16_t before_sel = g_tv.sel;
+            uint16_t before_cur = g_tv.cursor;
             view_rect(&c, &view);
             if (ui_w_textview_event(&view, &g_tv, &ev)) {
-                if (g_tv.len != before_len)
+                if (g_tv.len != before_len ||
+                    (before_sel != before_cur && ev.type == UI_EV_KEY &&
+                     !(ev.mods & (UI_MOD_CMD | UI_MOD_CTRL)) &&
+                     ((ev.key >= 32 && ev.key < 127) ||
+                      ev.key == UI_KEY_ENTER || ev.key == UI_KEY_TAB)))
                     mark_dirty();
                 draw_fast();
                 continue;

@@ -51,6 +51,7 @@ typedef struct {
     uint8_t    minimized;
     uint8_t    maximized;
     uint8_t    shaded;
+    uint8_t    unsaved;
     uint8_t    dirty_on;
     uint8_t    chrome_dirty;
     uint32_t   flags;
@@ -3664,7 +3665,8 @@ static void fill_win_info(int win, ui_win_t *w, ui_win_info_t *out)
     out->shaded = w->shaded;
     out->focused = (g_active_win == win) ? 1 : 0;
     out->state_flags = (uint8_t)((w->maximized ? UI_WINFO_MAXIMIZED : 0U) |
-                                 (w->fullscreen ? UI_WINFO_FULLSCREEN : 0U));
+                                 (w->fullscreen ? UI_WINFO_FULLSCREEN : 0U) |
+                                 (w->unsaved ? UI_WINFO_UNSAVED : 0U));
     kstrncpy(out->title, w->title, UI_WIN_INFO_TITLE - 1);
     out->title[UI_WIN_INFO_TITLE - 1] = '\0';
     for (i = 0; i < PROC_MAX; i++) {
@@ -3693,6 +3695,44 @@ int ui_win_info(int win, ui_win_info_t *out)
     if (!cur || !out || !w || cur->pid != g_owner)
         return -1;
     fill_win_info(win, w, out);
+    return 0;
+}
+
+int ui_win_set_unsaved(int win, int unsaved)
+{
+    proc_t *cur = proc_current();
+    ui_win_t *w = win_get(win);
+
+    if (!cur || !w || w->pid != cur->pid)
+        return -1;
+    w->unsaved = unsaved ? 1 : 0;
+    return 0;
+}
+
+int ui_win_power_notify(int win, int action)
+{
+    proc_t *cur = proc_current();
+    ui_win_t *w = win_get(win);
+    ui_event_t ev;
+
+    if (!cur || !w || !g_active || cur->pid != g_owner)
+        return -1;
+    if (w->minimized) {
+        w->minimized = 0;
+        order_insert_layer(win - 1);
+        damage_win(w);
+    } else {
+        raise_win_smart(win);
+    }
+    if (!(w->flags & UI_WF_NO_ACTIVATE))
+        set_active_win(win);
+    post_redraw();
+
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_POWER_REQ;
+    ev.win = (uint16_t)win;
+    ev.key = (uint16_t)action;
+    ev_push_client(ui_client_pid(w->pid), &ev);
     return 0;
 }
 

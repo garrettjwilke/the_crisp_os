@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 
 #define PANEL_W          264
-#define PANEL_H          216
+#define PANEL_H          242
 #define PANEL_CORNER_SZ  8
 #define PANEL_DWELL_TKS  2   /* ~240ms at 120ms timer */
 #define PANEL_MAX_APPS   4
@@ -516,6 +516,52 @@ static void tabs_rect(const gfx_rect_t *c, gfx_rect_t *r)
     r->h = 18;
 }
 
+static void footer_rects(const gfx_rect_t *c, gfx_rect_t *reboot_r, gfx_rect_t *power_r)
+{
+    int bw = (c->w - 16 - 6) / 2;
+    int y = c->h - 22;
+
+    reboot_r->x = 8;
+    reboot_r->y = (int16_t)y;
+    reboot_r->w = (int16_t)bw;
+    reboot_r->h = 18;
+
+    power_r->x = (int16_t)(8 + bw + 6);
+    power_r->y = (int16_t)y;
+    power_r->w = (int16_t)(c->w - 8 - power_r->x);
+    power_r->h = 18;
+}
+
+static void panel_request_power(int action)
+{
+    ui_win_info_t wins[16];
+    int n, i;
+
+    panel_close();
+    n = ui_session_list(wins, 16);
+    for (i = 0; i < n; i++) {
+        if (wins[i].state_flags & UI_WINFO_UNSAVED) {
+            ui_win_power_notify(wins[i].id, action);
+            return;
+        }
+    }
+    if (action == UI_POWER_REBOOT) {
+        if (!ui_sys_confirm("Reboot", "Are you sure you want to reboot?",
+                            "Reboot", "Cancel")) {
+            desk_redraw_now();
+            return;
+        }
+        crisp_reboot();
+    } else {
+        if (!ui_sys_confirm("Shut Down", "Are you sure you want to shut down?",
+                            "Shut Down", "Cancel")) {
+            desk_redraw_now();
+            return;
+        }
+        crisp_poweroff();
+    }
+}
+
 static const struct {
     const char *label;
     const char *path;
@@ -619,7 +665,7 @@ static void draw_system_tab(const gfx_rect_t *c)
     gfx_draw_text(8, y, g_net_line);
 
     btn.x = 8;
-    btn.y = (int16_t)(c->h - 24);
+    btn.y = (int16_t)(c->h - 50);
     btn.w = 104;
     btn.h = 18;
     ui_draw_button(&btn, "Open Monitor", 0);
@@ -634,11 +680,11 @@ static void draw_apps_tab(const gfx_rect_t *c)
         gfx_draw_text(8, y, "No open app options.");
         return;
     }
-    for (i = 0; i < g_napp_panels && y < c->h - 16; i++) {
+    for (i = 0; i < g_napp_panels && y < c->h - 44; i++) {
         app_panel_entry_t *e = &g_app_panels[i];
         gfx_draw_bold(8, y, e->app);
         y += 15;
-        for (j = 0; j < e->nopts && y < c->h - 14; j++) {
+        for (j = 0; j < e->nopts && y < c->h - 42; j++) {
             crisp_app_panel_opt_t *o = &e->opts[j];
             if (o->kind == CRISP_POPT_TOGGLE) {
                 ui_checkbox_t cb;
@@ -668,7 +714,7 @@ static void draw_apps_tab(const gfx_rect_t *c)
 
 void panel_draw(void)
 {
-    gfx_rect_t c, cfg_r, close_r, tr, badge;
+    gfx_rect_t c, cfg_r, close_r, tr, badge, reboot_r, power_r;
 
     if (g_panel <= 0)
         return;
@@ -714,6 +760,12 @@ void panel_draw(void)
             draw_system_tab(&c);
         else
             draw_apps_tab(&c);
+
+        /* Persistent Power Footer */
+        gfx_hline(4, c.h - 27, c.w - 8);
+        footer_rects(&c, &reboot_r, &power_r);
+        ui_draw_button(&reboot_r, "Reboot", 0);
+        ui_draw_button(&power_r, "Shut Down", 0);
     } while (ui_win_more_draw(g_panel));
     ui_win_end_draw();
 }
@@ -773,7 +825,7 @@ static void click_quick_tab(const gfx_rect_t *c, int x, int y)
 
 static void click_system_tab(const gfx_rect_t *c, int x, int y)
 {
-    gfx_rect_t btn = { 8, (int16_t)(c->h - 24), 104, 18 };
+    gfx_rect_t btn = { 8, (int16_t)(c->h - 50), 104, 18 };
     if (gfx_rect_contains(&btn, x, y)) {
         panel_close();
         desk_launch_path("/bin/crisp-monitor", "crisp-monitor");
@@ -785,10 +837,10 @@ static void click_apps_tab(const gfx_rect_t *c, int x, int y)
 {
     int i, j, row_y = 48;
 
-    for (i = 0; i < g_napp_panels && row_y < c->h - 16; i++) {
+    for (i = 0; i < g_napp_panels && row_y < c->h - 44; i++) {
         app_panel_entry_t *e = &g_app_panels[i];
         row_y += 15;
-        for (j = 0; j < e->nopts && row_y < c->h - 14; j++) {
+        for (j = 0; j < e->nopts && row_y < c->h - 42; j++) {
             if (y >= row_y - 2 && y < row_y + 16 && x >= 8 && x < c->w - 8) {
                 ipc_msg_t msg;
                 crisp_app_panel_opt_t *o = &e->opts[j];
@@ -840,6 +892,7 @@ void panel_event(const ui_event_t *ev)
     }
 
     if (ev->type == UI_EV_MOUSE_UP) {
+        gfx_rect_t reboot_r, power_r;
         header_rects(&c, &cfg_r, &close_r);
         if (gfx_rect_contains(&close_r, ev->x, ev->y)) {
             panel_close();
@@ -849,6 +902,15 @@ void panel_event(const ui_event_t *ev)
             panel_close();
             desk_launch_path("/bin/crisp-settings", "crisp-settings");
             dock_rebuild();
+            return;
+        }
+        footer_rects(&c, &reboot_r, &power_r);
+        if (gfx_rect_contains(&reboot_r, ev->x, ev->y)) {
+            panel_request_power(UI_POWER_REBOOT);
+            return;
+        }
+        if (gfx_rect_contains(&power_r, ev->x, ev->y)) {
+            panel_request_power(UI_POWER_OFF);
             return;
         }
         if (g_tabs.selected == PTAB_QUICK)

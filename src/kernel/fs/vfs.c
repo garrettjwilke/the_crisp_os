@@ -218,6 +218,8 @@ int vfs_umount(const char *mountpoint)
 
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mp) == 0) {
+            if (g_mounts[i].ops && g_mounts[i].ops->sync)
+                g_mounts[i].ops->sync(&g_mounts[i]);
             if (g_mounts[i].ops && g_mounts[i].ops->umount)
                 g_mounts[i].ops->umount(&g_mounts[i]);
             g_mounts[i].active = false;
@@ -225,6 +227,45 @@ int vfs_umount(const char *mountpoint)
         }
     }
     return -1;
+}
+
+void vfs_umount_all(void)
+{
+    /* Close and flush any open VFS file descriptors */
+    for (int i = 0; i < VFS_MAX_FDS; i++) {
+        if (!g_fds[i].used)
+            continue;
+        vfs_mount_t *mnt = g_fds[i].mnt;
+        uint32_t ino = g_fds[i].ino;
+        g_fds[i].used = false;
+        g_fds[i].refs = 0;
+        if (mnt && mnt->ops && mnt->ops->release)
+            mnt->ops->release(mnt, ino);
+        if (mnt && mnt->ops && mnt->ops->sync)
+            mnt->ops->sync(mnt);
+    }
+
+    /* Unmount all non-root filesystems first */
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (!g_mounts[i].active || kstrcmp(g_mounts[i].path, "/") == 0)
+            continue;
+        if (g_mounts[i].ops && g_mounts[i].ops->sync)
+            g_mounts[i].ops->sync(&g_mounts[i]);
+        if (g_mounts[i].ops && g_mounts[i].ops->umount)
+            g_mounts[i].ops->umount(&g_mounts[i]);
+        g_mounts[i].active = false;
+    }
+
+    /* Finally sync and unmount root filesystem */
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (!g_mounts[i].active)
+            continue;
+        if (g_mounts[i].ops && g_mounts[i].ops->sync)
+            g_mounts[i].ops->sync(&g_mounts[i]);
+        if (g_mounts[i].ops && g_mounts[i].ops->umount)
+            g_mounts[i].ops->umount(&g_mounts[i]);
+        g_mounts[i].active = false;
+    }
 }
 
 const vfs_mount_t *vfs_get_mount(int index)

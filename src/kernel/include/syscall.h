@@ -76,6 +76,7 @@
 #define SYS_PROCTAB     68
 #define SYS_REALLOC     69
 #define SYS_NETSTATS    70
+#define SYS_POWEROFF    71
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16
