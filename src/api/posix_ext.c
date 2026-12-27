@@ -491,3 +491,283 @@ int crisp_maybe_help(int argc, char **argv, const char *cmd)
     }
     return 0;
 }
+
+FILE *fdopen(int fd, const char *mode)
+{
+    (void)mode;
+    if (fd < 0)
+        return NULL;
+    FILE *fp = (FILE *)calloc(1, sizeof(FILE));
+    if (!fp)
+        return NULL;
+    fp->fd = fd;
+    return fp;
+}
+
+int fseek(FILE *fp, long offset, int whence)
+{
+    if (!fp)
+        return -1;
+    fflush(fp);
+    if (whence == SEEK_CUR && fp->rbuf_pos < fp->rbuf_len)
+        offset -= (long)(fp->rbuf_len - fp->rbuf_pos);
+    fp->rbuf_pos = 0;
+    fp->rbuf_len = 0;
+    fp->eof = 0;
+    return lseek(fp->fd, (off_t)offset, whence) < 0 ? -1 : 0;
+}
+
+long ftell(FILE *fp)
+{
+    if (!fp)
+        return -1L;
+    fflush(fp);
+    off_t pos = lseek(fp->fd, 0, SEEK_CUR);
+    if (pos < 0)
+        return -1L;
+    if (fp->rbuf_pos < fp->rbuf_len)
+        pos -= (off_t)(fp->rbuf_len - fp->rbuf_pos);
+    return (long)pos;
+}
+
+int remove(const char *path)
+{
+    return unlink(path);
+}
+
+int sprintf(char *buf, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, (size_t)0x7FFFFFFF, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+int vfprintf(FILE *fp, const char *fmt, va_list ap)
+{
+    char buf[1024];
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    if (n > 0) {
+        size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+        fwrite(buf, 1, len, fp);
+    }
+    return n;
+}
+
+__attribute__((weak))
+char *strpbrk(const char *s, const char *accept)
+{
+    while (*s) {
+        const char *a = accept;
+        while (*a) {
+            if (*s == *a)
+                return (char *)s;
+            a++;
+        }
+        s++;
+    }
+    return NULL;
+}
+
+unsigned long long strtoull(const char *s, char **endptr, int base)
+{
+    const char *p = s;
+    unsigned long long val = 0;
+    int neg = 0;
+
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') { p++; }
+
+    if (base == 0) {
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            base = 16; p += 2;
+        } else if (p[0] == '0') {
+            base = 8; p++;
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+    }
+
+    const char *start = p;
+    while (*p) {
+        int d;
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        val = val * (unsigned long long)base + (unsigned long long)d;
+        p++;
+    }
+    if (endptr)
+        *endptr = (char *)(p == start ? s : p);
+    return neg ? (0ULL - val) : val;
+}
+
+long long strtoll(const char *s, char **endptr, int base)
+{
+    const char *p = s;
+    int neg = 0;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') { p++; }
+    char *ep = NULL;
+    unsigned long long u = strtoull(p, &ep, base);
+    if (endptr)
+        *endptr = (ep == p) ? (char *)s : ep;
+    return neg ? -(long long)u : (long long)u;
+}
+
+double ldexp(double x, int exp)
+{
+    if (x == 0.0 || exp == 0)
+        return x;
+    while (exp > 0) { x *= 2.0; exp--; }
+    while (exp < 0) { x *= 0.5; exp++; }
+    return x;
+}
+
+long double ldexpl(long double x, int exp)
+{
+    return (long double)ldexp((double)x, exp);
+}
+
+double fabs(double x)  { return x < 0.0 ? -x : x; }
+double floor(double x) { long long i = (long long)x; return (double)(x < (double)i ? i - 1 : i); }
+double ceil(double x)  { long long i = (long long)x; return (double)(x > (double)i ? i + 1 : i); }
+
+double strtod(const char *s, char **endptr)
+{
+    const char *p = s;
+    int neg = 0;
+    double val = 0.0;
+
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') { p++; }
+
+    const char *start = p;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+        while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) {
+            int d = (*p <= '9') ? (*p - '0') : ((*p <= 'F') ? (*p - 'A' + 10) : (*p - 'a' + 10));
+            val = val * 16.0 + (double)d;
+            p++;
+        }
+        if (*p == '.') {
+            p++;
+            double frac = 1.0 / 16.0;
+            while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) {
+                int d = (*p <= '9') ? (*p - '0') : ((*p <= 'F') ? (*p - 'A' + 10) : (*p - 'a' + 10));
+                val += (double)d * frac;
+                frac /= 16.0;
+                p++;
+            }
+        }
+        if (*p == 'p' || *p == 'P') {
+            p++;
+            int eneg = 0, exp = 0;
+            if (*p == '-') { eneg = 1; p++; }
+            else if (*p == '+') { p++; }
+            while (*p >= '0' && *p <= '9') { exp = exp * 10 + (*p - '0'); p++; }
+            val = ldexp(val, eneg ? -exp : exp);
+        }
+    } else {
+        while (*p >= '0' && *p <= '9') {
+            val = val * 10.0 + (double)(*p - '0');
+            p++;
+        }
+        if (*p == '.') {
+            p++;
+            double frac = 0.1;
+            while (*p >= '0' && *p <= '9') {
+                val += (double)(*p - '0') * frac;
+                frac *= 0.1;
+                p++;
+            }
+        }
+        if (p != start && (*p == 'e' || *p == 'E')) {
+            p++;
+            int eneg = 0, exp = 0;
+            if (*p == '-') { eneg = 1; p++; }
+            else if (*p == '+') { p++; }
+            while (*p >= '0' && *p <= '9') { exp = exp * 10 + (*p - '0'); p++; }
+            while (exp-- > 0) val = eneg ? (val * 0.1) : (val * 10.0);
+        }
+    }
+
+    if (endptr)
+        *endptr = (char *)(p == start ? s : p);
+    return neg ? -val : val;
+}
+
+float strtof(const char *s, char **endptr)
+{
+    return (float)strtod(s, endptr);
+}
+
+long double strtold(const char *s, char **endptr)
+{
+    return (long double)strtod(s, endptr);
+}
+
+char *realpath(const char *path, char *resolved_path)
+{
+    char tmp[256];
+    char out[256];
+    if (!path || !*path)
+        return NULL;
+    if (path[0] == '/') {
+        strncpy(tmp, path, sizeof(tmp) - 1);
+        tmp[sizeof(tmp) - 1] = '\0';
+    } else {
+        if (!getcwd(tmp, sizeof(tmp)))
+            return NULL;
+        size_t len = strlen(tmp);
+        if (len + 1 + strlen(path) >= sizeof(tmp))
+            return NULL;
+        if (len == 0 || tmp[len - 1] != '/')
+            tmp[len++] = '/';
+        strcpy(tmp + len, path);
+    }
+
+    size_t olen = 0;
+    const char *p = tmp;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        size_t slen = (size_t)(p - seg);
+        if (slen == 1 && seg[0] == '.') {
+            continue;
+        } else if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+            while (olen > 0 && out[olen - 1] != '/') olen--;
+            if (olen > 0) olen--;
+        } else {
+            if (olen + 1 + slen >= sizeof(out))
+                return NULL;
+            out[olen++] = '/';
+            memcpy(out + olen, seg, slen);
+            olen += slen;
+        }
+    }
+    if (olen == 0)
+        out[olen++] = '/';
+    out[olen] = '\0';
+
+    if (!resolved_path) {
+        resolved_path = (char *)malloc(olen + 1);
+        if (!resolved_path)
+            return NULL;
+    }
+    memcpy(resolved_path, out, olen + 1);
+    return resolved_path;
+}

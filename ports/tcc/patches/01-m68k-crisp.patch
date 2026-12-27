@@ -1,0 +1,627 @@
+--- a/tcc.h
++++ b/tcc.h
+@@ -162,7 +162,8 @@
+ /* default target is I386 */
+ #if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_ARM) && \
+     !defined(TCC_TARGET_ARM64) && !defined(TCC_TARGET_C67) && \
+-    !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_RISCV64)
++    !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_RISCV64) && \
++    !defined(TCC_TARGET_M68K)
+ # if defined __x86_64__
+ #  define TCC_TARGET_X86_64
+ # elif defined __arm__
+@@ -224,11 +225,11 @@
+     || defined TARGETOS_NetBSD \
+     || defined TARGETOS_FreeBSD_kernel
+ # define TARGETOS_BSD 1
+-#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO)
++#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO || defined TCC_TARGET_CRISP)
+ # define TARGETOS_Linux 1 /* for tccdefs_.h */
+ #endif
+ 
+-#if defined TCC_TARGET_PE || defined TCC_TARGET_MACHO
++#if defined TCC_TARGET_PE || defined TCC_TARGET_MACHO || defined TCC_TARGET_CRISP
+ # define ELF_OBJ_ONLY /* create elf .o but native executables */
+ #else
+ # define TCC_TARGET_UNIX 1
+@@ -237,7 +238,8 @@
+ /* No ten-byte long doubles on window and macos except in
+    cross-compilers made by a mingw-GCC */
+ #if defined TCC_TARGET_PE \
+-    || (defined TCC_TARGET_MACHO && defined TCC_TARGET_ARM64)
++    || (defined TCC_TARGET_MACHO && defined TCC_TARGET_ARM64) \
++    || defined TCC_TARGET_M68K
+ # define TCC_USING_DOUBLE_FOR_LDOUBLE 1
+ #endif
+ 
+@@ -387,6 +389,9 @@
+ # include "riscv64-gen.c"
+ # include "riscv64-link.c"
+ # include "riscv64-asm.c"
++#elif defined(TCC_TARGET_M68K)
++# include "m68k-gen.c"
++# include "m68k-link.c"
+ #else
+ #error unknown target
+ #endif
+@@ -405,9 +410,15 @@
+ # define ELFCLASSW ELFCLASS32
+ # define ElfW(type) Elf##32##_##type
+ # define ELFW(type) ELF##32##_##type
+-# define ElfW_Rel ElfW(Rel)
+-# define SHT_RELX SHT_REL
+-# define REL_SECTION_FMT ".rel%s"
++# ifdef TCC_TARGET_M68K
++#  define ElfW_Rel ElfW(Rela)
++#  define SHT_RELX SHT_RELA
++#  define REL_SECTION_FMT ".rela%s"
++# else
++#  define ElfW_Rel ElfW(Rel)
++#  define SHT_RELX SHT_REL
++#  define REL_SECTION_FMT ".rel%s"
++# endif
+ #endif
+ /* target address type */
+ #define addr_t ElfW(Addr)
+@@ -967,6 +978,10 @@
+     char *install_name;
+     uint32_t compatibility_version;
+     uint32_t current_version;
++#endif
++#ifdef TCC_TARGET_CRISP
++    int crisp_gui;         /* -1 = auto, 0 = CLI, 1 = GUI */
++    unsigned crisp_stack;  /* 0 = default, else explicit CRX1 stack_size */
+ #endif
+ 
+ #ifndef ELF_OBJ_ONLY
+@@ -1687,6 +1702,30 @@
+ static inline void add64le(unsigned char *p, int64_t x) {
+     write64le(p, read64le(p) + x);
+ }
++static inline uint16_t read16be(unsigned char *p) {
++    return ((uint16_t)p[0] << 8) | p[1];
++}
++static inline void write16be(unsigned char *p, uint16_t x) {
++    p[0] = (x >> 8) & 255; p[1] = x & 255;
++}
++static inline uint32_t read32be(unsigned char *p) {
++    return ((uint32_t)read16be(p) << 16) | read16be(p + 2);
++}
++static inline void write32be(unsigned char *p, uint32_t x) {
++    write16be(p, x >> 16); write16be(p + 2, x & 0xFFFF);
++}
++static inline void write64be(unsigned char *p, uint64_t x) {
++    write32be(p, (uint32_t)(x >> 32)); write32be(p + 4, (uint32_t)(x & 0xFFFFFFFFU));
++}
++#ifdef TCC_TARGET_M68K
++# define tcc_write16 write16be
++# define tcc_write32 write32be
++# define tcc_write64 write64be
++#else
++# define tcc_write16 write16le
++# define tcc_write32 write32le
++# define tcc_write64 write64le
++#endif
+ /* ------------ i386-gen.c ------------ */
+ #if defined TCC_TARGET_I386 || defined TCC_TARGET_X86_64 || defined TCC_TARGET_ARM
+ ST_FUNC void g(int c);
+@@ -1796,6 +1835,11 @@
+ /* ------------ tccmacho.c ----------------- */
+ #ifdef TCC_TARGET_MACHO
+ ST_FUNC int macho_output_file(TCCState * s1, const char *filename);
++#endif
++#ifdef TCC_TARGET_CRISP
++ST_FUNC int crisp_output_file(TCCState * s1, const char *filename);
++#endif
++#ifdef TCC_TARGET_MACHO
+ ST_FUNC int macho_load_dll(TCCState *s1, int fd, const char *filename, int lev);
+ ST_FUNC int macho_load_tbd(TCCState *s1, int fd, const char *filename, int lev);
+ #ifdef TCC_IS_NATIVE
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -53,6 +53,9 @@
+ #include "riscv64-gen.c"
+ #include "riscv64-link.c"
+ #include "riscv64-asm.c"
++#elif defined(TCC_TARGET_M68K)
++#include "m68k-gen.c"
++#include "m68k-link.c"
+ #else
+ #error unknown target
+ #endif
+@@ -62,6 +65,9 @@
+ #ifdef TCC_TARGET_MACHO
+ #include "tccmacho.c"
+ #endif
++#ifdef TCC_TARGET_CRISP
++#include "crisp_crx1.c"
++#endif
+ #endif /* ONE_SOURCE */
+ 
+ #include "tcc.h"
+@@ -905,6 +911,10 @@
+ #if defined TCC_TARGET_ARM64 && defined TCC_TARGET_PE
+     s->pe_dll_characteristics = 0x8160;
+ #endif
++#ifdef TCC_TARGET_CRISP
++    s->crisp_gui = -1;
++    s->crisp_stack = 0;
++#endif
+ #ifdef CONFIG_NEW_DTAGS
+     s->enable_new_dtags = 1;
+ #endif
+@@ -1008,6 +1018,9 @@
+     tcc_add_macos_sdkpath(s);
+ # endif
+ 
++#elif defined TCC_TARGET_CRISP
++    tcc_split_path(s, &s->crt_paths, &s->nb_crt_paths, CONFIG_TCC_CRTPREFIX);
++
+ #else
+     /* paths for crt objects */
+     tcc_split_path(s, &s->crt_paths, &s->nb_crt_paths, CONFIG_TCC_CRTPREFIX);
+@@ -1797,12 +1810,16 @@
+     "aarch64"
+ #elif defined TCC_TARGET_RISCV64
+     "riscv64"
++#elif defined TCC_TARGET_M68K
++    "m68k"
+ #endif
+     "-"
+ #ifdef TCC_TARGET_PE
+     "mingw32"
+ #elif defined(TCC_TARGET_MACHO)
+     "apple-darwin"
++#elif defined(TCC_TARGET_CRISP)
++    "crisp"
+ #elif TARGETOS_FreeBSD || TARGETOS_FreeBSD_kernel
+     "freebsd"
+ #elif TARGETOS_OpenBSD
+@@ -2071,6 +2088,20 @@
+             continue;
+ #endif
+         case TCC_OPTION_m:
++#ifdef TCC_TARGET_CRISP
++            if (!strcmp(optarg, "crisp-gui")) {
++                s->crisp_gui = 1;
++                continue;
++            } else if (!strcmp(optarg, "crisp-cli")) {
++                s->crisp_gui = 0;
++                continue;
++            } else if (!strncmp(optarg, "crisp-stack=", 12)) {
++                s->crisp_stack = (unsigned)strtoul(optarg + 12, NULL, 0);
++                continue;
++            } else if (!strcmp(optarg, "68000") || !strcmp(optarg, "68020")) {
++                continue;
++            }
++#endif
+             if (set_flag(s, options_m, optarg) < 0) {
+                 if (x = atoi(optarg), x != 32 && x != 64)
+                     goto unsupported_option;
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -1427,6 +1427,15 @@
+                 sv.r = VT_LOCAL | VT_LVAL;
+                 sv.c.i = l;
+ 		sv.sym = NULL;
++#ifdef TCC_TARGET_M68K
++                if (p->r2 < VT_CONST && USING_TWO_WORDS(bt)) {
++                    store(p->r2, &sv);
++                    sv.c.i += PTR_SIZE;
++                    store(p->r & VT_VALMASK, &sv);
++                } else {
++                    store(p->r & VT_VALMASK, &sv);
++                }
++#else
+                 store(p->r & VT_VALMASK, &sv);
+ #if defined(TCC_TARGET_I386) || defined(TCC_TARGET_X86_64)
+                 /* x86 specific: need to pop fp register ST0 if saved */
+@@ -1439,6 +1448,7 @@
+                     sv.c.i += PTR_SIZE;
+                     store(p->r2, &sv);
+                 }
++#endif
+             }
+             /* mark that stack entry as being saved on the stack */
+             if (p->r & VT_LVAL) {
+@@ -1936,6 +1946,9 @@
+             if (rc2) {
+                 int load_type = (bt == VT_QFLOAT) ? VT_DOUBLE : VT_PTRDIFF_T;
+                 int original_type = vtop->type.t;
++#ifdef TCC_TARGET_M68K
++                int was_lval = (vtop->r & VT_LVAL) != 0;
++#endif
+ 
+                 /* two register type load :
+                    expand to two words temporarily */
+@@ -1972,6 +1985,12 @@
+                 r2 = get_reg(rc2);
+                 load(r2, vtop);
+                 vpop();
++#ifdef TCC_TARGET_M68K
++                /* On big-endian m68k, memory +0 is HI (loaded into r) and +4 is LO (loaded into r2);
++                   TCC expects LO in r and HI in r2, so swap them with exg %dr, %dr2. */
++                if (was_lval)
++                    o(0xC140 | (r << 9) | r2);
++#endif
+                 /* write second register */
+                 vtop->r2 = r2;
+             done:
+@@ -2034,7 +2053,11 @@
+         vtop[0].c.i >>= 32;
+     } else if (v == (VT_LVAL|VT_CONST) || v == (VT_LVAL|VT_LOCAL)) {
+         vdup();
++#ifdef TCC_TARGET_M68K
++        vtop[-1].c.i += 4;
++#else
+         vtop[0].c.i += 4;
++#endif
+     } else {
+         gv(RC_INT);
+         vdup();
+@@ -2128,8 +2151,14 @@
+         vrott(3);
+         gfunc_call(2);
+         vpushi(0);
++#ifdef TCC_TARGET_M68K
++        /* m68k libgcc returns 64-bit hi in %d0 (reg_iret) and lo in %d1 (reg_lret) */
++        vtop->r = reg_lret;
++        vtop->r2 = reg_iret;
++#else
+         vtop->r = reg_iret;
+         vtop->r2 = reg_lret;
++#endif
+         break;
+     case '^':
+     case '&':
+@@ -3917,12 +3946,20 @@
+             if (USING_TWO_WORDS(dbt)) {
+                 int load_type = (dbt == VT_QFLOAT) ? VT_DOUBLE : VT_PTRDIFF_T;
+                 vtop[-1].type.t = load_type;
++#ifdef TCC_TARGET_M68K
++                store(vtop->r2, vtop - 1);
++                vswap();
++                incr_offset(PTR_SIZE);
++                vswap();
+                 store(r, vtop - 1);
++#else
++                store(r, vtop - 1);
+                 vswap();
+                 incr_offset(PTR_SIZE);
+                 vswap();
+                 /* XXX: it works because r2 is spilled last ! */
+                 store(vtop->r2, vtop - 1);
++#endif
+             } else {
+                 /* single word */
+                 store(r, vtop - 1);
+@@ -8077,16 +8114,24 @@
+ 		*(char *)ptr = val;
+ 		break;
+ 	    case VT_SHORT:
+-                write16le(ptr, val);
++                tcc_write16(ptr, val);
+ 		break;
+ 	    case VT_FLOAT:
+-                write32le(ptr, val);
++                {
++                    union { float f; uint32_t u; } uf;
++                    uf.f = vtop->c.f;
++                    tcc_write32(ptr, uf.u);
++                }
+ 		break;
+ 	    case VT_DOUBLE:
+-                write64le(ptr, val);
++                tcc_write64(ptr, val);
+ 		break;
+ 	    case VT_LDOUBLE:
++#ifdef TCC_TARGET_M68K
++                tcc_write64(ptr, val);
++#else
+                 write_ldouble(ptr, &vtop->c.ld);
++#endif
+ 		break;
+ 
+ #if PTR_SIZE == 8
+@@ -8103,13 +8148,21 @@
+                 break;
+ #else
+ 	    case VT_LLONG:
+-                write64le(ptr, val);
++                tcc_write64(ptr, val);
+                 break;
+             case VT_PTR:
+             case VT_INT:
+-	        if (vtop->r & VT_SYM)
++	        if (vtop->r & VT_SYM) {
++#ifdef TCC_TARGET_M68K
++	          greloca(sec, vtop->sym, c, R_DATA_PTR, val);
++	          tcc_write32(ptr, 0);
++#else
+ 	          greloc(sec, vtop->sym, c, R_DATA_PTR);
+-	        write32le(ptr, val);
++	          write32le(ptr, val);
++#endif
++	        } else {
++	          tcc_write32(ptr, val);
++	        }
+ 	        break;
+ #endif
+ 	    default:
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -20,6 +20,53 @@
+ 
+ #include "tcc.h"
+ 
++#if defined(TCC_TARGET_M68K) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__)
++#define TCC_SWAP_ELF32_BE 1
++static inline uint16_t bswap16(uint16_t x) { return (uint16_t)((x >> 8) | (x << 8)); }
++static inline uint32_t bswap32(uint32_t x) {
++    return ((x & 0x000000FFU) << 24) | ((x & 0x0000FF00U) << 8) |
++           ((x & 0x00FF0000U) >> 8)  | ((x & 0xFF000000U) >> 24);
++}
++static void swap_elf32_ehdr(Elf32_Ehdr *h) {
++    h->e_type      = bswap16(h->e_type);
++    h->e_machine   = bswap16(h->e_machine);
++    h->e_version   = bswap32(h->e_version);
++    h->e_entry     = bswap32(h->e_entry);
++    h->e_phoff     = bswap32(h->e_phoff);
++    h->e_shoff     = bswap32(h->e_shoff);
++    h->e_flags     = bswap32(h->e_flags);
++    h->e_ehsize    = bswap16(h->e_ehsize);
++    h->e_phentsize = bswap16(h->e_phentsize);
++    h->e_phnum     = bswap16(h->e_phnum);
++    h->e_shentsize = bswap16(h->e_shentsize);
++    h->e_shnum     = bswap16(h->e_shnum);
++    h->e_shstrndx  = bswap16(h->e_shstrndx);
++}
++static void swap_elf32_shdr(Elf32_Shdr *s) {
++    s->sh_name      = bswap32(s->sh_name);
++    s->sh_type      = bswap32(s->sh_type);
++    s->sh_flags     = bswap32(s->sh_flags);
++    s->sh_addr      = bswap32(s->sh_addr);
++    s->sh_offset    = bswap32(s->sh_offset);
++    s->sh_size      = bswap32(s->sh_size);
++    s->sh_link      = bswap32(s->sh_link);
++    s->sh_info      = bswap32(s->sh_info);
++    s->sh_addralign = bswap32(s->sh_addralign);
++    s->sh_entsize   = bswap32(s->sh_entsize);
++}
++static void swap_elf32_sym(Elf32_Sym *s) {
++    s->st_name  = bswap32(s->st_name);
++    s->st_value = bswap32(s->st_value);
++    s->st_size  = bswap32(s->st_size);
++    s->st_shndx = bswap16(s->st_shndx);
++}
++static void swap_elf32_rela(Elf32_Rela *r) {
++    r->r_offset = bswap32(r->r_offset);
++    r->r_info   = bswap32(r->r_info);
++    r->r_addend = (Elf32_Sword)bswap32((uint32_t)r->r_addend);
++}
++#endif
++
+ /* Define this to get some debug output during relocation processing.  */
+ #undef DEBUG_RELOC
+ 
+@@ -2126,7 +2173,7 @@
+ #endif
+         if (TCC_LIBTCC1[0])
+             tcc_add_support(s1, TCC_LIBTCC1);
+-#ifndef TCC_TARGET_MACHO
++#if !defined TCC_TARGET_MACHO && !defined TCC_TARGET_CRISP
+         if (s1->output_type != TCC_OUTPUT_MEMORY)
+             tccelf_add_crtend(s1);
+ #endif
+@@ -3010,7 +3057,11 @@
+     ehdr.e_ident[2] = ELFMAG2;
+     ehdr.e_ident[3] = ELFMAG3;
+     ehdr.e_ident[4] = ELFCLASSW;
++#ifdef TCC_TARGET_M68K
++    ehdr.e_ident[5] = ELFDATA2MSB;
++#else
+     ehdr.e_ident[5] = ELFDATA2LSB;
++#endif
+     ehdr.e_ident[6] = EV_CURRENT;
+ 
+ #if TARGETOS_FreeBSD || TARGETOS_FreeBSD_kernel
+@@ -3057,7 +3108,13 @@
+     ehdr.e_shnum = shnum;
+     ehdr.e_shstrndx = shnum - 1;
+ 
+-    offset = fwrite(&ehdr, 1, sizeof(ElfW(Ehdr)), f);
++    {
++        ElfW(Ehdr) ehdr_out = ehdr;
++#ifdef TCC_SWAP_ELF32_BE
++        swap_elf32_ehdr(&ehdr_out);
++#endif
++        offset = fwrite(&ehdr_out, 1, sizeof(ElfW(Ehdr)), f);
++    }
+     if (phdr)
+         offset += fwrite(phdr, 1, phnum * sizeof(ElfW(Phdr)), f);
+ 
+@@ -3084,6 +3141,9 @@
+             sh->sh_offset = s->sh_offset;
+             sh->sh_size = s->sh_size;
+         }
++#ifdef TCC_SWAP_ELF32_BE
++        swap_elf32_shdr(sh);
++#endif
+         offset += fwrite(sh, 1, sizeof(ElfW(Shdr)), f);
+     }
+ 
+@@ -3096,8 +3156,26 @@
+                 offset++;
+             }
+             size = s->sh_size;
+-            if (size)
++            if (size) {
++#ifdef TCC_SWAP_ELF32_BE
++                if (s->sh_type == SHT_SYMTAB) {
++                    int n = size / sizeof(Elf32_Sym), k;
++                    for (k = 0; k < n; k++) {
++                        Elf32_Sym sym_out = ((Elf32_Sym *)s->data)[k];
++                        swap_elf32_sym(&sym_out);
++                        offset += fwrite(&sym_out, 1, sizeof(Elf32_Sym), f);
++                    }
++                } else if (s->sh_type == SHT_RELA) {
++                    int n = size / sizeof(Elf32_Rela), k;
++                    for (k = 0; k < n; k++) {
++                        Elf32_Rela rel_out = ((Elf32_Rela *)s->data)[k];
++                        swap_elf32_rela(&rel_out);
++                        offset += fwrite(&rel_out, 1, sizeof(Elf32_Rela), f);
++                    }
++                } else
++#endif
+                 offset += fwrite(s->data, 1, size, f);
++            }
+         }
+     }
+     return 0;
+@@ -3558,6 +3636,8 @@
+     return  pe_output_file(s, filename);
+ #elif defined TCC_TARGET_MACHO
+     return macho_output_file(s, filename);
++#elif defined TCC_TARGET_CRISP
++    return crisp_output_file(s, filename);
+ #else
+     return elf_output_file(s, filename);
+ #endif
+@@ -3596,6 +3676,10 @@
+ {
+     int size = full_read(fd, h, sizeof *h);
+     if (size == sizeof *h && 0 == memcmp(h, ELFMAG, 4)) {
++#ifdef TCC_SWAP_ELF32_BE
++        if (h->e_ident[5] == ELFDATA2MSB)
++            swap_elf32_ehdr(h);
++#endif
+         if (h->e_type == ET_REL)
+             return AFF_BINTYPE_REL;
+         if (h->e_type == ET_DYN)
+@@ -3633,14 +3717,23 @@
+     if (tcc_object_type(fd, &ehdr) != AFF_BINTYPE_REL)
+         goto invalid;
+     /* test CPU specific stuff */
++#ifdef TCC_TARGET_M68K
++    if (ehdr.e_ident[5] != ELFDATA2MSB ||
++        ehdr.e_machine != EM_TCC_TARGET) {
++#else
+     if (ehdr.e_ident[5] != ELFDATA2LSB ||
+         ehdr.e_machine != EM_TCC_TARGET) {
++#endif
+ invalid:
+         return tcc_error_noabort("invalid object file");
+     }
+     /* read sections */
+     shdr = load_data(fd, file_offset + ehdr.e_shoff,
+                      sizeof(ElfW(Shdr)) * ehdr.e_shnum);
++#ifdef TCC_SWAP_ELF32_BE
++    for (i = 0; i < ehdr.e_shnum; i++)
++        swap_elf32_shdr(&shdr[i]);
++#endif
+     sm_table = tcc_mallocz(sizeof(SectionMergeInfo) * ehdr.e_shnum);
+ 
+     /* load section names */
+@@ -3665,6 +3758,10 @@
+             }
+             nb_syms = sh->sh_size / sizeof(ElfW(Sym));
+             symtab = load_data(fd, file_offset + sh->sh_offset, sh->sh_size);
++#ifdef TCC_SWAP_ELF32_BE
++            for (j = 0; j < nb_syms; j++)
++                swap_elf32_sym(&symtab[j]);
++#endif
+             sm_table[i].s = symtab_section;
+ 
+             /* now load strtab */
+@@ -3780,6 +3877,9 @@
+         /* This is needed if we compile a c file after this */
+         if (s->sh_flags & SHF_EXECINSTR)
+             section_add(s, 0, 4);
++#elif defined TCC_TARGET_M68K
++        if (s->sh_flags & SHF_EXECINSTR)
++            section_add(s, 0, 2);
+ #endif
+     next: ;
+     }
+@@ -3871,6 +3971,9 @@
+ 		 rel++) {
+                 int type;
+                 unsigned sym_index;
++#ifdef TCC_SWAP_ELF32_BE
++                swap_elf32_rela(rel);
++#endif
+                 /* convert symbol index */
+                 type = ELFW(R_TYPE)(rel->r_info);
+                 sym_index = ELFW(R_SYM)(rel->r_info);
+--- a/tcctok.h
++++ b/tcctok.h
+@@ -295,6 +295,51 @@
+      DEF(TOK__remu, "_remu")
+ #endif
+ 
++#if defined TCC_TARGET_M68K
++     DEF(TOK___mulsi3, "__mulsi3")
++     DEF(TOK___divsi3, "__divsi3")
++     DEF(TOK___udivsi3, "__udivsi3")
++     DEF(TOK___modsi3, "__modsi3")
++     DEF(TOK___umodsi3, "__umodsi3")
++     DEF(TOK___muldi3, "__muldi3")
++     DEF(TOK___addsf3, "__addsf3")
++     DEF(TOK___subsf3, "__subsf3")
++     DEF(TOK___mulsf3, "__mulsf3")
++     DEF(TOK___divsf3, "__divsf3")
++     DEF(TOK___negsf2, "__negsf2")
++     DEF(TOK___eqsf2, "__eqsf2")
++     DEF(TOK___nesf2, "__nesf2")
++     DEF(TOK___ltsf2, "__ltsf2")
++     DEF(TOK___lesf2, "__lesf2")
++     DEF(TOK___gtsf2, "__gtsf2")
++     DEF(TOK___gesf2, "__gesf2")
++     DEF(TOK___adddf3, "__adddf3")
++     DEF(TOK___subdf3, "__subdf3")
++     DEF(TOK___muldf3, "__muldf3")
++     DEF(TOK___divdf3, "__divdf3")
++     DEF(TOK___negdf2, "__negdf2")
++     DEF(TOK___eqdf2, "__eqdf2")
++     DEF(TOK___nedf2, "__nedf2")
++     DEF(TOK___ltdf2, "__ltdf2")
++     DEF(TOK___ledf2, "__ledf2")
++     DEF(TOK___gtdf2, "__gtdf2")
++     DEF(TOK___gedf2, "__gedf2")
++     DEF(TOK___floatsisf, "__floatsisf")
++     DEF(TOK___floatsidf, "__floatsidf")
++     DEF(TOK___floatunsisf, "__floatunsisf")
++     DEF(TOK___floatunsidf, "__floatunsidf")
++     DEF(TOK___floatdisf, "__floatdisf")
++     DEF(TOK___floatdidf, "__floatdidf")
++     DEF(TOK___fixsfsi, "__fixsfsi")
++     DEF(TOK___fixdfsi, "__fixdfsi")
++     DEF(TOK___fixunssfsi, "__fixunssfsi")
++     DEF(TOK___fixunsdfsi, "__fixunsdfsi")
++     DEF(TOK___fixsfdi, "__fixsfdi")
++     DEF(TOK___fixdfdi, "__fixdfdi")
++     DEF(TOK___extendsfdf2, "__extendsfdf2")
++     DEF(TOK___truncdfsf2, "__truncdfsf2")
++#endif
++
+ #if defined TCC_TARGET_I386
+      DEF(TOK___fixsfdi, "__fixsfdi")
+      DEF(TOK___fixdfdi, "__fixdfdi")
+--- a/tcc.c
++++ b/tcc.c
+@@ -193,11 +193,15 @@
+         "AArch64"
+ #elif defined TCC_TARGET_RISCV64
+         "riscv64"
++#elif defined TCC_TARGET_M68K
++        "m68k"
+ #endif
+ #ifdef TCC_TARGET_PE
+         " Windows"
+ #elif defined(TCC_TARGET_MACHO)
+         " Darwin"
++#elif defined(TCC_TARGET_CRISP)
++        " CrispOS"
+ #elif TARGETOS_FreeBSD || TARGETOS_FreeBSD_kernel
+         " FreeBSD"
+ #elif TARGETOS_OpenBSD

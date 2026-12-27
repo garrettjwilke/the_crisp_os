@@ -10,3 +10,6 @@
 [submodule "ports/nugwiki"]
 	path = ports/nugwiki
 	url = https://github.com/garrettjwilke/nugwiki.git
+[submodule "ports/tcc/upstream"]
+	path = ports/tcc/upstream
+	url = https://github.com/TinyCC/tinycc.git

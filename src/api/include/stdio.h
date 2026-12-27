@@ -24,9 +24,13 @@ extern FILE *stdout;
 extern FILE *stderr;
 
 FILE  *fopen(const char *path, const char *mode);
+FILE  *fdopen(int fd, const char *mode);
 int    fclose(FILE *fp);
 size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp);
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *fp);
+int    fseek(FILE *fp, long offset, int whence);
+long   ftell(FILE *fp);
+int    remove(const char *path);
 int    fgetc(FILE *fp);
 int    fputc(int c, FILE *fp);
 char  *fgets(char *s, int size, FILE *fp);
@@ -41,6 +45,8 @@ int    puts(const char *s);
 
 int    vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 int    snprintf(char *buf, size_t size, const char *fmt, ...);
+int    sprintf(char *buf, const char *fmt, ...);
+int    vfprintf(FILE *fp, const char *fmt, va_list ap);
 int    fprintf(FILE *fp, const char *fmt, ...);
 int    printf(const char *fmt, ...);
 int    sscanf(const char *str, const char *fmt, ...);

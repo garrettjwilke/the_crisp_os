@@ -300,6 +300,10 @@ $(OBJROOT)/src/api/asm_fast.o: src/api/asm_fast.S | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/asm_setjmp.o: src/api/asm_setjmp.S | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
 $(OBJROOT)/src/api/posix_libc.o: src/api/posix_libc.c $(wildcard src/api/include/*.h) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -344,7 +348,7 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/gen/gen_icons.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o $(OBJROOT)/gen/gen_icons.o
 	$(AR) rcs $@ $^
 
 # ---- Standalone OS apps (src/apps/<name>/) ----
@@ -470,6 +474,40 @@ endif
 
 # ---- Third-party ports (ports/<name>/) ----
 
+TCC_EXTRA_SRCS := \
+	ports/tcc/config.h \
+	ports/tcc/tccdefs_.h \
+	ports/tcc/m68k-gen.c \
+	ports/tcc/m68k-link.c \
+	ports/tcc/crisp_crx1.c
+
+$(OBJROOT)/bin/tcc: ports/tcc/port.mk ports/tcc/help.md $(TCC_EXTRA_SRCS) $(wildcard ports/tcc/patches/*.patch) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@if [ ! -d ports/tcc/upstream ] || [ -z "$$(ls -A ports/tcc/upstream 2>/dev/null)" ]; then \
+		echo "port tcc: upstream submodule missing (git submodule update --init ports/tcc/upstream)"; \
+		exit 1; \
+	fi
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/ports/tcc/src
+	@rm -rf $(OBJROOT)/ports/tcc/src/*
+	@cp ports/tcc/upstream/*.c ports/tcc/upstream/*.h ports/tcc/upstream/*.def $(OBJROOT)/ports/tcc/src/
+	@if [ -d ports/tcc/patches ]; then \
+		for p in ports/tcc/patches/*.patch; do \
+			[ -f "$$p" ] || continue; \
+			( cd $(OBJROOT)/ports/tcc/src && patch -p1 < "$(abspath $$p)" ); \
+		done; \
+	fi
+	@cp $(TCC_EXTRA_SRCS) $(OBJROOT)/ports/tcc/src/
+	$(CC) $(APP_CFLAGS) -Wno-error -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable \
+		-Wno-sign-compare -Wno-implicit-fallthrough -Wno-pointer-sign \
+		-DONE_SOURCE=1 -D__CRISP__=1 -I$(OBJROOT)/ports/tcc/src \
+		-c $(OBJROOT)/ports/tcc/src/tcc.c -o $(OBJROOT)/ports/tcc/tcc.o
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $(OBJROOT)/ports/tcc/tcc.o $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/ports/tcc/tcc.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/ports/tcc/tcc.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/ports/tcc/tcc.elf $@ --flags 0 --stack 65536
+
 $(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@if [ ! -d ports/$*/upstream ] || [ -z "$$(ls -A ports/$*/upstream 2>/dev/null)" ]; then \
 		echo "port $*: upstream submodule missing (git submodule update --init ports/$*/upstream)"; \
@@ -547,13 +585,18 @@ $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty; \
 	fi
 
-# Optional apps disk (SCSI ID 1 -> /apps). Recreate when missing or still CRSPFS01.
-$(APPS_HDA): scripts/mkcrispfs.py | $(BUILD)
-	@magic=""; \
-	if [ -f "$(APPS_HDA)" ]; then magic=$$(dd if="$(APPS_HDA)" bs=8 count=1 2>/dev/null); fi; \
-	if [ ! -f "$(APPS_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
-		python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty; \
-	fi
+# Optional apps disk (SCSI ID 1 -> /apps). Populated with on-device C SDK (/apps/tcc).
+TCC_SDK_DIR := $(BUILD)/apps_sdk
+$(APPS_HDA): scripts/mkcrispfs.py $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(wildcard ports/tcc/include/*.h) $(wildcard ports/tcc/examples/*.c) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) | $(BUILD)
+	@rm -rf $(TCC_SDK_DIR)
+	@mkdir -p $(TCC_SDK_DIR)/tcc/include $(TCC_SDK_DIR)/tcc/lib $(TCC_SDK_DIR)/tcc/examples
+	@cp -R src/api/include/. $(TCC_SDK_DIR)/tcc/include/
+	@cp ports/tcc/include/*.h $(TCC_SDK_DIR)/tcc/include/
+	@cp ports/tcc/examples/*.c $(TCC_SDK_DIR)/tcc/examples/
+	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(TCC_SDK_DIR)/tcc/include/
+	@cp $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(TCC_SDK_DIR)/tcc/lib/
+	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_DIR)/tcc/lib/libgcc.a
+	python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty --tree "$(TCC_SDK_DIR)"
 
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
 	@echo "--- [the crisp $(if $(filter 1,$(DEBUG)),debug,release) image] ---"

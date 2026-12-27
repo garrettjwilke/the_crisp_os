@@ -20,6 +20,12 @@ int    atexit(void (*fn)(void));
 int    atoi(const char *s);
 long   strtol(const char *s, char **endptr, int base);
 unsigned long strtoul(const char *s, char **endptr, int base);
+long long strtoll(const char *s, char **endptr, int base);
+unsigned long long strtoull(const char *s, char **endptr, int base);
+double strtod(const char *s, char **endptr);
+float  strtof(const char *s, char **endptr);
+long double strtold(const char *s, char **endptr);
+char  *realpath(const char *path, char *resolved_path);
 int    abs(int x);
 void   qsort(void *base, size_t nmemb, size_t size,
              int (*compar)(const void *, const void *));

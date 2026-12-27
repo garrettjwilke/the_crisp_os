@@ -238,13 +238,27 @@ def main():
     ap.add_argument('--ports-dir', default=None, help='Directory of port folders (ports/) containing help.md')
     ap.add_argument('--fonts-dir', default=None, help='Directory of compiled .cfnt files to install in /etc/fonts')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
+    ap.add_argument('--tree', default=None, help='Populate volume root recursively from a host directory (used with --empty)')
     a = ap.parse_args()
 
     fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=a.inodes)
     if a.empty:
+        if a.tree and os.path.isdir(a.tree):
+            def add_tree(parent_ino, host_dir):
+                for entry in sorted(os.listdir(host_dir)):
+                    if entry.startswith('.'):
+                        continue
+                    full = os.path.join(host_dir, entry)
+                    if os.path.isdir(full):
+                        sub_ino = fs.mkdir(parent_ino, entry)
+                        add_tree(sub_ino, full)
+                    elif os.path.isfile(full):
+                        fs.add_file(parent_ino, entry, open(full, 'rb').read())
+            add_tree(1, a.tree)
         raw = fs.finalize()
         open(a.out, 'wb').write(raw)
-        print(f'mkcrispfs: wrote empty {a.out} ({len(raw) // 1024} KB, {a.blocks} blocks, crispfs)')
+        kind = f'from {a.tree}' if a.tree else 'empty'
+        print(f'mkcrispfs: wrote {kind} {a.out} ({len(raw) // 1024} KB, {a.blocks} blocks, crispfs)')
         return
 
     bin_dir = fs.mkdir(1, 'bin')
