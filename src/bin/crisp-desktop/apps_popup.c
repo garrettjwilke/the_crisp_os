@@ -529,7 +529,7 @@ static void activate_item(int idx)
         path[sizeof(path) - 1] = '\0';
         apps_popup_close();
         desk_redraw_now();
-        ui_app_launch_arg("/bin/files", path);
+        ui_app_launch_arg("/bin/crisp-files", path);
         crisp_launch_uses_bump("files");
         return;
     }

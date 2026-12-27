@@ -183,7 +183,7 @@ static void desk_marquee_rect(const gfx_rect_t *c, int x0, int y0, int x1, int y
 
 static void desk_open_files(const char *arg)
 {
-    ui_app_launch_arg("/bin/files", arg);
+    ui_app_launch_arg("/bin/crisp-files", arg);
     crisp_launch_uses_bump("files");
 }
 

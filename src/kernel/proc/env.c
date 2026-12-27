@@ -28,7 +28,7 @@ void env_init(void)
     if (!p)
         return;
     kmemset(p->env, 0, sizeof(p->env));
-    env_set("PATH",         "/bin:/usr/bin:/mnt/bin");
+    env_set("PATH",         "/bin:/apps/bin:/usr/bin:/mnt/bin");
     env_set("HOME",         "/");
     env_set("SHELL",        "/bin/sh");
     env_set("TERM",         "vt100");

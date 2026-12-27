@@ -33,10 +33,12 @@ ifeq ($(DEBUG),1)
   FRAME_FLAGS := -fno-omit-frame-pointer
   HDA_NAME    := HD00_the_crisp_os_DEBUG.hda
   DSK_NAME    := the_crisp_os_DEBUG.dsk
+  APPS_HDA    := $(BUILD)/HD10_the_crisp_apps_DEBUG.hda
 else
   VARIANT_DIR := $(BUILD)
   OPT_FLAGS   := -O2 -DNDEBUG
   FRAME_FLAGS := -fomit-frame-pointer
+  APPS_HDA    := $(BUILD)/HD10_the_crisp_apps.hda
   ifeq ($(CPU),68020)
     HDA_NAME := HD00_the_crisp_os_020.hda
     DSK_NAME := the_crisp_os_020.dsk
@@ -64,7 +66,6 @@ KERNEL_BIN   := $(OBJROOT)/the_crisp.bin
 DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
-APPS_HDA     := $(BUILD)/HD10_the_crisp_apps.hda
 WIKI_HDA     := $(BUILD)/HD30_nugwiki.hda
 WIKI_DUMP    := ports/nugwiki/dumps/simplewiki-latest-pages-articles.xml.bz2
 WIKI_DATA    := ports/nugwiki/data
@@ -153,7 +154,13 @@ KERNEL_OBJS := \
 LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
                -Wno-unused-function -Wno-address-of-packed-member
 
-# Auto-discover every app folder in src/apps/<name>/ containing main.c
+# Auto-discover Base OS binaries (src/bin/<name>/ -> HD00:/bin)
+BASE_SRCS   := $(wildcard src/bin/*/main.c)
+BASE_NAMES  := $(patsubst src/bin/%/main.c,%,$(BASE_SRCS))
+GUI_BASE    := $(patsubst src/bin/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(BASE_SRCS)))
+BASE_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BASE_NAMES))
+
+# Auto-discover Optional/Apps binaries (src/apps/<name>/ + ports/<name>/ -> HD10:/apps/bin)
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
 ifeq ($(wildcard ports/nugsurf/src/html.c),)
@@ -162,15 +169,19 @@ endif
 ifeq ($(wildcard ports/nugwiki/src/wiki.c),)
 APP_NAMES   := $(filter-out crisp-wiki,$(APP_NAMES))
 endif
+ifeq ($(wildcard ports/nugbook/src/epub.c),)
+APP_NAMES   := $(filter-out crisp-book,$(APP_NAMES))
+endif
 GUI_APPS    := $(patsubst src/apps/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(APP_SRCS)))
 PORT_MKS    := $(wildcard ports/*/port.mk)
 PORT_CANDIDATES := $(patsubst ports/%/port.mk,%,$(PORT_MKS))
 # Ports are optional: skip a port when its upstream submodule is not checked out.
 PORT_NAMES  := $(foreach p,$(PORT_CANDIDATES),$(if $(wildcard ports/$(p)/upstream/*),$(p)))
 MISSING_PORTS := $(filter-out $(PORT_NAMES),$(PORT_CANDIDATES))
-BIN_NAMES   := $(APP_NAMES) $(PORT_NAMES)
-APP_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BIN_NAMES))
-HELP_DOCS   := $(wildcard docs/help/*.md) $(wildcard src/apps/*/help.md) $(wildcard ports/*/help.md)
+APPS_DISK_NAMES := $(APP_NAMES) $(PORT_NAMES)
+APPS_TARGETS := $(addprefix $(OBJROOT)/apps_bin/,$(APPS_DISK_NAMES))
+BASE_HELP_DOCS := $(wildcard docs/help/*.md) $(wildcard src/bin/*/help.md)
+APPS_HELP_DOCS := $(wildcard src/apps/*/help.md) $(wildcard ports/*/help.md)
 FONT_SRCS   := $(wildcard assets/fonts/*.bdf) $(wildcard assets/fonts/*.hex)
 FONTS_DIR   := $(VARIANT_DIR)/fonts
 CURSOR_SRCS := $(wildcard assets/cursors/*.png assets/cursors/manifest.json)
@@ -182,25 +193,55 @@ UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all release debug build-arch clean distclean check-toolchain size disasm emu smoke \
+.PHONY: all release debug os apps apps-reset install-app build-os-arch build-apps-arch \
+	clean distclean check-toolchain size disasm emu smoke \
 	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
-# Default 'make' / 'make release' builds the stripped, optimized
-# HD00_the_crisp_os.hda with both 68000 and 68020/Radius kernels + apps.
+# Default 'make' / 'make release' builds both Base OS (HD00) and persistent Apps (HD10).
 all: release
 
-release: check-toolchain
-	@$(MAKE) DEBUG=0 CPU=68000 build-arch
-	@$(MAKE) DEBUG=0 CPU=68020 build-arch
-	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda $(HOME_HDA) $(APPS_HDA) size
+release: os apps $(HOME_HDA) size
 
-# Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch HD00.
+# Build only the lean Base OS (HD00_the_crisp_os.hda + 800K floppy). Never touches HD10/HD20.
+os: check-toolchain
+	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch
+	@$(MAKE) DEBUG=0 CPU=68020 build-os-arch
+	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda
+
+# Build only changed apps/ports + TCC SDK and incrementally upsert into persistent HD10.
+# Never rebuilds the kernel or touches HD00!
+apps: check-toolchain
+	@$(MAKE) DEBUG=0 CPU=68000 build-apps-arch
+	@$(MAKE) DEBUG=0 CPU=68020 build-apps-arch
+	@$(MAKE) DEBUG=0 install-apps-disk
+
+# Format a fresh persistent HD10_the_crisp_apps.hda and install all apps + SDK.
+apps-reset:
+	rm -f $(BUILD)/HD10_the_crisp_apps.hda
+	@$(MAKE) apps
+
+# Build and incrementally upsert a single app (e.g. make install-app APP=crisp-book).
+install-app: check-toolchain
+	@test -n "$(APP)" || { echo "Usage: make install-app APP=<name>"; exit 1; }
+	@$(MAKE) DEBUG=0 CPU=68000 $(BUILD)/obj_68000/apps_bin/$(APP)
+	@$(MAKE) DEBUG=0 CPU=68020 $(BUILD)/obj_68020/apps_bin/$(APP)
+	@help_arg=""; \
+	if [ -f "src/apps/$(APP)/help.md" ]; then help_arg="--put src/apps/$(APP)/help.md:/etc/help/$(APP).md"; \
+	elif [ -f "ports/$(APP)/help.md" ]; then help_arg="--put ports/$(APP)/help.md:/etc/help/$(APP).md"; fi; \
+	python3 scripts/crisp-install.py --hda $(BUILD)/HD10_the_crisp_apps.hda \
+		--put $(BUILD)/obj_68000/apps_bin/$(APP):/bin/$(APP) \
+		--put $(BUILD)/obj_68020/apps_bin/$(APP):/bin020/$(APP) \
+		$$help_arg
+
+# Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch release HD00/HD10.
 debug: check-toolchain
-	@$(MAKE) DEBUG=1 CPU=68000 build-arch
-	@$(MAKE) DEBUG=1 CPU=68020 build-arch
-	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) $(APPS_HDA) size
+	@$(MAKE) DEBUG=1 CPU=68000 build-os-arch build-apps-arch
+	@$(MAKE) DEBUG=1 CPU=68020 build-os-arch build-apps-arch
+	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) install-apps-disk size
 
-build-arch: $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(APP_TARGETS)
+build-os-arch: $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(BASE_TARGETS)
+
+build-apps-arch: $(OBJROOT)/src/api/crt0.o $(LIBCRISP) $(GEN_HEADERS) $(APPS_TARGETS)
 	@$(foreach p,$(MISSING_PORTS),echo "skipping port $(p): git submodule update --init ports/$(p)/upstream";)
 
 
@@ -353,9 +394,29 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 $(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o
 	$(AR) rcs $@ $^
 
-# ---- Standalone OS apps (src/apps/<name>/) ----
+# ---- Base OS binaries (src/bin/<name>/ -> HD00:/bin) ----
 
-EPUBREADER_CORE := \
+.SECONDEXPANSION:
+$(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/bin/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/bin/$*
+	@set -e; \
+	objs=""; \
+	for s in src/bin/$*/*.c; do \
+		o=$(OBJROOT)/src/bin/$*/$$(basename $$s .c).o; \
+		$(CC) $(APP_CFLAGS) $(if $(filter crisp-desktop,$*),$(if $(filter 1,$(DEBUG)),,-Os)) -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/bin/$*/$*.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/bin/$*/$*.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-desktop crisp-files crisp-settings crisp-terminal crisp-text-edit crisp-monitor,$*),32768,8192)
+
+# ---- Optional / Apps Disk binaries (src/apps/<name>/ -> HD10:/apps/bin) ----
+
+CRISP_BOOK_CORE := \
 	ports/nugbook/src/bookio.c \
 	ports/nugbook/src/inflate.c \
 	ports/nugbook/src/zipread.c \
@@ -363,25 +424,24 @@ EPUBREADER_CORE := \
 	ports/nugbook/src/layout.c \
 	ports/nugbook/src/epubtrim.c
 
-.SECONDEXPANSION:
-$(OBJROOT)/bin/epubReader: src/apps/epubReader/main.c src/apps/epubReader/help.md $(EPUBREADER_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/epubReader $(OBJROOT)/ports/nugbook
+$(OBJROOT)/apps_bin/crisp-book: src/apps/crisp-book/main.c src/apps/crisp-book/help.md $(CRISP_BOOK_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-book $(OBJROOT)/ports/nugbook
 	@set -e; \
 	objs=""; \
-	$(CC) $(APP_CFLAGS) -Iports/nugbook/src -c src/apps/epubReader/main.c -o $(OBJROOT)/src/apps/epubReader/main.o; \
-	objs="$$objs $(OBJROOT)/src/apps/epubReader/main.o"; \
-	for s in $(EPUBREADER_CORE); do \
+	$(CC) $(APP_CFLAGS) -Iports/nugbook/src -c src/apps/crisp-book/main.c -o $(OBJROOT)/src/apps/crisp-book/main.o; \
+	objs="$$objs $(OBJROOT)/src/apps/crisp-book/main.o"; \
+	for s in $(CRISP_BOOK_CORE); do \
 		o=$(OBJROOT)/ports/nugbook/$$(basename $$s .c).o; \
 		$(CC) $(APP_CFLAGS) -O2 -fomit-frame-pointer -Wno-error -Iports/nugbook/src -c $$s -o $$o; \
 		objs="$$objs $$o"; \
 	done; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
 		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
-		-o $(OBJROOT)/src/apps/epubReader/epubReader.elf
+		-o $(OBJROOT)/src/apps/crisp-book/crisp-book.elf
 ifneq ($(DEBUG),1)
-	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/epubReader/epubReader.elf
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-book/crisp-book.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/epubReader/epubReader.elf $@ --flags 1 --stack 32768
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-book/crisp-book.elf $@ --flags 1 --stack 32768
 
 NUGWIKI_CORE := \
 	ports/nugwiki/src/wiki.c \
@@ -390,8 +450,8 @@ NUGWIKI_CORE := \
 	ports/nugwiki/src/bookmarks.c \
 	ports/nugwiki/src/session.c
 
-$(OBJROOT)/bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/help.md $(NUGWIKI_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/crisp-wiki $(OBJROOT)/ports/nugwiki
+$(OBJROOT)/apps_bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/help.md $(NUGWIKI_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-wiki $(OBJROOT)/ports/nugwiki
 	@set -e; \
 	objs=""; \
 	$(CC) $(APP_CFLAGS) -Iports/nugwiki/src -c src/apps/crisp-wiki/main.c -o $(OBJROOT)/src/apps/crisp-wiki/main.o; \
@@ -430,8 +490,8 @@ CRISP_BROWSER_C_CORE := \
 CRISP_BROWSER_ASM_CORE := \
 	ports/nugsurf/src/surf_asm.S
 
-$(OBJROOT)/bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wildcard src/apps/crisp-browser/*.h) $(wildcard src/apps/crisp-browser/compat/*.h) $(wildcard src/apps/crisp-browser/compat/sys/*.h) $(CRISP_BROWSER_C_CORE) $(CRISP_BROWSER_ASM_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/crisp-browser $(OBJROOT)/ports/nugsurf
+$(OBJROOT)/apps_bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wildcard src/apps/crisp-browser/*.h) $(wildcard src/apps/crisp-browser/compat/*.h) $(wildcard src/apps/crisp-browser/compat/sys/*.h) $(CRISP_BROWSER_C_CORE) $(CRISP_BROWSER_ASM_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-browser $(OBJROOT)/ports/nugsurf
 	@set -e; \
 	objs=""; \
 	for s in src/apps/crisp-browser/*.c; do \
@@ -457,13 +517,13 @@ ifneq ($(DEBUG),1)
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
 
-$(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/apps/$*
+$(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/$*
 	@set -e; \
 	objs=""; \
 	for s in src/apps/$*/*.c; do \
 		o=$(OBJROOT)/src/apps/$*/$$(basename $$s .c).o; \
-		$(CC) $(APP_CFLAGS) $(if $(filter desktop,$*),$(if $(filter 1,$(DEBUG)),,-Os)) -c $$s -o $$o; \
+		$(CC) $(APP_CFLAGS) -c $$s -o $$o; \
 		objs="$$objs $$o"; \
 	done; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
@@ -472,9 +532,9 @@ $(OBJROOT)/bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard sr
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter sh desktop files settings terminal editor monitor epubReader crisp-wiki,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-book crisp-wiki make,$*),32768,8192)
 
-# ---- Third-party ports (ports/<name>/) ----
+# ---- Third-party ports (ports/<name>/ -> HD10:/apps/bin) ----
 
 TCC_EXTRA_SRCS := \
 	ports/tcc/config.h \
@@ -483,12 +543,12 @@ TCC_EXTRA_SRCS := \
 	ports/tcc/m68k-link.c \
 	ports/tcc/crisp_crx1.c
 
-$(OBJROOT)/bin/tcc: ports/tcc/port.mk ports/tcc/help.md $(TCC_EXTRA_SRCS) $(wildcard ports/tcc/patches/*.patch) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/apps_bin/tcc: ports/tcc/port.mk ports/tcc/help.md $(TCC_EXTRA_SRCS) $(wildcard ports/tcc/patches/*.patch) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@if [ ! -d ports/tcc/upstream ] || [ -z "$$(ls -A ports/tcc/upstream 2>/dev/null)" ]; then \
 		echo "port tcc: upstream submodule missing (git submodule update --init ports/tcc/upstream)"; \
 		exit 1; \
 	fi
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/ports/tcc/src
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/ports/tcc/src
 	@rm -rf $(OBJROOT)/ports/tcc/src/*
 	@cp ports/tcc/upstream/*.c ports/tcc/upstream/*.h ports/tcc/upstream/*.def $(OBJROOT)/ports/tcc/src/
 	@if [ -d ports/tcc/patches ]; then \
@@ -510,12 +570,12 @@ ifneq ($(DEBUG),1)
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/ports/tcc/tcc.elf $@ --flags 0 --stack 65536
 
-$(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/apps_bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@if [ ! -d ports/$*/upstream ] || [ -z "$$(ls -A ports/$*/upstream 2>/dev/null)" ]; then \
 		echo "port $*: upstream submodule missing (git submodule update --init ports/$*/upstream)"; \
 		exit 1; \
 	fi
-	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/ports/$*
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/ports/$*
 	@rm -rf $(OBJROOT)/ports/$*/src
 	@mkdir -p $(OBJROOT)/ports/$*/src
 	@cp -R ports/$*/upstream/. $(OBJROOT)/ports/$*/src/
@@ -538,47 +598,34 @@ $(OBJROOT)/bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o $(LI
 		-o $(OBJROOT)/ports/$*/$*.elf
 	python3 scripts/elf2crisp.py $(OBJROOT)/ports/$*/$*.elf $@ --flags 0 --stack 16384
 
-# ---- Unified Disk Images (68000 + 68020/Radius in one HDA) ----
+# ---- Unified Base OS Disk Images (HD00: 4 MB rootfs, 68000 + 68020) ----
 
 $(FONTS_DIR)/.stamp: scripts/mkcfnt.py $(FONT_SRCS) | $(VARIANT_DIR)
 	@rm -rf $(FONTS_DIR)
 	python3 scripts/mkcfnt.py --src-dir assets/fonts --out-dir $(FONTS_DIR)
 	@touch $@
 
-TCC_SDK_ROOT := $(VARIANT_DIR)/sdk_root
-$(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) $(FONTS_DIR)/.stamp \
-               $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
-               $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h \
-               $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
-               $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BIN_NAMES)) \
-               $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BIN_NAMES)) \
+$(ROOTFS_IMG): scripts/mkcrispfs.py $(BASE_HELP_DOCS) $(FONTS_DIR)/.stamp \
+               $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BASE_NAMES)) \
+               $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BASE_NAMES)) \
                $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
 	@for d in $(VARIANT_DIR)/obj_68000/bin $(VARIANT_DIR)/obj_68020/bin; do \
 		for f in $$d/*; do \
 			[ -e "$$f" ] || continue; \
 			keep=0; \
-			for n in $(BIN_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
+			for n in $(BASE_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
 			[ $$keep -eq 1 ] || rm -f "$$f"; \
 		done; \
 	done
-	@rm -rf $(TCC_SDK_ROOT)
-	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib
-	@cp -R src/api/include/. $(TCC_SDK_ROOT)/usr/include/
-	@cp ports/tcc/include/*.h $(TCC_SDK_ROOT)/usr/include/
-	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(TCC_SDK_ROOT)/usr/include/
-	@cp $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(TCC_SDK_ROOT)/usr/lib/
-	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_ROOT)/usr/lib/libgcc.a
 	python3 scripts/mkcrispfs.py \
 		--out $(ROOTFS_IMG) \
-		--blocks 16384 \
-		--inodes 1024 \
+		--blocks 8192 \
+		--inodes 512 \
 		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
 		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
 		--help-dir docs/help \
-		--apps-dir src/apps \
-		--ports-dir ports \
-		--fonts-dir $(FONTS_DIR) \
-		--tree $(TCC_SDK_ROOT)
+		--apps-dir src/bin \
+		--fonts-dir $(FONTS_DIR)
 
 $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
                          $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
@@ -592,20 +639,44 @@ $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68
 		--dsk $(DISK_DSK) \
 		--hda $(DISK_HDA)
 
+# ---- Persistent Apps & C SDK Disk (HD10: 8 MB, incrementally updated) ----
+
+TCC_SDK_ROOT := $(VARIANT_DIR)/sdk_root
+.PHONY: install-apps-disk
+install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
+                   $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
+                   $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h \
+                   $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
+                   $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
+                   $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
+	@rm -rf $(TCC_SDK_ROOT)
+	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib $(TCC_SDK_ROOT)/help
+	@cp -R src/api/include/. $(TCC_SDK_ROOT)/usr/include/
+	@cp ports/tcc/include/*.h $(TCC_SDK_ROOT)/usr/include/
+	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(TCC_SDK_ROOT)/usr/include/
+	@cp $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(TCC_SDK_ROOT)/usr/lib/
+	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_ROOT)/usr/lib/libgcc.a
+	@for n in $(APP_NAMES); do \
+		[ -f "src/apps/$$n/help.md" ] && cp "src/apps/$$n/help.md" "$(TCC_SDK_ROOT)/help/$$n.md" || true; \
+	done
+	@for n in $(PORT_NAMES); do \
+		[ -f "ports/$$n/help.md" ] && cp "ports/$$n/help.md" "$(TCC_SDK_ROOT)/help/$$n.md" || true; \
+	done
+	python3 scripts/crisp-install.py \
+		--hda $(APPS_HDA) \
+		--blocks 16384 \
+		--inodes 1024 \
+		--put-dir $(VARIANT_DIR)/obj_68000/apps_bin:/bin \
+		--put-dir $(VARIANT_DIR)/obj_68020/apps_bin:/bin020 \
+		--put-dir $(TCC_SDK_ROOT)/help:/etc/help \
+		--put-dir $(TCC_SDK_ROOT)/usr:/usr
+
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.
 $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 	@magic=""; \
 	if [ -f "$(HOME_HDA)" ]; then magic=$$(dd if="$(HOME_HDA)" bs=8 count=1 2>/dev/null); fi; \
 	if [ ! -f "$(HOME_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
 		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty; \
-	fi
-
-# Optional apps disk (SCSI ID 1 -> /apps). Created empty on first build.
-$(APPS_HDA): scripts/mkcrispfs.py | $(BUILD)
-	@magic=""; \
-	if [ -f "$(APPS_HDA)" ]; then magic=$$(dd if="$(APPS_HDA)" bs=8 count=1 2>/dev/null); fi; \
-	if [ ! -f "$(APPS_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
-		python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty; \
 	fi
 
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf

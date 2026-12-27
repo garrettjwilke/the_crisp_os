@@ -97,7 +97,7 @@ static void init_home_and_xdg(void)
         env_set("USER", "the crisp");
         env_set("HOME", "/");
         if (arch_is_68020())
-            env_set("PATH", "/bin020:/bin:/usr/bin:/mnt/bin");
+            env_set("PATH", "/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
         kputs("home:   NOT MOUNTED (attach HD20_the_crisp_home.hda on SCSI ID 2)\n");
         return;
     }
@@ -126,9 +126,9 @@ static void init_home_and_xdg(void)
     kstrcpy(cache, home); kstrcpy(cache + kstrlen(cache), "/.cache");
     kstrcpy(path, home);
     if (arch_is_68020())
-        kstrcpy(path + kstrlen(path), "/.local/bin:/bin020:/bin:/usr/bin:/mnt/bin");
+        kstrcpy(path + kstrlen(path), "/.local/bin:/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
     else
-        kstrcpy(path + kstrlen(path), "/.local/bin:/bin:/usr/bin:/mnt/bin");
+        kstrcpy(path + kstrlen(path), "/.local/bin:/bin:/apps/bin:/usr/bin:/mnt/bin");
 
     env_set("USER",            user);
     env_set("HOME",            home);

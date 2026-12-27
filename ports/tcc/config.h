@@ -18,7 +18,7 @@
 #endif
 
 #ifndef CONFIG_TCCDIR
-# define CONFIG_TCCDIR "/usr"
+# define CONFIG_TCCDIR "/apps/usr"
 #endif
 
 #ifndef CONFIG_TCC_CRTPREFIX

@@ -521,10 +521,10 @@ static const struct {
     const char *path;
     const char *name;
 } g_shortcuts[] = {
-    { "Term",  "/bin/terminal", "terminal" },
-    { "Files", "/bin/files",    "files"    },
-    { "Edit",  "/bin/editor",   "editor"   },
-    { "Mon",   "/bin/monitor",  "monitor"  }
+    { "Term",  "/bin/crisp-terminal",  "crisp-terminal"  },
+    { "Files", "/bin/crisp-files",     "crisp-files"     },
+    { "Edit",  "/bin/crisp-text-edit", "crisp-text-edit" },
+    { "Mon",   "/bin/crisp-monitor",   "crisp-monitor"   }
 };
 
 /* ---- Drawing ---- */
@@ -776,7 +776,7 @@ static void click_system_tab(const gfx_rect_t *c, int x, int y)
     gfx_rect_t btn = { 8, (int16_t)(c->h - 24), 104, 18 };
     if (gfx_rect_contains(&btn, x, y)) {
         panel_close();
-        desk_launch_path("/bin/monitor", "monitor");
+        desk_launch_path("/bin/crisp-monitor", "crisp-monitor");
         dock_rebuild();
     }
 }
@@ -847,7 +847,7 @@ void panel_event(const ui_event_t *ev)
         }
         if (gfx_rect_contains(&cfg_r, ev->x, ev->y)) {
             panel_close();
-            desk_launch_path("/bin/settings", "settings");
+            desk_launch_path("/bin/crisp-settings", "crisp-settings");
             dock_rebuild();
             return;
         }

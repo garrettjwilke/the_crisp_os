@@ -25,28 +25,47 @@ static int wait_page(int *line_count)
     return (c == 'q' || c == 'Q' || c == 0x03) ? 1 : 0;
 }
 
-static void list_commands(void)
+static void scan_help_dir(const char *dir_path, char names[][256], int *count, int max_n)
 {
-    DIR *d = opendir("/etc/help");
-    if (!d) {
-        puts("crisp-help: /etc/help not found");
-        return;
-    }
-
-    char names[64][256];
-    int count = 0;
+    DIR *d = opendir(dir_path);
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && count < 64) {
+    if (!d)
+        return;
+    while ((ent = readdir(d)) != NULL && *count < max_n) {
         size_t n = strlen(ent->d_name);
         if (n > 3 && strcmp(ent->d_name + n - 3, ".md") == 0) {
             size_t base = n - 3;
-            if (base >= sizeof(names[0])) base = sizeof(names[0]) - 1;
-            memcpy(names[count], ent->d_name, base);
-            names[count][base] = '\0';
-            count++;
+            char cand[256];
+            int dup = 0;
+            if (base >= sizeof(cand)) base = sizeof(cand) - 1;
+            memcpy(cand, ent->d_name, base);
+            cand[base] = '\0';
+            for (int i = 0; i < *count; i++) {
+                if (strcmp(names[i], cand) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup) {
+                strcpy(names[*count], cand);
+                (*count)++;
+            }
         }
     }
     closedir(d);
+}
+
+static void list_commands(void)
+{
+    char names[96][256];
+    int count = 0;
+
+    scan_help_dir("/etc/help", names, &count, 96);
+    scan_help_dir("/apps/etc/help", names, &count, 96);
+    if (count == 0) {
+        puts("crisp-help: /etc/help not found");
+        return;
+    }
 
     /* Simple bubble sort alphabetically */
     for (int i = 0; i < count; i++) {
@@ -83,8 +102,13 @@ static void list_commands(void)
 static int show_page(const char *cmd)
 {
     char path[512];
+    FILE *fp;
     snprintf(path, sizeof(path), "/etc/help/%s.md", cmd);
-    FILE *fp = fopen(path, "r");
+    fp = fopen(path, "r");
+    if (!fp) {
+        snprintf(path, sizeof(path), "/apps/etc/help/%s.md", cmd);
+        fp = fopen(path, "r");
+    }
     if (!fp) {
         printf("crisp-help: no help page for '%s'\n", cmd);
         puts("Run 'help' with no arguments to see all documented commands.");

@@ -31,7 +31,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 DEBUG_HDA = REPO / "build" / "HD00_the_crisp_os_DEBUG.hda"
 HOME_HDA = REPO / "build" / "HD20_the_crisp_home.hda"
-APPS_HDA = REPO / "build" / "HD10_the_crisp_apps.hda"
+APPS_HDA = REPO / "build" / "HD10_the_crisp_apps_DEBUG.hda"
+APPS_HDA_REL = REPO / "build" / "HD10_the_crisp_apps.hda"
 WIKI_HDA = REPO / "build" / "HD30_nugwiki.hda"
 SNOWW_DEBUG = REPO / "emu" / "the_crisp_DEBUG.snoww"
 RUN_DIR = REPO / "build" / "emu-run" / "latest"
@@ -254,6 +255,8 @@ def nugget_cmd(
     ]
     if APPS_HDA.is_file():
         cmd.extend(["--scsi1", str(APPS_HDA)])
+    elif APPS_HDA_REL.is_file():
+        cmd.extend(["--scsi1", str(APPS_HDA_REL)])
     if WIKI_HDA.is_file():
         cmd.extend(["--scsi3", str(WIKI_HDA)])
     for item in expect:
@@ -383,7 +386,10 @@ def cmd_smoke(args: argparse.Namespace) -> int:
         "sleep 1",
     ]
     if kilo_present:
-        commands.extend(["crisp-help kilo", "kilo --help", "ls /bin"])
+        commands.extend(["crisp-help kilo", "kilo --help", "ls /apps/bin"])
+    tcc_present = any(p["name"] == "tcc" and p["checked_out"] for p in data["ports"])
+    if tcc_present:
+        commands.extend(["tcc -v", "ls /apps/usr/lib"])
     rc, serial = run_emulator(
         commands,
         args.cycles or SMOKE_CYCLES,
@@ -401,8 +407,11 @@ def cmd_smoke(args: argparse.Namespace) -> int:
     check_contains(serial, "hi", "redirect + cat /tmp/t", failures)
     check_contains(serial, SENTINEL_OUT, "commands finished", failures)
     if kilo_present:
-        check_contains(serial, "kilo", "kilo present on image", failures)
+        check_contains(serial, "kilo", "kilo present on /apps", failures)
         check_contains(serial, "Tiny terminal text editor", "kilo help text", failures)
+    if tcc_present:
+        check_contains(serial, "tcc version", "tcc runs from /apps/bin", failures)
+        check_contains(serial, "libcrisp.a", "tcc SDK installed in /apps/usr/lib", failures)
     result = {
         "ok": not failures,
         "failures": failures,

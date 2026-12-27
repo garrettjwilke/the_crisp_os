@@ -212,10 +212,10 @@ int crisp_open_file(const char *path)
     }
     if (mime_default_app(mime, app, sizeof(app)) != 0)
         snprintf(app, sizeof(app), "/bin/edit");
-    if (strcmp(app, "/bin/editor") == 0)
-        return ui_app_launch_arg("/bin/editor", path);
+    if (strcmp(app, "/bin/crisp-text-edit") == 0 || strcmp(app, "/bin/editor") == 0)
+        return ui_app_launch_arg("/bin/crisp-text-edit", path);
     if (strcmp(app, "/bin/edit") == 0) {
-        if (ui_app_launch_arg("/bin/editor", path) == 0)
+        if (ui_app_launch_arg("/bin/crisp-text-edit", path) == 0)
             return 0;
         argv[0] = app;
         argv[1] = (char *)path;

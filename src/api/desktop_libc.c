@@ -148,6 +148,8 @@ int crisp_app_scan(crisp_app_ent_t *out, int max)
         n = catalog_load_index("/etc/gui_apps", cache, CRISP_APP_MAX, 0);
         if (n < 0)
             n = catalog_add_dir("/bin", cache, CRISP_APP_MAX, 0);
+        /* Live scan /apps/bin so persistent & drag-and-drop CRX1 apps appear automatically */
+        n = catalog_add_dir("/apps/bin", cache, CRISP_APP_MAX, n);
         if (crisp_xdg_bin(local, sizeof(local)) == 0)
             n = catalog_add_dir(local, cache, CRISP_APP_MAX, n);
         catalog_sort(cache, n);

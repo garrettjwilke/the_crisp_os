@@ -279,10 +279,10 @@ static void load_pins_once(void)
 
     g_npins = crisp_dock_load(g_pins, CRISP_DOCK_MAX);
     if (g_npins <= 0) {
-        strncpy(g_pins[0], "/bin/terminal", CRISP_APP_PATH - 1);
-        strncpy(g_pins[1], "/bin/files", CRISP_APP_PATH - 1);
-        strncpy(g_pins[2], "/bin/editor", CRISP_APP_PATH - 1);
-        strncpy(g_pins[3], "/bin/settings", CRISP_APP_PATH - 1);
+        strncpy(g_pins[0], "/bin/crisp-terminal", CRISP_APP_PATH - 1);
+        strncpy(g_pins[1], "/bin/crisp-files", CRISP_APP_PATH - 1);
+        strncpy(g_pins[2], "/bin/crisp-text-edit", CRISP_APP_PATH - 1);
+        strncpy(g_pins[3], "/bin/crisp-settings", CRISP_APP_PATH - 1);
         strncpy(g_pins[4], dl, CRISP_APP_PATH - 1);
         g_npins = 5;
         crisp_dock_save(g_pins, g_npins);
@@ -332,9 +332,12 @@ static void dock_sync(void)
             continue;
         slot = find_ent_name(wins[i].app);
         if (slot < 0) {
+            struct stat st;
             if (g_edit)
                 continue;
             snprintf(path, sizeof(path), "/bin/%s", wins[i].app);
+            if (stat(path, &st) != 0)
+                snprintf(path, sizeof(path), "/apps/bin/%s", wins[i].app);
             add_ent(path, 0, 1, 0);
             slot = find_ent_name(wins[i].app);
         }

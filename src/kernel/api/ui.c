@@ -6687,21 +6687,21 @@ const gfx_icon_set_t *ui_app_icon(const char *name)
 {
     if (!name || !name[0])
         return &g_icon_app;
-    if (kstrcmp(name, "files") == 0)
+    if (kstrcmp(name, "crisp-files") == 0 || kstrcmp(name, "files") == 0)
         return &g_icon_files;
-    if (kstrcmp(name, "settings") == 0)
+    if (kstrcmp(name, "crisp-settings") == 0 || kstrcmp(name, "settings") == 0)
         return &g_icon_settings;
-    if (kstrcmp(name, "desktop") == 0)
+    if (kstrcmp(name, "crisp-desktop") == 0 || kstrcmp(name, "desktop") == 0)
         return &g_icon_desktop;
     if (kstrcmp(name, "crisp-gui-lab") == 0)
         return &g_icon_gui_lab;
-    if (kstrcmp(name, "terminal") == 0)
+    if (kstrcmp(name, "crisp-terminal") == 0 || kstrcmp(name, "terminal") == 0)
         return &g_icon_terminal;
-    if (kstrcmp(name, "editor") == 0)
+    if (kstrcmp(name, "crisp-text-edit") == 0 || kstrcmp(name, "editor") == 0)
         return &g_icon_editor;
-    if (kstrcmp(name, "epubReader") == 0)
+    if (kstrcmp(name, "crisp-book") == 0 || kstrcmp(name, "epubReader") == 0)
         return &g_icon_epub;
-    if (kstrcmp(name, "monitor") == 0)
+    if (kstrcmp(name, "crisp-monitor") == 0 || kstrcmp(name, "monitor") == 0)
         return &g_icon_monitor;
     if (kstrcmp(name, "crisp-browser") == 0 || kstrcmp(name, "browser") == 0)
         return &g_icon_browser;
