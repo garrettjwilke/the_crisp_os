@@ -1583,8 +1583,8 @@ static void open_test_window(int wt)
     case WT_TOAST:
         d.type = UI_WIN_TOAST;
         d.w = 224; d.h = 56;
-        d.x = (int16_t)(wa.w - d.w - 10);
-        d.y = (int16_t)(wa.h - d.h - 10);
+        d.x = (int16_t)(wa.x + wa.w - d.w - 10);
+        d.y = (int16_t)(wa.y + 10);
         break;
     case WT_OVERLAY:
         d.type = UI_WIN_OVERLAY;

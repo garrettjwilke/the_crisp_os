@@ -1,4 +1,4 @@
-/* Settings Network page: scan, saved networks, connect/disconnect, interface. */
+/* Settings Network page: DHCP Wi-Fi mode and bluescsi.ini manual IP mode. */
 #include "net_page.h"
 #include "pat_editor.h"
 #include <crisp_user.h>
@@ -14,12 +14,16 @@ enum {
 };
 
 typedef struct {
+    gfx_rect_t rb_dhcp, rb_bs;
+    gfx_rect_t rb_bs_dhcp, rb_bs_manual;
     gfx_rect_t scan, conn, disc, recon;
     gfx_rect_t list;
     gfx_rect_t add, edit, del, iface, back;
     gfx_rect_t auto_cb;
     gfx_rect_t method, addr, mask, gw, dns, apply, iface_back;
+    gfx_rect_t bs_ip, bs_gw, bs_dns, bs_auto, bs_conn, bs_disc;
     int16_t status_y;
+    int16_t bs_status_y;
 } net_lay_t;
 
 static crisp_netcfg_net_t g_nets[CRISP_NETCFG_MAX];
@@ -27,6 +31,7 @@ static int g_nnets;
 static int g_active;
 static sys_wifi_ap_t g_aps[10];
 static int g_naps;
+static int g_mode;
 static int g_view;
 static ui_list_t g_list;
 static const char *g_items[10];
@@ -36,6 +41,11 @@ static char g_address[32];
 static char g_netmask[32];
 static char g_gateway[32];
 static char g_dns[32];
+
+static ui_textfield_t g_tf_ip;
+static ui_textfield_t g_tf_gw;
+static ui_textfield_t g_tf_dns;
+static int g_bs_focus; /* 0=ip, 1=router, 2=dns */
 
 static void progress(const char *msg)
 {
@@ -56,12 +66,107 @@ static int hit(const gfx_rect_t *r, int x, int y)
     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
+static void net_toast(const char *msg)
+{
+    ui_toast_desc_t td;
+
+    memset(&td, 0, sizeof(td));
+    td.title = "Network";
+    td.msg = msg;
+    td.action = UI_TOAST_ACT_LAUNCH;
+    td.app_path = "/bin/crisp-settings";
+    td.app_arg = "network";
+    ui_toast_ex(&td);
+}
+
+static void sync_bs_focus(void)
+{
+    g_tf_ip.flags  = (g_bs_focus == 0) ? UI_W_FOCUSED : 0;
+    g_tf_gw.flags  = (g_bs_focus == 1) ? UI_W_FOCUSED : 0;
+    g_tf_dns.flags = (g_bs_focus == 2) ? UI_W_FOCUSED : 0;
+    g_tf_ip.caret_on  = (g_bs_focus == 0) ? 1 : 0;
+    g_tf_gw.caret_on  = (g_bs_focus == 1) ? 1 : 0;
+    g_tf_dns.caret_on = (g_bs_focus == 2) ? 1 : 0;
+}
+
+static void init_tf(ui_textfield_t *tf, char *buf, size_t cap)
+{
+    memset(tf, 0, sizeof(*tf));
+    tf->buf = buf;
+    tf->cap = (uint16_t)cap;
+    tf->len = (uint16_t)strlen(buf);
+    tf->cursor = tf->len;
+    tf->sel = tf->cursor;
+}
+
 static void net_layout(const gfx_rect_t *page, net_lay_t *L)
 {
-    int y = page->y + 22;
+    int y = page->y + 24;
     int bw;
 
     memset(L, 0, sizeof(*L));
+
+    /* Mode radio row */
+    L->rb_dhcp.x = page->x;
+    L->rb_dhcp.y = (int16_t)y;
+    L->rb_dhcp.w = 104;
+    L->rb_dhcp.h = 14;
+    L->rb_bs.x = (int16_t)(page->x + 112);
+    L->rb_bs.y = (int16_t)y;
+    L->rb_bs.w = 110;
+    L->rb_bs.h = 14;
+    y += 20;
+
+    /* bluescsi.ini layout (DHCP vs Manual IP) */
+    {
+        int bs_manual = (strcmp(g_method, "static") == 0);
+        int by = y;
+        int fx = page->x + 76;
+        int fw = page->w - 84;
+        if (fw < 120)
+            fw = 120;
+        L->rb_bs_dhcp.x = page->x;
+        L->rb_bs_dhcp.y = (int16_t)by;
+        L->rb_bs_dhcp.w = 80;
+        L->rb_bs_dhcp.h = 14;
+        L->rb_bs_manual.x = (int16_t)(page->x + 88);
+        L->rb_bs_manual.y = (int16_t)by;
+        L->rb_bs_manual.w = 104;
+        L->rb_bs_manual.h = 14;
+        by += 22;
+
+        L->bs_ip.x = (int16_t)fx;
+        L->bs_ip.y = (int16_t)by;
+        L->bs_ip.w = (int16_t)fw;
+        L->bs_ip.h = 18;
+        L->bs_gw = L->bs_ip;
+        L->bs_gw.y = (int16_t)(by + 24);
+        L->bs_dns = L->bs_ip;
+        L->bs_dns.y = (int16_t)(by + 48);
+
+        if (bs_manual)
+            by += 74;
+        else
+            by += 32;
+
+        L->bs_auto.x = page->x;
+        L->bs_auto.y = (int16_t)by;
+        L->bs_auto.w = 12;
+        L->bs_auto.h = 12;
+        by += 22;
+        L->bs_conn.x = page->x;
+        L->bs_conn.y = (int16_t)by;
+        L->bs_conn.w = 96;
+        L->bs_conn.h = 18;
+        L->bs_disc.x = (int16_t)(page->x + 106);
+        L->bs_disc.y = (int16_t)by;
+        L->bs_disc.w = 96;
+        L->bs_disc.h = 18;
+        by += 28;
+        L->bs_status_y = (int16_t)by;
+    }
+
+    /* DHCP Wi-Fi layout */
     L->status_y = (int16_t)y;
     y += 42;
 
@@ -117,7 +222,8 @@ static void net_layout(const gfx_rect_t *page, net_lay_t *L)
     L->auto_cb.w = 12;
     L->auto_cb.h = 12;
 
-    y = page->y + 22 + 42;
+    /* Interface sub-view (DHCP Wi-Fi mode) */
+    y = L->status_y + 42;
     L->method.x = page->x;
     L->method.y = (int16_t)y;
     L->method.w = (int16_t)(page->w - 8);
@@ -152,7 +258,7 @@ static void load_iface(void)
     crisp_config_path("network/interfaces", path, sizeof(path));
     strcpy(g_method, "dhcp");
     strcpy(g_address, "10.0.0.2");
-    strcpy(g_netmask, "255.0.0.0");
+    strcpy(g_netmask, "255.255.255.0");
     strcpy(g_gateway, "10.0.0.1");
     strcpy(g_dns, "10.0.0.1");
     crisp_config_get(path, "method", g_method, sizeof(g_method));
@@ -162,17 +268,22 @@ static void load_iface(void)
     crisp_config_get(path, "dns", g_dns, sizeof(g_dns));
     if (!g_method[0])
         strcpy(g_method, "dhcp");
+    init_tf(&g_tf_ip, g_address, sizeof(g_address));
+    init_tf(&g_tf_gw, g_gateway, sizeof(g_gateway));
+    init_tf(&g_tf_dns, g_dns, sizeof(g_dns));
+    sync_bs_focus();
 }
 
 static void save_iface(void)
 {
-    char path[512], body[256];
+    char path[512], body[300];
 
     crisp_config_path("network/interfaces", path, sizeof(path));
     snprintf(body, sizeof(body),
              "# the crisp network interface config\n"
-             "iface=dp0\nmethod=%s\naddress=%s\nnetmask=%s\n"
+             "iface=dp0\nmode=%s\nmethod=%s\naddress=%s\nnetmask=%s\n"
              "gateway=%s\ndns=%s\nauto=%s\n",
+             g_mode == CRISP_NETMODE_BLUESCSI_INI ? "bluescsi_ini" : "dhcp_wifi",
              g_method, g_address, g_netmask, g_gateway, g_dns,
              crisp_netcfg_get_auto() ? "up" : "off");
     crisp_config_write(path, body);
@@ -213,8 +324,10 @@ void settings_net_init(void)
     memset(&g_list, 0, sizeof(g_list));
     g_list.selected = 0;
     g_view = NV_MAIN;
+    g_bs_focus = 0;
     crisp_netcfg_set_progress(progress);
     crisp_netcfg_set_yield(yield_ui);
+    g_mode = crisp_netcfg_get_mode();
     load_iface();
     reload_nets();
 }
@@ -246,9 +359,9 @@ static void toast_conn(int ok, const char *fail)
             snprintf(msg, sizeof(msg), "%s  %s", w.ssid, ip);
         else
             snprintf(msg, sizeof(msg), "Connected  %s", ip);
-        ui_toast("Network", msg);
+        net_toast(msg);
     } else {
-        ui_toast("Network", fail ? fail : "Connection failed");
+        net_toast(fail ? fail : "Connection failed");
     }
 }
 
@@ -259,11 +372,11 @@ static void do_scan(void)
     memset(&ni, 0, sizeof(ni));
     net_info(&ni);
     if (!ni.present) {
-        ui_toast("Network", "No DaynaPORT adapter");
+        net_toast("No DaynaPORT adapter");
         return;
     }
     if (!ni.wifi) {
-        ui_toast("Network", "No Wi-Fi radio");
+        net_toast("No Wi-Fi radio");
         return;
     }
     run_busy("Scanning Wi-Fi...");
@@ -271,12 +384,12 @@ static void do_scan(void)
     g_naps = crisp_netcfg_scan(g_aps, 10);
     end_busy();
     if (g_naps < 0) {
-        ui_toast("Network", "Scan failed");
+        net_toast("Scan failed");
         g_naps = 0;
         return;
     }
     if (g_naps == 0) {
-        ui_toast("Network", "No networks found");
+        net_toast("No networks found");
         return;
     }
     g_view = NV_SCAN;
@@ -302,7 +415,7 @@ static void join_scan_sel(void)
             return;
     }
     if (crisp_netcfg_add(g_nets, &g_nnets, &g_active, g_aps[sel].ssid, key) < 0) {
-        ui_toast("Network", "Saved list is full");
+        net_toast("Saved list is full");
         return;
     }
     run_busy("Connecting...");
@@ -345,12 +458,39 @@ static void do_reconnect(void)
     do_bring_up();
 }
 
+static void do_bluescsi_connect(void)
+{
+    if (strcmp(g_method, "static") == 0) {
+        run_busy("Connecting...");
+        toast_conn(crisp_netcfg_bring_up_static(g_address, g_netmask, g_gateway, g_dns) == 0,
+                   "Static bring-up failed");
+        end_busy();
+    } else {
+        strcpy(g_method, "dhcp");
+        save_iface();
+        run_busy("Requesting IP via DHCP...");
+        toast_conn(crisp_netcfg_bring_up() == 0, "DHCP bring-up failed");
+        end_busy();
+    }
+}
+
 static void apply_iface(void)
 {
     save_iface();
     run_busy("Applying interface...");
     toast_conn(crisp_netcfg_bring_up() == 0, "Saved, apply failed");
     end_busy();
+}
+
+static void draw_mode_radio(const gfx_rect_t *r, const char *label, int16_t val)
+{
+    gfx_rect_t rr = { r->x, r->y, 12, 12 };
+    ui_radio_t rb;
+
+    memset(&rb, 0, sizeof(rb));
+    rb.label = label;
+    rb.value = val;
+    ui_w_radio_draw(&rr, &rb, (int16_t)g_mode);
 }
 
 void settings_net_draw(const gfx_rect_t *page)
@@ -365,15 +505,82 @@ void settings_net_draw(const gfx_rect_t *page)
     if (!page)
         return;
     net_layout(page, &L);
-    reload_nets();
     auto_on = crisp_netcfg_get_auto();
 
     gfx_draw_header(page->x, page->y + 4,
+                    g_mode == CRISP_NETMODE_BLUESCSI_INI ? "Network" :
                     g_view == NV_SCAN ? "Scan Wi-Fi" :
                     g_view == NV_IFACE ? "Interface" : "Network");
 
+    draw_mode_radio(&L.rb_dhcp, "DHCP Wi-Fi", CRISP_NETMODE_DHCP_WIFI);
+    draw_mode_radio(&L.rb_bs, "bluescsi.ini", CRISP_NETMODE_BLUESCSI_INI);
+
     memset(&ni, 0, sizeof(ni));
     net_info(&ni);
+
+    if (g_mode == CRISP_NETMODE_BLUESCSI_INI) {
+        int bs_manual = (strcmp(g_method, "static") == 0);
+        gfx_rect_t r1 = { L.rb_bs_dhcp.x, L.rb_bs_dhcp.y, 12, 12 };
+        gfx_rect_t r2 = { L.rb_bs_manual.x, L.rb_bs_manual.y, 12, 12 };
+        ui_radio_t rb;
+
+        memset(&rb, 0, sizeof(rb));
+        rb.label = "DHCP";
+        rb.value = 0;
+        ui_w_radio_draw(&r1, &rb, bs_manual ? 1 : 0);
+        rb.label = "Manual IP";
+        rb.value = 1;
+        ui_w_radio_draw(&r2, &rb, bs_manual ? 1 : 0);
+
+        if (bs_manual) {
+            gfx_draw_bold(page->x, L.bs_ip.y + 3, "IP Address:");
+            ui_w_textfield_draw(&L.bs_ip, &g_tf_ip);
+
+            gfx_draw_bold(page->x, L.bs_gw.y + 3, "Router:");
+            ui_w_textfield_draw(&L.bs_gw, &g_tf_gw);
+
+            gfx_draw_bold(page->x, L.bs_dns.y + 3, "DNS:");
+            ui_w_textfield_draw(&L.bs_dns, &g_tf_dns);
+        } else {
+            net_format_ip(ni.gateway, gw, sizeof(gw));
+            net_format_ip(ni.dns, dns, sizeof(dns));
+            snprintf(line, sizeof(line), "DHCP: %s   GW %s",
+                     ni.dhcp ? "bound" : "not bound",
+                     ni.gateway ? gw : "-");
+            gfx_draw_text(page->x, L.bs_ip.y, line);
+            snprintf(line, sizeof(line), "DNS: %s", ni.dns ? dns : "-");
+            gfx_draw_text(page->x, L.bs_ip.y + 14, line);
+        }
+
+        memset(&box, 0, sizeof(box));
+        box.label = "Auto-connect to network on boot";
+        box.checked = auto_on ? 1 : 0;
+        ui_w_checkbox_draw(&L.bs_auto, &box);
+
+        ui_draw_button(&L.bs_conn, "Connect", 0);
+        ui_draw_button(&L.bs_disc, "Disconnect", 0);
+
+        if (!ni.present) {
+            gfx_draw_bold(page->x, L.bs_status_y, "No DaynaPORT adapter.");
+        } else if (ni.up && ni.ip) {
+            net_format_ip(ni.ip, ip, sizeof(ip));
+            snprintf(line, sizeof(line), "Connected (%s).", ip);
+            gfx_draw_bold(page->x, L.bs_status_y, line);
+        } else {
+            gfx_draw_bold(page->x, L.bs_status_y, "Not connected.");
+        }
+        if (ni.present && ni.wifi) {
+            memset(&w, 0, sizeof(w));
+            if (net_wifi_info(&w) == 0 && w.ssid[0]) {
+                snprintf(line, sizeof(line), "BlueSCSI Wi-Fi: %s (%d dBm)",
+                         w.ssid, (int)w.rssi);
+                gfx_draw_text(page->x, L.bs_status_y + 16, line);
+            }
+        }
+        return;
+    }
+
+    reload_nets();
     net_format_ip(ni.ip, ip, sizeof(ip));
     net_format_ip(ni.gateway, gw, sizeof(gw));
     net_format_ip(ni.dns, dns, sizeof(dns));
@@ -442,6 +649,126 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
         return 0;
     net_layout(page, &L);
 
+    /* Mode radio toggle */
+    if (ev->type == UI_EV_MOUSE_UP) {
+        if (hit(&L.rb_dhcp, ev->x, ev->y)) {
+            if (g_mode != CRISP_NETMODE_DHCP_WIFI) {
+                g_mode = CRISP_NETMODE_DHCP_WIFI;
+                g_view = NV_MAIN;
+                crisp_netcfg_set_mode(g_mode);
+                load_iface();
+                reload_nets();
+            }
+            return 1;
+        }
+        if (hit(&L.rb_bs, ev->x, ev->y)) {
+            if (g_mode != CRISP_NETMODE_BLUESCSI_INI) {
+                g_mode = CRISP_NETMODE_BLUESCSI_INI;
+                g_view = NV_MAIN;
+                crisp_netcfg_set_mode(g_mode);
+                load_iface();
+            }
+            return 1;
+        }
+    }
+
+    if (g_mode == CRISP_NETMODE_BLUESCSI_INI) {
+        int bs_manual = (strcmp(g_method, "static") == 0);
+
+        if (bs_manual && ev->type == UI_EV_MOUSE_DOWN) {
+            if (hit(&L.bs_ip, ev->x, ev->y)) {
+                g_bs_focus = 0;
+                sync_bs_focus();
+                ui_w_textfield_event(&L.bs_ip, &g_tf_ip, ev);
+                return 1;
+            }
+            if (hit(&L.bs_gw, ev->x, ev->y)) {
+                g_bs_focus = 1;
+                sync_bs_focus();
+                ui_w_textfield_event(&L.bs_gw, &g_tf_gw, ev);
+                return 1;
+            }
+            if (hit(&L.bs_dns, ev->x, ev->y)) {
+                g_bs_focus = 2;
+                sync_bs_focus();
+                ui_w_textfield_event(&L.bs_dns, &g_tf_dns, ev);
+                return 1;
+            }
+        }
+        if (bs_manual && ev->type == UI_EV_KEY) {
+            if (ev->key == UI_KEY_TAB || ev->key == '\t') {
+                g_bs_focus = (g_bs_focus + 1) % 3;
+                sync_bs_focus();
+                return 1;
+            }
+            if (ev->key == UI_KEY_ENTER || ev->key == '\r' || ev->key == '\n') {
+                do_bluescsi_connect();
+                return 1;
+            }
+            if (ev->key == UI_KEY_ESC)
+                return 0;
+            if (g_bs_focus == 0)
+                ui_w_textfield_event(&L.bs_ip, &g_tf_ip, ev);
+            else if (g_bs_focus == 1)
+                ui_w_textfield_event(&L.bs_gw, &g_tf_gw, ev);
+            else
+                ui_w_textfield_event(&L.bs_dns, &g_tf_dns, ev);
+            return 1;
+        }
+        if (bs_manual && (ev->type == UI_EV_MOUSE_MOVE || ev->type == UI_EV_DOUBLE_CLICK)) {
+            if (g_bs_focus == 0 && ui_w_textfield_event(&L.bs_ip, &g_tf_ip, ev))
+                return 1;
+            if (g_bs_focus == 1 && ui_w_textfield_event(&L.bs_gw, &g_tf_gw, ev))
+                return 1;
+            if (g_bs_focus == 2 && ui_w_textfield_event(&L.bs_dns, &g_tf_dns, ev))
+                return 1;
+        }
+        if (ev->type != UI_EV_MOUSE_UP)
+            return 0;
+        if (hit(&L.rb_bs_dhcp, ev->x, ev->y)) {
+            if (bs_manual) {
+                strcpy(g_method, "dhcp");
+                save_iface();
+            }
+            return 1;
+        }
+        if (hit(&L.rb_bs_manual, ev->x, ev->y)) {
+            if (!bs_manual) {
+                strcpy(g_method, "static");
+                save_iface();
+                sync_bs_focus();
+            }
+            return 1;
+        }
+        if (bs_manual && hit(&L.bs_ip, ev->x, ev->y)) {
+            ui_w_textfield_event(&L.bs_ip, &g_tf_ip, ev);
+            return 1;
+        }
+        if (bs_manual && hit(&L.bs_gw, ev->x, ev->y)) {
+            ui_w_textfield_event(&L.bs_gw, &g_tf_gw, ev);
+            return 1;
+        }
+        if (bs_manual && hit(&L.bs_dns, ev->x, ev->y)) {
+            ui_w_textfield_event(&L.bs_dns, &g_tf_dns, ev);
+            return 1;
+        }
+        if (ev->y >= L.bs_auto.y && ev->y < L.bs_auto.y + 16 &&
+            ev->x >= page->x && ev->x < page->x + page->w) {
+            crisp_netcfg_set_auto(!crisp_netcfg_get_auto());
+            return 1;
+        }
+        if (hit(&L.bs_conn, ev->x, ev->y)) {
+            do_bluescsi_connect();
+            return 1;
+        }
+        if (hit(&L.bs_disc, ev->x, ev->y)) {
+            crisp_netcfg_disconnect();
+            net_toast("Disconnected");
+            return 1;
+        }
+        return 0;
+    }
+
     if (g_view != NV_IFACE) {
         lr = ui_w_list_event(&L.list, &g_list, ev);
         if (lr) {
@@ -505,7 +832,7 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
     }
     if (hit(&L.disc, ev->x, ev->y)) {
         crisp_netcfg_disconnect();
-        ui_toast("Network", "Disconnected");
+        net_toast("Disconnected");
         reload_nets();
         return 1;
     }
@@ -530,7 +857,7 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
             return 1;
         ui_prompt("Add network", "Password (optional)", key, (int)sizeof(key));
         if (crisp_netcfg_add(g_nets, &g_nnets, &g_active, ssid, key) < 0)
-            ui_toast("Network", "Saved list is full");
+            net_toast("Saved list is full");
         reload_nets();
         return 1;
     }
@@ -543,7 +870,7 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
         strncpy(key, g_nets[sel].key, sizeof(key) - 1);
         if (ui_prompt("Wi-Fi password", g_nets[sel].ssid, key, (int)sizeof(key)) >= 0) {
             crisp_netcfg_add(g_nets, &g_nnets, &g_active, g_nets[sel].ssid, key);
-            ui_toast("Network", "Password updated");
+            net_toast("Password updated");
         }
         reload_nets();
         return 1;

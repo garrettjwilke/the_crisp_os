@@ -542,6 +542,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_power_notify((int)a1, (int)a2);
     case API_UI_TOAST:
         return ui_toast((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
+    case API_UI_TOAST_EX:
+        return ui_toast_ex((const ui_toast_desc_t *)(uintptr_t)a1);
 
     default:
         return -1;

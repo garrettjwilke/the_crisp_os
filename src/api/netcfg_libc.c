@@ -77,6 +77,81 @@ void crisp_netcfg_set_auto(int on)
         crisp_config_set(wpath, "auto", on ? "join" : "off");
 }
 
+int crisp_netcfg_get_mode(void)
+{
+    char ipath[512], wpath[512], mode[24], ssid[64];
+    sys_netif_info_t inf;
+    sys_wifi_ap_t w;
+
+    path_join(ipath, sizeof(ipath), "network/interfaces");
+    mode[0] = '\0';
+    if (crisp_config_get(ipath, "mode", mode, sizeof(mode)) == 0 && mode[0]) {
+        if (strcmp(mode, "bluescsi_ini") == 0)
+            return CRISP_NETMODE_BLUESCSI_INI;
+        return CRISP_NETMODE_DHCP_WIFI;
+    }
+
+    /* Default to bluescsi_ini when BlueSCSI already associated at boot
+     * and the user has no saved Crisp Wi-Fi SSID configured. */
+    memset(&inf, 0, sizeof(inf));
+    if (net_info(&inf) == 0 && inf.present && inf.wifi) {
+        memset(&w, 0, sizeof(w));
+        if (net_wifi_info(&w) == 0 && w.ssid[0]) {
+            path_join(wpath, sizeof(wpath), "network/wifi");
+            ssid[0] = '\0';
+            if (crisp_config_get(wpath, "ssid", ssid, sizeof(ssid)) != 0 || !ssid[0])
+                return CRISP_NETMODE_BLUESCSI_INI;
+        }
+    }
+    return CRISP_NETMODE_DHCP_WIFI;
+}
+
+void crisp_netcfg_set_mode(int mode)
+{
+    char ipath[512];
+
+    crisp_netcfg_ensure();
+    path_join(ipath, sizeof(ipath), "network/interfaces");
+    if (mode == CRISP_NETMODE_BLUESCSI_INI) {
+        crisp_config_set(ipath, "mode", "bluescsi_ini");
+    } else {
+        crisp_config_set(ipath, "mode", "dhcp_wifi");
+        crisp_config_set(ipath, "method", "dhcp");
+    }
+}
+
+int crisp_netcfg_bring_up_static(const char *ip, const char *netmask,
+                                 const char *router, const char *dns)
+{
+    char ipath[512], body[300];
+    const char *a = (ip && ip[0]) ? ip : "10.0.0.2";
+    const char *m = (netmask && netmask[0]) ? netmask : "255.255.255.0";
+    const char *g = (router && router[0]) ? router : "10.0.0.1";
+    const char *d = (dns && dns[0]) ? dns : g;
+    sys_netif_cfg_t cfg;
+
+    crisp_netcfg_ensure();
+    path_join(ipath, sizeof(ipath), "network/interfaces");
+    snprintf(body, sizeof(body),
+             "# the crisp network interface config\n"
+             "iface=dp0\nmode=bluescsi_ini\nmethod=static\n"
+             "address=%s\nnetmask=%s\ngateway=%s\ndns=%s\nauto=%s\n",
+             a, m, g, d, crisp_netcfg_get_auto() ? "up" : "off");
+    crisp_config_write(ipath, body);
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.up = 1;
+    cfg.use_dhcp = 0;
+    if (net_parse_ip(a, &cfg.ip) != 0)
+        return -1;
+    if (net_parse_ip(m, &cfg.netmask) != 0)
+        net_parse_ip("255.255.255.0", &cfg.netmask);
+    net_parse_ip(g, &cfg.gateway);
+    net_parse_ip(d, &cfg.dns);
+    progress("Applying static address...");
+    return net_cfg(&cfg);
+}
+
 static void write_active_wifi(const char *ssid, const char *key)
 {
     char path[512], body[192];
@@ -379,6 +454,8 @@ int crisp_netcfg_auto_up(void)
         return 0;
     if (inf.up && inf.ip)
         return 0;
+    if (crisp_netcfg_get_mode() == CRISP_NETMODE_BLUESCSI_INI)
+        return crisp_netcfg_bring_up();
     crisp_netcfg_load(nets, &nnets, &active);
     if (inf.wifi && active >= 0)
         return crisp_netcfg_connect(nets, active, 0);

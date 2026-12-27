@@ -3,6 +3,7 @@
  */
 #include <crisp_user.h>
 #include <crisp_tty.h>
+#include <crisp_netcfg.h>
 
 static void cfg_paths(char *iface, char *wifi, size_t cap)
 {
@@ -129,14 +130,20 @@ static int net_up(int auto_only)
 
     char iface[512], method[16], autov[16];
     char address[32], netmask[32], gateway[32], dns[32];
+    int bluescsi_mode;
     crisp_config_path("network/interfaces", iface, sizeof(iface));
+    autov[0] = '\0';
     crisp_config_get(iface, "auto", autov, sizeof(autov));
     if (auto_only && autov[0] && strcmp(autov, "up") != 0)
         return 0;
 
-    if (wifi_auto_join() != 0)
-        return auto_only ? 0 : 1;
+    bluescsi_mode = (crisp_netcfg_get_mode() == CRISP_NETMODE_BLUESCSI_INI);
+    if (!bluescsi_mode) {
+        if (wifi_auto_join() != 0)
+            return auto_only ? 0 : 1;
+    }
 
+    method[0] = '\0';
     crisp_config_get(iface, "method", method, sizeof(method));
     if (!method[0] || strcmp(method, "dhcp") == 0) {
         puts("net: DHCP...");

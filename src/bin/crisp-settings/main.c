@@ -838,6 +838,32 @@ static void time_nudge(int dir)
     g_time_dirty = 1;
 }
 
+static void select_page_by_name(const char *name)
+{
+    if (!name || !name[0])
+        return;
+    if (strcmp(name, "network") == 0)
+        g_sb.selected = PG_NET;
+    else if (strcmp(name, "user") == 0)
+        g_sb.selected = PG_USER;
+    else if (strcmp(name, "themes") == 0 || strcmp(name, "theme") == 0)
+        g_sb.selected = PG_THEME;
+    else if (strcmp(name, "dock") == 0)
+        g_sb.selected = PG_DOCK;
+    else if (strcmp(name, "panel") == 0)
+        g_sb.selected = PG_PANEL;
+    else if (strcmp(name, "windows") == 0)
+        g_sb.selected = PG_WIN;
+    else if (strcmp(name, "time") == 0)
+        g_sb.selected = PG_TIME;
+    else if (strcmp(name, "mouse") == 0)
+        g_sb.selected = PG_MOUSE;
+    else if (strcmp(name, "sound") == 0)
+        g_sb.selected = PG_SOUND;
+    else if (strcmp(name, "display") == 0)
+        g_sb.selected = PG_DISPLAY;
+}
+
 int main(int argc, char **argv)
 {
     ui_win_desc_t d;
@@ -867,6 +893,8 @@ int main(int argc, char **argv)
     g_sb.items = g_items;
     g_sb.count = PG_COUNT;
     g_sb.selected = 0;
+    if (argc > 1 && argv[1])
+        select_page_by_name(argv[1]);
 
     memset(&g_user_tf, 0, sizeof(g_user_tf));
     g_user_tf.buf = g_user_buf;
@@ -903,6 +931,15 @@ int main(int argc, char **argv)
             break;
         if (ev.type == UI_EV_MENU && ev.key == CMD_CLOSE)
             break;
+        if (ev.type == UI_EV_OPEN) {
+            char open_arg[64];
+            if (ui_app_open_arg(open_arg, (int)sizeof(open_arg)) > 0) {
+                select_page_by_name(open_arg);
+                g_capturing_key = 0;
+                ui_win_invalidate(g_win, 0);
+            }
+            continue;
+        }
         if (ev.type == UI_EV_REDRAW) {
             if (g_sb.selected == PG_TIME && !g_time_dirty) {
                 now = time(NULL);

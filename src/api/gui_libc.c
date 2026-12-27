@@ -1347,3 +1347,8 @@ int ui_toast(const char *title, const char *msg)
     return (int)api_call2(API_UI_TOAST, (uint32_t)(uintptr_t)title,
                           (uint32_t)(uintptr_t)msg);
 }
+
+int ui_toast_ex(const ui_toast_desc_t *desc)
+{
+    return (int)api_call1(API_UI_TOAST_EX, (uint32_t)(uintptr_t)desc);
+}

@@ -6,6 +6,9 @@
 
 #define CRISP_NETCFG_MAX 8
 
+#define CRISP_NETMODE_DHCP_WIFI    0
+#define CRISP_NETMODE_BLUESCSI_INI 1
+
 typedef struct {
     char ssid[64];
     char key[64];
@@ -20,6 +23,10 @@ void crisp_netcfg_set_yield(crisp_netcfg_yield_fn fn);
 void crisp_netcfg_ensure(void);
 int  crisp_netcfg_get_auto(void);
 void crisp_netcfg_set_auto(int on);
+int  crisp_netcfg_get_mode(void);
+void crisp_netcfg_set_mode(int mode);
+int  crisp_netcfg_bring_up_static(const char *ip, const char *netmask,
+                                  const char *router, const char *dns);
 
 void crisp_netcfg_load(crisp_netcfg_net_t *nets, int *nnets, int *active);
 void crisp_netcfg_save(const crisp_netcfg_net_t *nets, int nnets, int active);

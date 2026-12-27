@@ -132,6 +132,25 @@ static int g_toast_win;
 static uint32_t g_toast_until;
 static char g_toast_title[32];
 static char g_toast_msg[48];
+static uint16_t g_toast_sender_pid;
+static uint16_t g_toast_action;
+static char g_toast_app[64];
+static char g_toast_arg[64];
+static uint8_t g_toast_pending;
+static uint16_t g_toast_pend_pid;
+static uint16_t g_toast_pend_act;
+static char g_toast_pend_app[64];
+static char g_toast_pend_arg[64];
+
+static void toast_clear_state(void)
+{
+    g_toast_win = 0;
+    g_toast_until = 0;
+    g_toast_sender_pid = 0;
+    g_toast_action = UI_TOAST_ACT_NONE;
+    g_toast_app[0] = '\0';
+    g_toast_arg[0] = '\0';
+}
 
 typedef struct {
     ui_event_t q[UI_EV_QDEPTH];
@@ -2213,8 +2232,8 @@ int ui_shutdown(void)
     g_implicit_cap = 0;
     g_active_win = 0;
     g_flash_win = 0;
-    g_toast_win = 0;
-    g_toast_until = 0;
+    toast_clear_state();
+    g_toast_pending = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     cursor_enable(false);
     for (i = 0; i < UI_MENU_DEPTH_MAX; i++) {
@@ -2560,10 +2579,8 @@ int ui_win_destroy(int win)
     if (g_flash_win == win) g_flash_win = 0;
     cancel_win_timers(win);
     menu_free_win(win);
-    if (g_toast_win == win) {
-        g_toast_win = 0;
-        g_toast_until = 0;
-    }
+    if (g_toast_win == win)
+        toast_clear_state();
     was_vis = !w->minimized;
     was_sys = (w->flags & UI_WF_SYS_CRITICAL) != 0;
     parent_id = w->parent;
@@ -5868,15 +5885,29 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 }
             } else {
                 target = g_capture_win ? g_capture_win : (g_implicit_cap ? g_implicit_cap : win);
-                to_content_coords(target, x, y, &lx, &ly);
-                kmemset(&ev, 0, sizeof(ev));
-                ev.type = UI_EV_MOUSE_UP;
-                ev.win = (uint16_t)target;
-                ev.x = lx;
-                ev.y = ly;
-                ev.buttons = buttons;
-                ev_push(&ev);
-                g_implicit_cap = 0;
+                if (g_toast_win > 0 && target == g_toast_win) {
+                    if (win == g_toast_win && g_toast_action != UI_TOAST_ACT_NONE) {
+                        g_toast_pend_pid = g_toast_sender_pid;
+                        g_toast_pend_act = g_toast_action;
+                        kstrncpy(g_toast_pend_app, g_toast_app, sizeof(g_toast_pend_app) - 1);
+                        g_toast_pend_app[sizeof(g_toast_pend_app) - 1] = '\0';
+                        kstrncpy(g_toast_pend_arg, g_toast_arg, sizeof(g_toast_pend_arg) - 1);
+                        g_toast_pend_arg[sizeof(g_toast_pend_arg) - 1] = '\0';
+                        g_toast_pending = 1;
+                        ui_win_destroy(g_toast_win);
+                    }
+                    g_implicit_cap = 0;
+                } else {
+                    to_content_coords(target, x, y, &lx, &ly);
+                    kmemset(&ev, 0, sizeof(ev));
+                    ev.type = UI_EV_MOUSE_UP;
+                    ev.win = (uint16_t)target;
+                    ev.x = lx;
+                    ev.y = ly;
+                    ev.buttons = buttons;
+                    ev_push(&ev);
+                    g_implicit_cap = 0;
+                }
             }
         }
         g_last_buttons = buttons;
@@ -5944,6 +5975,34 @@ static int cur_redraw_queued(void)
     return c ? (int)c->redraw_queued : g_redraw_queued;
 }
 
+static void toast_fire_pending(void)
+{
+    uint16_t act;
+    uint16_t pid;
+    char app[64];
+    char arg[64];
+
+    if (!g_toast_pending)
+        return;
+    act = g_toast_pend_act;
+    pid = g_toast_pend_pid;
+    kstrncpy(app, g_toast_pend_app, sizeof(app) - 1);
+    app[sizeof(app) - 1] = '\0';
+    kstrncpy(arg, g_toast_pend_arg, sizeof(arg) - 1);
+    arg[sizeof(arg) - 1] = '\0';
+    g_toast_pending = 0;
+    g_toast_pend_act = UI_TOAST_ACT_NONE;
+    g_toast_pend_pid = 0;
+    g_toast_pend_app[0] = '\0';
+    g_toast_pend_arg[0] = '\0';
+
+    if (act == UI_TOAST_ACT_FOCUS && pid) {
+        ui_app_focus(pid);
+    } else if (act == UI_TOAST_ACT_LAUNCH && app[0]) {
+        ui_app_launch_arg(app, arg[0] ? arg : NULL);
+    }
+}
+
 int ui_poll_event(ui_event_t *out)
 {
     if (!out)
@@ -5956,6 +6015,7 @@ int ui_poll_event(ui_event_t *out)
     if (g_frame_depth == 0 && !cur_redraw_queued())
         ui_flush_frame();
     ui_gui_unlock();
+    toast_fire_pending();
     if (!ev_pop(out)) {
         kmemset(out, 0, sizeof(*out));
         return 0;
@@ -6012,6 +6072,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
         if (g_frame_depth == 0 && !cur_redraw_queued())
             ui_flush_frame();
         ui_gui_unlock();
+        toast_fire_pending();
         if (ev_pop(out)) {
             if (out->type == UI_EV_MOUSE_MOVE)
                 cursor_move_delivered();
@@ -6061,6 +6122,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
             ui_gui_lock();
             ui_pump_input();
             ui_gui_unlock();
+            toast_fire_pending();
             continue;
         }
         /* Block until input/redraw/timer wake instead of polling every VBL. */
@@ -6114,10 +6176,8 @@ static void ui_drop_pid_windows(uint16_t pid)
         if (g_implicit_cap == win) g_implicit_cap = 0;
         if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
         if (g_flash_win == win) g_flash_win = 0;
-        if (g_toast_win == win) {
-            g_toast_win = 0;
-            g_toast_until = 0;
-        }
+        if (g_toast_win == win)
+            toast_clear_state();
         cancel_win_timers(win);
         menu_free_win(win);
         win_damage_rect(w, &old_r);
@@ -6205,8 +6265,8 @@ void ui_proc_exit(uint16_t pid)
     }
     g_order_n = 0;
     g_menu_open = 0;
-    g_toast_win = 0;
-    g_toast_until = 0;
+    toast_clear_state();
+    g_toast_pending = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     kmemset(g_cli, 0, sizeof(g_cli));
     drag_erase_outline();
@@ -6782,24 +6842,30 @@ static void toast_paint_locked(void)
     w->chrome_dirty = 0;
 }
 
-int ui_toast(const char *title, const char *msg)
+int ui_toast_ex(const ui_toast_desc_t *desc)
 {
     ui_win_desc_t d;
     gfx_rect_t wa;
     proc_t *cur = proc_current();
     int win;
 
-    if (!g_active || !cur)
+    if (!g_active || !cur || !desc)
         return -1;
     if (g_toast_win > 0)
         ui_win_destroy(g_toast_win);
 
     kmemset(g_toast_title, 0, sizeof(g_toast_title));
     kmemset(g_toast_msg, 0, sizeof(g_toast_msg));
-    if (title)
-        kstrncpy(g_toast_title, title, sizeof(g_toast_title) - 1);
-    if (msg)
-        kstrncpy(g_toast_msg, msg, sizeof(g_toast_msg) - 1);
+    kmemset(g_toast_app, 0, sizeof(g_toast_app));
+    kmemset(g_toast_arg, 0, sizeof(g_toast_arg));
+    if (desc->title)
+        kstrncpy(g_toast_title, desc->title, sizeof(g_toast_title) - 1);
+    if (desc->msg)
+        kstrncpy(g_toast_msg, desc->msg, sizeof(g_toast_msg) - 1);
+    if (desc->app_path)
+        kstrncpy(g_toast_app, desc->app_path, sizeof(g_toast_app) - 1);
+    if (desc->app_arg)
+        kstrncpy(g_toast_arg, desc->app_arg, sizeof(g_toast_arg) - 1);
 
     ui_get_work_area(&wa);
     kmemset(&d, 0, sizeof(d));
@@ -6807,16 +6873,28 @@ int ui_toast(const char *title, const char *msg)
     d.w = 224;
     d.h = 52;
     d.x = (int16_t)(wa.x + wa.w - d.w - 10);
-    d.y = (int16_t)(wa.y + wa.h - d.h - 10);
+    d.y = (int16_t)(wa.y + 10);
     win = ui_win_create(&d);
     if (win < 0)
         return -1;
     g_toast_win = win;
     g_toast_until = via_get_ticks() + 240U; /* ~4s at 60 Hz */
+    g_toast_sender_pid = cur->pid;
+    g_toast_action = desc->action;
     ui_gui_lock();
     toast_paint_locked();
     ui_gui_unlock();
     return 0;
+}
+
+int ui_toast(const char *title, const char *msg)
+{
+    ui_toast_desc_t td;
+    kmemset(&td, 0, sizeof(td));
+    td.title = title;
+    td.msg = msg;
+    td.action = UI_TOAST_ACT_NONE;
+    return ui_toast_ex(&td);
 }
 
 void ui_float_label_hide(void)

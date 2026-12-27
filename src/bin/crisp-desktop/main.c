@@ -439,6 +439,19 @@ void desk_redraw_now(void)
     ui_frame_end();
 }
 
+static void desk_net_toast(const char *msg)
+{
+    ui_toast_desc_t td;
+
+    memset(&td, 0, sizeof(td));
+    td.title = "Network";
+    td.msg = msg;
+    td.action = UI_TOAST_ACT_LAUNCH;
+    td.app_path = "/bin/crisp-settings";
+    td.app_arg = "network";
+    ui_toast_ex(&td);
+}
+
 static void desk_net_toast_result(int ok)
 {
     sys_netif_info_t ni;
@@ -454,9 +467,9 @@ static void desk_net_toast_result(int ok)
             snprintf(msg, sizeof(msg), "%s  %s", w.ssid, ip);
         else
             snprintf(msg, sizeof(msg), "Ethernet  %s", ip);
-        ui_toast("Network", msg);
+        desk_net_toast(msg);
     } else {
-        ui_toast("Network", "Auto-connect failed");
+        desk_net_toast("Auto-connect failed");
     }
 }
 
@@ -480,7 +493,7 @@ static void desk_net_start(void)
     nargv[2] = "--auto";
     g_net_pid = crisp_spawnp("net", 3, nargv, 0);
     if (g_net_pid < 0) {
-        ui_toast("Network", "Could not start auto-connect");
+        desk_net_toast("Could not start auto-connect");
         return;
     }
     ui_timer_set(g_desk, DESK_TIMER_NETPOLL, 250);

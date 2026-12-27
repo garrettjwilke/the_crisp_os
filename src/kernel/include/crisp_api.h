@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  19
+#define CRISP_API_VERSION  20
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -191,6 +191,21 @@
 #define API_UI_WIN_SET_UNSAVED  176
 #define API_UI_WIN_POWER_NOTIFY 177
 #define API_UI_TOAST            178
+#define API_UI_TOAST_EX         179
+
+/* Toast click actions for ui_toast_ex() */
+#define UI_TOAST_ACT_NONE   0U
+#define UI_TOAST_ACT_FOCUS  1U
+#define UI_TOAST_ACT_LAUNCH 2U
+
+typedef struct {
+    const char *title;
+    const char *msg;
+    uint16_t    action;    /* UI_TOAST_ACT_* */
+    uint16_t    flags;     /* reserved, 0 = default (top-right) */
+    const char *app_path;  /* for UI_TOAST_ACT_LAUNCH */
+    const char *app_arg;   /* optional arg for UI_TOAST_ACT_LAUNCH */
+} ui_toast_desc_t;
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0
