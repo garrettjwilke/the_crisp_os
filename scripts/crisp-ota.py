@@ -490,6 +490,14 @@ def collect_os_files():
     return files
 
 
+SSH_BIN_NAMES = {"crisp-ssh", "ssh", "sshd", "ssh-keygen"}
+
+
+def ssh_in_build():
+    """SSH is optional; ship it only when the apps build actually produced sshd."""
+    return os.path.isfile(os.path.join(REPO_ROOT, "build", "obj_68000", "apps_bin", "sshd"))
+
+
 def collect_apps_files():
     """Return apps-disk files for /apps/bin, /apps/bin020, help, and the TCC SDK."""
     files = []
@@ -499,8 +507,11 @@ def collect_apps_files():
         os.path.join(REPO_ROOT, "build", "obj_68020", "apps_bin"), "/apps/bin020", True))
 
     src_apps = os.path.join(REPO_ROOT, "src", "apps")
+    include_ssh = ssh_in_build()
     if os.path.isdir(src_apps):
         for name in sorted(os.listdir(src_apps)):
+            if name == "crisp-ssh" and not include_ssh:
+                continue
             sdir = os.path.join(src_apps, name, "settings")
             if os.path.isdir(sdir):
                 for fn in sorted(os.listdir(sdir)):
@@ -517,6 +528,8 @@ def collect_apps_files():
         if not os.path.isdir(help_root):
             continue
         for name in sorted(os.listdir(help_root)):
+            if name == "crisp-ssh" and not include_ssh:
+                continue
             hp = os.path.join(help_root, name, "help.md")
             fn = f"{name}.md"
             if os.path.isfile(hp) and fn not in seen_help:
@@ -547,6 +560,8 @@ def collect_apps_files():
         for local_path, remote_path in extras:
             if os.path.isfile(local_path):
                 files.append((remote_path, local_path, None))
+    if not include_ssh:
+        files = [f for f in files if os.path.basename(f[0]) not in SSH_BIN_NAMES]
     return files
 
 

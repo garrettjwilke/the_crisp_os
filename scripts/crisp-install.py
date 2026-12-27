@@ -266,6 +266,67 @@ class CrispFSEditor:
             self._dir_write(base, used, BLOCK_SIZE - used, 0, 0, b'')
         self._write_inode(dir_ino, in_d)
 
+    def _resolve_parent(self, path):
+        parts = [p for p in path.split('/') if p]
+        if not parts:
+            return 0, None
+        cur = 1
+        for part in parts[:-1]:
+            child, ftype = self._dir_lookup(cur, part)
+            if not child:
+                return 0, None
+            cur = child
+        return cur, parts[-1]
+
+    def _dir_remove(self, dir_ino, name):
+        in_d = self._read_inode(dir_ino)
+        want = name.encode('ascii')
+        nblks = (in_d['size'] + 511) // 512
+        for b in range(nblks):
+            pblk = self._inode_get_block(in_d, b, allocate=False)
+            if pblk == 0:
+                continue
+            base = pblk * BLOCK_SIZE
+            off = 0
+            while off < BLOCK_SIZE:
+                rec_len, slot_ino, ftype, nlen = struct.unpack_from('>HHBB', self.img, base + off)
+                if rec_len < 8 or (rec_len & 1) or off + rec_len > BLOCK_SIZE:
+                    break
+                if slot_ino != 0 and nlen == len(want):
+                    if self.img[base + off + 6:base + off + 6 + nlen] == want:
+                        struct.pack_into('>H', self.img, base + off + 2, 0)
+                        self.dirty = True
+                        return slot_ino, ftype
+                off += rec_len
+        return 0, 0
+
+    def _free_inode(self, ino):
+        idx = ino - 1
+        if idx < 0 or idx >= self.inode_count:
+            return
+        if self._get_bit(self.inode_bm_blk, idx):
+            self._set_bit(self.inode_bm_blk, idx, 0)
+            self.free_inodes += 1
+            self.dirty = True
+
+    def unlink_file(self, dst_path):
+        parent, name = self._resolve_parent(dst_path)
+        if not parent or not name:
+            return False
+        ino, ftype = self._dir_lookup(parent, name)
+        if not ino:
+            return False
+        in_d = self._read_inode(ino)
+        if in_d['mode'] & S_IFDIR:
+            raise RuntimeError(f'{self.path}: refusing to delete directory {dst_path}')
+        self._dir_remove(parent, name)
+        self._free_file_blocks(in_d)
+        in_d['links'] = 0
+        in_d['mode'] = 0
+        self._write_inode(ino, in_d)
+        self._free_inode(ino)
+        return True
+
     def mkdir_p(self, path):
         cur = 1
         for part in [p for p in path.split('/') if p]:
@@ -376,12 +437,18 @@ def main():
     ap.add_argument('--reset', action='store_true', help='Format a fresh image before installing')
     ap.add_argument('--put', action='append', default=[], help='Install file as HOST_FILE:DST_PATH')
     ap.add_argument('--put-dir', action='append', default=[], help='Install directory tree as HOST_DIR:DST_DIR')
+    ap.add_argument('--delete', action='append', default=[], help='Remove a file from the image if present')
     a = ap.parse_args()
 
     ensure_image(a.hda, a.blocks, a.inodes, reset=a.reset)
     ed = CrispFSEditor(a.hda)
     updated = 0
     skipped = 0
+    deleted = 0
+
+    for dst in a.delete:
+        if ed.unlink_file(dst):
+            deleted += 1
 
     for spec in a.put:
         src, dst = spec.split(':', 1)
@@ -415,7 +482,8 @@ def main():
                     skipped += 1
 
     ed.save()
-    print(f'crisp-install: {a.hda}: {updated} updated, {skipped} unchanged ({ed.free_blocks * 512 // 1024} KB free)')
+    extra = f', {deleted} deleted' if deleted else ''
+    print(f'crisp-install: {a.hda}: {updated} updated, {skipped} unchanged{extra} ({ed.free_blocks * 512 // 1024} KB free)')
 
 
 if __name__ == '__main__':

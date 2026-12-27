@@ -162,8 +162,13 @@ GUI_BASE    := $(patsubst src/bin/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(BAS
 BASE_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BASE_NAMES))
 
 # Auto-discover Optional/Apps binaries (src/apps/<name>/ + ports/<name>/ -> HD10:/apps/bin)
+# SSH is optional. Default apps image includes it; omit with: make WITH_SSH=0
+WITH_SSH    ?= 1
 APP_SRCS    := $(wildcard src/apps/*/main.c)
 APP_NAMES   := $(patsubst src/apps/%/main.c,%,$(APP_SRCS))
+ifeq ($(WITH_SSH),0)
+APP_NAMES   := $(filter-out crisp-ssh,$(APP_NAMES))
+endif
 ifeq ($(wildcard ports/nugsurf/src/html.c),)
 APP_NAMES   := $(filter-out crisp-browser,$(APP_NAMES))
 endif
@@ -667,6 +672,9 @@ $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68
 # ---- Persistent Apps & C SDK Disk (HD10: 8 MB, incrementally updated) ----
 
 TCC_SDK_ROOT := $(VARIANT_DIR)/sdk_root
+SSH_BIN_NAMES := crisp-ssh ssh sshd ssh-keygen
+SSH_DISK_PATHS := $(foreach n,$(SSH_BIN_NAMES),/bin/$(n) /bin020/$(n)) \
+                  /etc/help/crisp-ssh.md /etc/settings/ssh.conf
 .PHONY: install-apps-disk
 install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
                    $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
@@ -674,6 +682,10 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
                    $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
+ifeq ($(WITH_SSH),0)
+	@rm -f $(addprefix $(VARIANT_DIR)/obj_68000/apps_bin/,$(SSH_BIN_NAMES)) \
+	       $(addprefix $(VARIANT_DIR)/obj_68020/apps_bin/,$(SSH_BIN_NAMES))
+endif
 	@rm -rf $(TCC_SDK_ROOT)
 	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib $(TCC_SDK_ROOT)/help $(TCC_SDK_ROOT)/settings
 	@cp -R src/api/include/. $(TCC_SDK_ROOT)/usr/include/
@@ -696,7 +708,8 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
 		--put-dir $(VARIANT_DIR)/obj_68020/apps_bin:/bin020 \
 		--put-dir $(TCC_SDK_ROOT)/help:/etc/help \
 		--put-dir $(TCC_SDK_ROOT)/settings:/etc/settings \
-		--put-dir $(TCC_SDK_ROOT)/usr:/usr
+		--put-dir $(TCC_SDK_ROOT)/usr:/usr \
+		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)))
 
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.
 $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
