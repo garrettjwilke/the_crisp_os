@@ -265,7 +265,8 @@ void desk_prefs_reload(int apply_theme)
         (old.wallpaper != g_prefs.wallpaper ||
          strcmp(old.desktop_pat, g_prefs.desktop_pat) != 0 ||
          old.panel_corner != g_prefs.panel_corner ||
-         old.panel_indicator != g_prefs.panel_indicator)) {
+         old.panel_indicator != g_prefs.panel_indicator ||
+         old.panel_indicator_size != g_prefs.panel_indicator_size)) {
         ui_win_invalidate(g_desk, 0);
     }
     if (g_dock > 0 && !dock_is_hidden() &&
@@ -657,7 +658,6 @@ int main(int argc, char **argv)
     ui_hotkey_register('q', UI_MOD_CMD);
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
-    ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
     ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
     desk_redraw_now();
 
@@ -684,9 +684,6 @@ int main(int argc, char **argv)
                 ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
             } else if (ev.key == DESK_TIMER_AUTOHIDE) {
                 dock_autohide_tick();
-            } else if (ev.key == DESK_TIMER_CORNER) {
-                panel_poll_corner();
-                ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
             } else if (ev.key == DESK_TIMER_NETSTART) {
                 desk_net_start();
                 desk_autostart_services();

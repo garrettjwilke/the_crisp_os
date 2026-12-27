@@ -2,8 +2,8 @@
  * /bin/desktop — corner-activated Status Panel
  *
  * Replaces a traditional menu bar with a crisp tabbed overlay card
- * spawned by nudging the mouse into the configured screen corner
- * (default Top-Left) or pressing the configured Cmd+<key> shortcut.
+ * spawned by clicking the configured screen corner (default Top-Left)
+ * or pressing the configured Cmd+<key> shortcut.
  */
 #include "desktop.h"
 #include <crisp_user.h>
@@ -16,8 +16,6 @@
 
 #define PANEL_W          264
 #define PANEL_H          242
-#define PANEL_CORNER_SZ  8
-#define PANEL_DWELL_TKS  2   /* ~240ms at 120ms timer */
 #define PANEL_MAX_APPS   4
 #define PANEL_QUICK_MAX  5
 
@@ -38,8 +36,6 @@ int g_panel;
 
 static ui_tabs_t g_tabs;
 static const char *g_tab_labels[3];
-static int g_corner_dwell;
-static int g_corner_armed = 1;
 
 static char g_pins[CRISP_PANEL_PIN_MAX][CRISP_PANEL_ID_MAX];
 static int  g_npins;
@@ -154,29 +150,20 @@ int panel_is_open(void)
     return g_panel > 0;
 }
 
-static int in_corner_zone(int x, int y)
+static int panel_nub_sz(void)
 {
-    int w = (int)g_fb.width;
-    int h = (int)g_fb.height;
-    switch (g_prefs.panel_corner) {
-    case CRISP_PANEL_TL:
-        return x >= 0 && x < PANEL_CORNER_SZ && y >= 0 && y < PANEL_CORNER_SZ;
-    case CRISP_PANEL_TR:
-        return x >= w - PANEL_CORNER_SZ && x < w && y >= 0 && y < PANEL_CORNER_SZ;
-    case CRISP_PANEL_BL:
-        return x >= 0 && x < PANEL_CORNER_SZ && y >= h - PANEL_CORNER_SZ && y < h;
-    case CRISP_PANEL_BR:
-        return x >= w - PANEL_CORNER_SZ && x < w && y >= h - PANEL_CORNER_SZ && y < h;
-    default:
-        return 0;
-    }
+    return (g_prefs.panel_indicator_size == CRISP_PANEL_NUB_SMALL)
+        ? CRISP_PANEL_NUB_SMALL
+        : CRISP_PANEL_NUB_BIG;
 }
 
 int panel_hit_indicator(const gfx_rect_t *c, int x, int y)
 {
-    int sz = 10;
-    if (!c || !g_prefs.panel_indicator || g_prefs.panel_corner == CRISP_PANEL_OFF)
+    int sz;
+
+    if (!c || g_prefs.panel_corner == CRISP_PANEL_OFF)
         return 0;
+    sz = panel_nub_sz();
     switch (g_prefs.panel_corner) {
     case CRISP_PANEL_TL:
         return x >= 0 && x < sz && y >= 0 && y < sz;
@@ -193,32 +180,42 @@ int panel_hit_indicator(const gfx_rect_t *c, int x, int y)
 
 void panel_draw_indicator(const gfx_rect_t *c)
 {
-    int i;
-    int sz = 7;
+    int sz, lx, ly;
+    int right, bottom;
 
     if (!c || !g_prefs.panel_indicator || g_prefs.panel_corner == CRISP_PANEL_OFF)
         return;
 
-    /* Crisp 7x7 corner dog-ear triangle */
-    switch (g_prefs.panel_corner) {
-    case CRISP_PANEL_TL:
-        for (i = 0; i < sz; i++)
-            gfx_hline(0, i, sz - i);
-        break;
-    case CRISP_PANEL_TR:
-        for (i = 0; i < sz; i++)
-            gfx_hline(c->w - (sz - i), i, sz - i);
-        break;
-    case CRISP_PANEL_BL:
-        for (i = 0; i < sz; i++)
-            gfx_hline(0, c->h - 1 - i, sz - i);
-        break;
-    case CRISP_PANEL_BR:
-        for (i = 0; i < sz; i++)
-            gfx_hline(c->w - (sz - i), c->h - 1 - i, sz - i);
-        break;
-    default:
-        break;
+    sz = panel_nub_sz();
+    right = (g_prefs.panel_corner == CRISP_PANEL_TR ||
+             g_prefs.panel_corner == CRISP_PANEL_BR);
+    bottom = (g_prefs.panel_corner == CRISP_PANEL_BL ||
+              g_prefs.panel_corner == CRISP_PANEL_BR);
+
+    /* Cover the wallpaper, then paint black/white diagonal stripes. */
+    for (ly = 0; ly < sz; ly++) {
+        gfx_rect_t row;
+        int len = sz - ly;
+
+        row.w = (int16_t)len;
+        row.h = 1;
+        row.x = (int16_t)(right ? (c->w - len) : 0);
+        row.y = (int16_t)(bottom ? (c->h - 1 - ly) : ly);
+        gfx_fill_rect(&row, GFX_PAT_WHITE);
+    }
+    for (ly = 0; ly < sz; ly++) {
+        for (lx = 0; lx < sz; lx++) {
+            int x, y;
+
+            if (lx + ly >= sz)
+                continue;
+            /* 2px black diagonals, 1px white gaps. */
+            if (((sz - 1 - (lx + ly)) % 3) == 2)
+                continue;
+            x = right ? (c->w - 1 - lx) : lx;
+            y = bottom ? (c->h - 1 - ly) : ly;
+            gfx_hline(x, y, 1);
+        }
     }
 }
 
@@ -420,41 +417,6 @@ void panel_toggle(void)
         panel_close();
     else
         panel_open();
-}
-
-void panel_poll_corner(void)
-{
-    mouse_state_t ms;
-    int inside;
-
-    if (g_prefs.panel_corner == CRISP_PANEL_OFF) {
-        g_corner_dwell = 0;
-        return;
-    }
-    if (mouse_get(&ms) != 0)
-        return;
-    inside = in_corner_zone(ms.x, ms.y);
-    if (g_panel > 0 || launch_is_open()) {
-        if (inside)
-            g_corner_armed = 0;
-        g_corner_dwell = 0;
-        return;
-    }
-    if (!inside) {
-        g_corner_dwell = 0;
-        g_corner_armed = 1;
-        return;
-    }
-    if (!g_corner_armed || ms.buttons != 0) {
-        g_corner_dwell = 0;
-        return;
-    }
-    g_corner_dwell++;
-    if (g_corner_dwell >= PANEL_DWELL_TKS) {
-        g_corner_dwell = 0;
-        g_corner_armed = 0;
-        panel_open();
-    }
 }
 
 /* ---- Pinned quick-setting lookup & mutation ---- */

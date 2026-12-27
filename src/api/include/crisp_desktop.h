@@ -28,6 +28,9 @@ static inline int crisp_dock_max_slots(int dock_icon)
 #define CRISP_PANEL_BR     3
 #define CRISP_PANEL_OFF    4
 
+#define CRISP_PANEL_NUB_SMALL 8
+#define CRISP_PANEL_NUB_BIG   16
+
 #define CRISP_PANEL_PIN_MAX 8
 #define CRISP_PANEL_ID_MAX  20
 
@@ -61,6 +64,7 @@ typedef struct {
     int  mouse_speed;         /* 0..3 */
     int  panel_corner;        /* CRISP_PANEL_* */
     int  panel_indicator;     /* 0/1 */
+    int  panel_indicator_size; /* 8 or 16 */
     int  panel_hotkey;        /* Cmd+<char> key (default '/'), 0 = off */
     int  boot_desktop;        /* 1 = start desktop at boot, skip login TTY */
     char theme_name[CRISP_THEME_NAME_MAX];
