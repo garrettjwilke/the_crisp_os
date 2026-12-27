@@ -830,6 +830,7 @@ static void scan_apm_partitions(blk_dev_t *parent)
         if (sec[0] != 'P' || sec[1] != 'M')
             break;
 
+        const char *pname = (const char *)(sec + 16);
         const char *ptype = (const char *)(sec + 48);
         if (kstrncmp(ptype, "Crisp_Root", 10) == 0 ||
             kstrncmp(ptype, "Apple_UNIX_SVR2", 15) == 0) {
@@ -844,6 +845,20 @@ static void scan_apm_partitions(blk_dev_t *parent)
             part->num_sectors = psize;
             kstrcpy(part->vendor, "the crisp root");
             kprintf("scsi:   found root partition on %s @ LBA %u (%u KB)\n",
+                    parent->name, pstart, psize >> 1);
+        } else if (kstrncmp(ptype, "Apple_HFS", 9) == 0 &&
+                   kstrncmp(pname, "the crisp boot", 14) == 0) {
+            uint32_t pstart = read_be32(sec + 8);
+            uint32_t psize  = read_be32(sec + 12);
+            blk_dev_t *part = &g_devs[g_dev_count++];
+            kmemset(part, 0, sizeof(*part));
+            kstrcpy(part->name, "boot");
+            part->scsi_id = parent->scsi_id;
+            part->present = true;
+            part->start_lba = pstart;
+            part->num_sectors = psize;
+            kstrcpy(part->vendor, "the crisp boot");
+            kprintf("scsi:   found boot partition on %s @ LBA %u (%u KB)\n",
                     parent->name, pstart, psize >> 1);
         }
     }

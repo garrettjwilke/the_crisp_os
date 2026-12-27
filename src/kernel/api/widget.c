@@ -2051,6 +2051,11 @@ int ui_w_term_key(ui_term_t *t, uint16_t key, uint16_t mods, char *out, int cap)
         out[0] = (char)(key - 'A' + 1);
         return 1;
     }
+    /* emit_gui_key() already folds Ctrl+A..Z into 0x01..0x1A */
+    if (key >= 0x01 && key <= 0x1a) {
+        out[0] = (char)key;
+        return 1;
+    }
     if (key >= 0x20 && key < 0x7f) {
         out[0] = (char)key;
         return 1;

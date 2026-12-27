@@ -209,8 +209,18 @@ int pty_master_write(int idx, const void *buf, uint32_t len)
     pty_note_master(p);
     for (i = 0; i < len; i++) {
         uint8_t c = src[i];
-        if ((p->termios.c_lflag & K_ISIG) && c == 0x03)
+        if ((p->termios.c_lflag & K_ISIG) && c == 0x03) {
             pty_signal_slave_readers(idx, SIGINT);
+            if (p->termios.c_lflag & K_ECHO) {
+                static const uint8_t echo_ctrlc[4] = { '^', 'C', '\r', '\n' };
+                for (uint32_t k = 0; k < sizeof(echo_ctrlc) && p->out_n < PTY_BUF; k++)
+                    ring_put(p->out_buf, &p->out_w, &p->out_n, echo_ctrlc[k]);
+                pty_wake_pid(p->master_pid);
+                if (ui_gui_active())
+                    ui_wake_waiters();
+            }
+            continue;
+        }
         while (p->in_n >= PTY_BUF) {
             net_poll();
             proc_sleep_ticks(1);

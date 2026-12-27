@@ -7,6 +7,7 @@ and initial system files.
 """
 import argparse
 import struct
+import zlib
 
 BLOCK_SIZE = 512
 S_IFDIR = 0x4000
@@ -272,6 +273,11 @@ def main():
     if a.tree and os.path.isdir(a.tree):
         add_tree(1, a.tree)
 
+    ota_manifest = []
+    def record_ota(rpath, data):
+        b = data.encode('utf-8') if isinstance(data, str) else data
+        ota_manifest.append(f'{rpath} {len(b)} {zlib.crc32(b) & 0xFFFFFFFF:08x}\n')
+
     gui_apps = []
     if a.bin_dir and os.path.isdir(a.bin_dir):
         for name in sorted(os.listdir(a.bin_dir)):
@@ -279,6 +285,7 @@ def main():
             if os.path.isfile(full):
                 raw_bin = open(full, 'rb').read()
                 fs.add_file(bin_dir, name, raw_bin)
+                record_ota(f'/bin/{name}', raw_bin)
                 if len(raw_bin) >= 32 and raw_bin[:4] == b'CRX1':
                     flags = struct.unpack_from('>I', raw_bin, 28)[0]
                     if flags == 1:
@@ -291,7 +298,9 @@ def main():
         for name in sorted(os.listdir(a.bin020_dir)):
             full = os.path.join(a.bin020_dir, name)
             if os.path.isfile(full):
-                fs.add_file(bin020_dir, name, open(full, 'rb').read())
+                raw_bin = open(full, 'rb').read()
+                fs.add_file(bin020_dir, name, raw_bin)
+                record_ota(f'/bin020/{name}', raw_bin)
 
     # Install help-thingy pages into /etc/help/
     help_dir = fs.mkdir(etc, 'help')
@@ -301,14 +310,18 @@ def main():
             if name.endswith('.md'):
                 full = os.path.join(a.help_dir, name)
                 if os.path.isfile(full):
-                    fs.add_file(help_dir, name, open(full, 'rb').read())
+                    raw_h = open(full, 'rb').read()
+                    fs.add_file(help_dir, name, raw_h)
+                    record_ota(f'/etc/help/{name}', raw_h)
                     installed_help.add(name)
     if a.apps_dir and os.path.isdir(a.apps_dir):
         for app_name in sorted(os.listdir(a.apps_dir)):
             hpath = os.path.join(a.apps_dir, app_name, 'help.md')
             fname = f'{app_name}.md'
             if os.path.isfile(hpath) and fname not in installed_help:
-                fs.add_file(help_dir, fname, open(hpath, 'rb').read())
+                raw_h = open(hpath, 'rb').read()
+                fs.add_file(help_dir, fname, raw_h)
+                record_ota(f'/etc/help/{fname}', raw_h)
                 installed_help.add(fname)
     if a.ports_dir and os.path.isdir(a.ports_dir):
         for app_name in sorted(os.listdir(a.ports_dir)):
@@ -316,7 +329,9 @@ def main():
             fname = f'{app_name}.md'
             built = (not a.bin_dir) or os.path.isfile(os.path.join(a.bin_dir, app_name))
             if os.path.isfile(hpath) and fname not in installed_help and built:
-                fs.add_file(help_dir, fname, open(hpath, 'rb').read())
+                raw_h = open(hpath, 'rb').read()
+                fs.add_file(help_dir, fname, raw_h)
+                record_ota(f'/etc/help/{fname}', raw_h)
                 installed_help.add(fname)
 
     # Install compiled .cfnt fonts into /etc/fonts/
@@ -334,9 +349,15 @@ def main():
                 'text/x-shellscript=/bin/sh\n'
                 'application/x-crisp-exec=/bin/sh\n'
                 'application/epub+zip=/apps/bin/crisp-book\n')
-    fs.add_file(etc, 'motd',
-                'Welcome to the crisp OS!\n'
-                'A tiny, bespoke Unix-like OS for 68k Macintosh.\n')
+    motd_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             'docs', 'motd.txt')
+    if os.path.isfile(motd_path):
+        motd_text = open(motd_path, 'r', encoding='ascii').read()
+    else:
+        motd_text = 'Welcome to the crisp OS!\n'
+    fs.add_file(etc, 'motd', motd_text)
+    record_ota('/etc/motd', motd_text)
+    fs.add_file(etc, 'ota.manifest', ''.join(sorted(ota_manifest)))
     fs.add_file(etc, 'hostname', 'the-crisp\n')
     fs.add_file(etc, 'crisp.conf',
                 '# the crisp OS configuration\n'

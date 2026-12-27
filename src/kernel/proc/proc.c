@@ -460,7 +460,9 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
             fd_dup2(slot, out_fd, 1);
         if (err_fd >= 0)
             fd_dup2(slot, err_fd, 2);
-        kmemcpy(slot->sig_handler, g_current->sig_handler, sizeof(slot->sig_handler));
+        /* Newly spawned binaries start with default signal dispositions (SIG_DFL)
+         * rather than inheriting a shell's SIG_IGN or parent code pointers. */
+        kmemset(slot->sig_handler, 0, sizeof(slot->sig_handler));
     } else {
         kstrcpy(slot->cwd, "/");
         fd_init_proc(slot);

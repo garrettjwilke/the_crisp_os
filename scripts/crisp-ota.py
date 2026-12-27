@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""
+scripts/crisp-ota.py — Over-the-network OS and App updater for the crisp OS.
+
+Talks to /bin/crisp-ota running on the 68k Macintosh over UDP/TCP port 4712.
+Zero external dependencies (Python 3 stdlib only).
+
+Examples:
+    python3 scripts/crisp-ota.py discover
+    python3 scripts/crisp-ota.py status
+    python3 scripts/crisp-ota.py app crisp-terminal --build
+    python3 scripts/crisp-ota.py app mytool --bin ./mytool --dest /apps/bin
+    python3 scripts/crisp-ota.py os --build
+    python3 scripts/crisp-ota.py os --kernel-only
+"""
+import argparse
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+OTA_PORT = 4712
+OTA_MAGIC = b"OTA1"
+OTA_HDR_FMT = ">4sHHII"
+OTA_HDR_LEN = 16
+
+CMD_INFO = 0x01
+CMD_STAT_CRC = 0x02
+CMD_STOP_APP = 0x03
+CMD_PUT_FILE = 0x04
+CMD_FLASH_BOOT = 0x05
+CMD_REBOOT = 0x06
+CMD_GET_FILE = 0x07
+
+OTA_MANIFEST_PATH = "/etc/ota.manifest"
+
+ST_OK = 0
+ST_ENOENT = 1
+ST_BAD_CRC = 2
+ST_BAD_MAGIC = 3
+ST_IO_ERR = 4
+ST_NO_MEM = 5
+ST_BAD_REQ = 6
+
+ST_NAMES = {
+    ST_OK: "OK",
+    ST_ENOENT: "ENOENT",
+    ST_BAD_CRC: "BAD_CRC",
+    ST_BAD_MAGIC: "BAD_MAGIC",
+    ST_IO_ERR: "IO_ERR",
+    ST_NO_MEM: "NO_MEM",
+    ST_BAD_REQ: "BAD_REQ",
+}
+
+PUT_FLAG_GUI_APP = 0x0001
+FLASH_FLAG_REBOOT = 0x0001
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def crc32_bytes(data: bytes) -> int:
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def is_crisp_gui_binary(data: bytes) -> bool:
+    if len(data) >= 32 and data[:4] == b"CRX1":
+        flags = struct.unpack_from(">I", data, 28)[0]
+        return flags == 1
+    return False
+
+
+def local_broadcast_addrs():
+    """Return local subnet broadcast addresses plus DaynaPORT ARP candidates."""
+    targets = {"255.255.255.255"}
+    try:
+        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL)
+        for m in re.finditer(r"broadcast\s+(\d+\.\d+\.\d+\.\d+)", out):
+            targets.add(m.group(1))
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["arp", "-an"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            # DaynaPORT / BlueSCSI Wi-Fi default OUI 00:80:19
+            if re.search(r"\b0?0:80:19:", line, re.IGNORECASE):
+                m = re.search(r"\((\d+\.\d+\.\d+\.\d+)\)", line)
+                if m:
+                    targets.add(m.group(1))
+    except Exception:
+        pass
+    return sorted(targets)
+
+
+def discover_mac(host=None, port=OTA_PORT, timeout=2.0):
+    """Find a Macintosh running /bin/crisp-ota via UDP discovery."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.25)
+
+    targets = [host] if host else local_broadcast_addrs()
+    deadline = time.monotonic() + timeout
+    found = {}
+
+    try:
+        while time.monotonic() < deadline:
+            for t in targets:
+                try:
+                    sock.sendto(b"OTA?", (t, port))
+                except OSError:
+                    pass
+            try:
+                data, addr = sock.recvfrom(256)
+                text = data.decode("ascii", errors="replace").strip()
+                if text.startswith("OTA!"):
+                    parts = text.split()
+                    ip = parts[1] if len(parts) > 1 else addr[0]
+                    arch = int(parts[2]) if len(parts) > 2 else 0
+                    free_ram = int(parts[3]) if len(parts) > 3 else 0
+                    boot_sz = int(parts[4]) if len(parts) > 4 else 0
+                    found[ip] = {
+                        "ip": ip,
+                        "arch": arch,
+                        "free_ram": free_ram,
+                        "boot_size": boot_sz,
+                    }
+                    if host:
+                        break
+            except socket.timeout:
+                if found:
+                    break
+    finally:
+        sock.close()
+    return list(found.values())
+
+
+def resolve_host(host, port=OTA_PORT):
+    if host:
+        return host
+    devs = discover_mac(port=port)
+    if not devs:
+        sys.exit(
+            "ERROR: No Macintosh running /bin/crisp-ota found on LAN.\n"
+            "Start 'crisp-ota' on the Mac or pass --host <IP>."
+        )
+    if len(devs) > 1:
+        print("Multiple crisp-ota devices found; using first:", devs[0]["ip"])
+    return devs[0]["ip"]
+
+
+class OtaError(RuntimeError):
+    def __init__(self, status, msg=""):
+        self.status = status
+        name = ST_NAMES.get(status, f"ERR_{status}")
+        super().__init__(f"{name}: {msg}" if msg else name)
+
+
+class OtaClient:
+    def __init__(self, host, port=OTA_PORT, timeout=30.0):
+        self.host = host
+        self.port = port
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        try:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+        except OSError:
+            pass
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def _recv_exact(self, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("connection closed by Mac")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _send_stream(self, data, label=None):
+        total = len(data)
+        sent = 0
+        chunk_sz = 4096
+        t0 = time.monotonic()
+        while sent < total:
+            end = min(sent + chunk_sz, total)
+            self.sock.sendall(data[sent:end])
+            sent = end
+            if label and total >= 16384:
+                pct = (sent * 100) // total
+                dt = max(time.monotonic() - t0, 1e-3)
+                kbps = (sent / 1024.0) / dt
+                sys.stdout.write(
+                    f"\r  {label}: {pct:3d}% ({sent // 1024}/{total // 1024} KB, {kbps:.1f} KB/s)"
+                )
+                sys.stdout.flush()
+        if label and total >= 16384:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+
+    def _request(self, cmd, payload=b"", flags=0, arg1=0, progress_label=None):
+        hdr = struct.pack(OTA_HDR_FMT, OTA_MAGIC, cmd, flags, len(payload), arg1)
+        self.sock.sendall(hdr)
+        if payload:
+            self._send_stream(payload, label=progress_label)
+
+        rhdr = self._recv_exact(OTA_HDR_LEN)
+        magic, status, _res, rlen, rarg1 = struct.unpack(OTA_HDR_FMT, rhdr)
+        if magic != OTA_MAGIC:
+            raise RuntimeError(f"bad response magic: {magic!r}")
+        rbody = self._recv_exact(rlen) if rlen else b""
+        return status, rarg1, rbody
+
+    def info(self):
+        st, _arg1, body = self._request(CMD_INFO)
+        if st != ST_OK or len(body) < 16:
+            raise OtaError(st, "CMD_INFO failed")
+        arch, free_ram, boot_size, proto_ver = struct.unpack(">IIII", body[:16])
+        return {
+            "arch": arch,
+            "free_ram": free_ram,
+            "boot_size": boot_size,
+            "proto_ver": proto_ver,
+        }
+
+    def stat_crc(self, remote_path):
+        st, crc, body = self._request(CMD_STAT_CRC, remote_path.encode("ascii"))
+        if st == ST_ENOENT:
+            return None
+        if st != ST_OK or len(body) < 4:
+            raise OtaError(st, f"CMD_STAT_CRC({remote_path})")
+        size = struct.unpack(">I", body[:4])[0]
+        return size, crc
+
+    def get_file(self, remote_path):
+        st, crc, body = self._request(CMD_GET_FILE, remote_path.encode("ascii"))
+        if st in (ST_ENOENT, ST_BAD_REQ):
+            return None
+        if st != ST_OK:
+            raise OtaError(st, f"CMD_GET_FILE({remote_path})")
+        if body and crc32_bytes(body) != crc:
+            raise OtaError(ST_BAD_CRC, f"CMD_GET_FILE({remote_path})")
+        return body
+
+    def load_manifest(self):
+        raw = self.get_file(OTA_MANIFEST_PATH)
+        if raw is None:
+            return None
+        manifest = {}
+        for line in raw.decode("ascii", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) == 3:
+                try:
+                    manifest[parts[0]] = (int(parts[1]), int(parts[2], 16))
+                except ValueError:
+                    pass
+        return manifest
+
+    def save_manifest(self, manifest):
+        lines = [f"{p} {sz} {crc:08x}\n" for p, (sz, crc) in sorted(manifest.items())]
+        data = "".join(lines).encode("ascii")
+        self.put_file(OTA_MANIFEST_PATH, data)
+
+    def stop_app(self, app_name):
+        st, killed, _ = self._request(CMD_STOP_APP, app_name.encode("ascii"))
+        if st != ST_OK:
+            raise OtaError(st, f"CMD_STOP_APP({app_name})")
+        return killed
+
+    def put_file(self, remote_path, data, gui_app=False, progress_label=None):
+        path_b = remote_path.encode("ascii")
+        payload = struct.pack(">H", len(path_b)) + path_b + data
+        crc = crc32_bytes(data)
+        flags = PUT_FLAG_GUI_APP if gui_app else 0
+        st, rarg1, _ = self._request(
+            CMD_PUT_FILE, payload, flags=flags, arg1=crc, progress_label=progress_label
+        )
+        if st != ST_OK:
+            raise OtaError(st, f"CMD_PUT_FILE({remote_path}, got={rarg1:#x}, want={crc:#x})")
+        return crc
+
+    def flash_boot(self, image_bytes, reboot=True):
+        if len(image_bytes) < 2048 or (len(image_bytes) % 512) != 0:
+            raise ValueError(f"boot image must be >=2048 bytes and 512-byte aligned (got {len(image_bytes)})")
+        if image_bytes[0:2] != b"LK" or image_bytes[1024:1026] != b"BD":
+            raise ValueError("boot image failed local Mac 'LK' / HFS 'BD' magic check")
+        crc = crc32_bytes(image_bytes)
+        flags = FLASH_FLAG_REBOOT if reboot else 0
+        st, rarg1, _ = self._request(
+            CMD_FLASH_BOOT,
+            image_bytes,
+            flags=flags,
+            arg1=crc,
+            progress_label="OS boot image",
+        )
+        if st != ST_OK:
+            raise OtaError(st, f"CMD_FLASH_BOOT(got={rarg1:#x}, want={crc:#x})")
+        return crc
+
+    def reboot(self):
+        st, _, _ = self._request(CMD_REBOOT)
+        if st != ST_OK:
+            raise OtaError(st, "CMD_REBOOT")
+
+
+def run_make(target=None):
+    cmd = ["make"] + ([target] if target else [])
+    print(f"Building ({' '.join(cmd)})...")
+    subprocess.check_call(cmd, cwd=REPO_ROOT)
+
+
+def find_help_file(app_name):
+    candidates = [
+        os.path.join(REPO_ROOT, "src", "bin", app_name, "help.md"),
+        os.path.join(REPO_ROOT, "src", "apps", app_name, "help.md"),
+        os.path.join(REPO_ROOT, "docs", "help", f"{app_name}.md"),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def cmd_discover(args):
+    devs = discover_mac(host=args.host, port=args.port, timeout=args.timeout)
+    if not devs:
+        print("No crisp-ota devices found.")
+        return 1
+    for d in devs:
+        print(
+            f"  {d['ip']:15s}  arch=680{d['arch'] % 100:02d}  "
+            f"free_ram={d['free_ram'] // 1024} KB  boot={d['boot_size'] // 1024} KB"
+        )
+    return 0
+
+
+def cmd_status(args):
+    host = resolve_host(args.host, args.port)
+    with OtaClient(host, args.port) as cli:
+        inf = cli.info()
+    print(f"Host     : {host}:{args.port}")
+    print(f"Arch     : {inf['arch']}")
+    print(f"Free RAM : {inf['free_ram'] // 1024} KB ({inf['free_ram']} bytes)")
+    print(f"Boot dev : {inf['boot_size'] // 1024} KB ({inf['boot_size']} bytes)")
+    print(f"Protocol : v{inf['proto_ver']}")
+    return 0
+
+
+def trim_boot_image(image_bytes):
+    """Trim unused trailing zero sectors before Alt MDB (block 1598) to speed up flashing."""
+    if len(image_bytes) != 819200:
+        return image_bytes
+    # Payload lives starting at block 32; Alt MDB sits at block 1598 (unchanged on /dev/boot).
+    # Find the last non-zero 512-byte sector before block 1598.
+    last = 32
+    for blk in range(1597, 31, -1):
+        off = blk * 512
+        if any(image_bytes[off:off + 512]):
+            last = blk + 1
+            break
+    # Round up to 4 KB boundary for clean transfers
+    trimmed_len = ((last * 512) + 4095) & ~4095
+    if trimmed_len < len(image_bytes) - 4096:
+        return image_bytes[:trimmed_len]
+    return image_bytes
+
+
+def cmd_app(args):
+    if args.build:
+        run_make("os")
+
+    name = args.name
+    dest_dir = args.dest.rstrip("/") or "/bin"
+    uploads = []
+
+    if args.bin:
+        if not os.path.isfile(args.bin):
+            sys.exit(f"ERROR: binary not found: {args.bin}")
+        uploads.append((f"{dest_dir}/{name}", args.bin))
+    else:
+        b68k = os.path.join(REPO_ROOT, "build", "obj_68000", "bin", name)
+        b020 = os.path.join(REPO_ROOT, "build", "obj_68020", "bin", name)
+        if not os.path.isfile(b68k) and not os.path.isfile(b020):
+            sys.exit(
+                f"ERROR: built binary for '{name}' not found in build/obj_68000/bin or build/obj_68020/bin.\n"
+                "Pass --build or --bin <path>."
+            )
+        if os.path.isfile(b68k):
+            uploads.append((f"{dest_dir}/{name}", b68k))
+        if not args.no_68020 and dest_dir == "/bin" and os.path.isfile(b020):
+            uploads.append((f"/bin020/{name}", b020))
+
+    if not args.no_help:
+        hpath = find_help_file(name)
+        if hpath:
+            uploads.append((f"/etc/help/{name}.md", hpath))
+
+    host = resolve_host(args.host, args.port)
+    t_total = time.monotonic()
+    print(f"Updating app '{name}' on {host}:{args.port}...")
+    with OtaClient(host, args.port) as cli:
+        manifest = cli.load_manifest()
+        killed = cli.stop_app(name)
+        if killed:
+            print(f"  Stopped {killed} running instance(s) of '{name}'.")
+        for remote_path, local_path in uploads:
+            data = open(local_path, "rb").read()
+            gui = is_crisp_gui_binary(data)
+            t0 = time.monotonic()
+            crc = cli.put_file(remote_path, data, gui_app=gui, progress_label=remote_path)
+            dt = max(time.monotonic() - t0, 1e-3)
+            if manifest is not None:
+                manifest[remote_path] = (len(data), crc)
+            print(
+                f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x}, "
+                f"{(len(data) / 1024.0) / dt:.1f} KB/s){' [GUI]' if gui else ''}"
+            )
+        if manifest is not None:
+            cli.save_manifest(manifest)
+    print(f"Done: '{name}' updated in {time.monotonic() - t_total:.2f}s.")
+    return 0
+
+
+def collect_os_files():
+    """Return list of (remote_path, local_path, app_name_or_None) for /bin, /bin020, /etc/help."""
+    files = []
+    bin68k = os.path.join(REPO_ROOT, "build", "obj_68000", "bin")
+    bin020 = os.path.join(REPO_ROOT, "build", "obj_68020", "bin")
+    if os.path.isdir(bin68k):
+        for name in sorted(os.listdir(bin68k)):
+            full = os.path.join(bin68k, name)
+            if os.path.isfile(full):
+                files.append((f"/bin/{name}", full, name))
+    if os.path.isdir(bin020):
+        for name in sorted(os.listdir(bin020)):
+            full = os.path.join(bin020, name)
+            if os.path.isfile(full):
+                files.append((f"/bin020/{name}", full, name))
+
+    seen_help = set()
+    docs_help = os.path.join(REPO_ROOT, "docs", "help")
+    if os.path.isdir(docs_help):
+        for fn in sorted(os.listdir(docs_help)):
+            if fn.endswith(".md"):
+                full = os.path.join(docs_help, fn)
+                if os.path.isfile(full):
+                    files.append((f"/etc/help/{fn}", full, None))
+                    seen_help.add(fn)
+    src_bin = os.path.join(REPO_ROOT, "src", "bin")
+    if os.path.isdir(src_bin):
+        for app in sorted(os.listdir(src_bin)):
+            hp = os.path.join(src_bin, app, "help.md")
+            fn = f"{app}.md"
+            if os.path.isfile(hp) and fn not in seen_help:
+                files.append((f"/etc/help/{fn}", hp, None))
+                seen_help.add(fn)
+    motd_path = os.path.join(REPO_ROOT, "docs", "motd.txt")
+    if os.path.isfile(motd_path):
+        files.append(("/etc/motd", motd_path, None))
+    return files
+
+
+def cmd_os(args):
+    if args.build:
+        run_make("os")
+
+    dsk_path = args.image or os.path.join(REPO_ROOT, "build", "the_crisp_os.dsk")
+    if not os.path.isfile(dsk_path):
+        sys.exit(f"ERROR: OS boot image not found: {dsk_path}\nRun 'make os' or pass --build.")
+    full_boot_bytes = open(dsk_path, "rb").read()
+    full_boot_crc = crc32_bytes(full_boot_bytes)
+    boot_bytes = trim_boot_image(full_boot_bytes)
+
+    host = resolve_host(args.host, args.port)
+    t_total = time.monotonic()
+    print(f"Updating the crisp OS on {host}:{args.port}...")
+    with OtaClient(host, args.port, timeout=60.0) as cli:
+        inf = cli.info()
+        print(
+            f"  Target: 680{inf['arch'] % 100:02d}, free RAM {inf['free_ram'] // 1024} KB, "
+            f"/dev/boot {inf['boot_size'] // 1024} KB"
+        )
+        if inf["boot_size"] == 0:
+            sys.exit("ERROR: Target does not expose /dev/boot (flash an image with /dev/boot support first).")
+
+        t_diff = time.monotonic()
+        manifest = cli.load_manifest()
+        new_manifest = dict(manifest) if manifest is not None else {}
+
+        if not args.kernel_only:
+            files = collect_os_files()
+            changed = []
+            if manifest is not None:
+                for remote_path, local_path, app_name in files:
+                    data = open(local_path, "rb").read()
+                    local_crc = crc32_bytes(data)
+                    new_manifest[remote_path] = (len(data), local_crc)
+                    if manifest.get(remote_path) == (len(data), local_crc):
+                        continue
+                    changed.append((remote_path, data, app_name))
+                print(
+                    f"  Checked {len(files)} rootfs files via manifest in "
+                    f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
+                )
+            else:
+                print(f"  No manifest on target yet; scanning {len(files)} rootfs files...")
+                for remote_path, local_path, app_name in files:
+                    data = open(local_path, "rb").read()
+                    local_crc = crc32_bytes(data)
+                    new_manifest[remote_path] = (len(data), local_crc)
+                    remote = cli.stat_crc(remote_path)
+                    if remote is not None and remote[0] == len(data) and remote[1] == local_crc:
+                        continue
+                    changed.append((remote_path, data, app_name))
+                print(
+                    f"  Scanned {len(files)} rootfs files in "
+                    f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
+                )
+
+            if changed:
+                print(f"  Uploading {len(changed)} changed file(s)...")
+                stopped_apps = set()
+                for remote_path, data, app_name in changed:
+                    if app_name and app_name not in stopped_apps:
+                        killed = cli.stop_app(app_name)
+                        if killed:
+                            print(f"  Stopped {killed} running instance(s) of '{app_name}'.")
+                        stopped_apps.add(app_name)
+                    gui = is_crisp_gui_binary(data)
+                    crc = cli.put_file(remote_path, data, gui_app=gui, progress_label=remote_path)
+                    print(f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x})")
+            else:
+                print("  All rootfs binaries and help pages are already up to date.")
+
+        boot_entry = (len(full_boot_bytes), full_boot_crc)
+        need_boot = (
+            args.kernel_only
+            or args.force_boot
+            or manifest is None
+            or manifest.get("/dev/boot") != boot_entry
+        )
+
+        if need_boot:
+            new_manifest["/dev/boot"] = boot_entry
+            if new_manifest:
+                cli.save_manifest(new_manifest)
+            saved_kb = (len(full_boot_bytes) - len(boot_bytes)) // 1024
+            print(
+                f"  Flashing OS boot image ({len(boot_bytes) // 1024} KB"
+                f"{f', trimmed {saved_kb} KB trailing zeros' if saved_kb > 0 else ''})..."
+            )
+            t0 = time.monotonic()
+            crc = cli.flash_boot(boot_bytes, reboot=not args.no_reboot)
+            dt = max(time.monotonic() - t0, 1e-3)
+            print(
+                f"  Boot image verified & flashed (CRC {crc:08x}, {dt:.1f}s, "
+                f"{(len(boot_bytes) / 1024.0) / dt:.1f} KB/s)."
+            )
+            if not args.no_reboot:
+                print(f"  Macintosh is rebooting into the updated OS! (total {time.monotonic() - t_total:.1f}s)")
+        else:
+            if new_manifest != manifest:
+                cli.save_manifest(new_manifest)
+            print(f"  OS boot image unchanged (skipped /dev/boot flash).")
+            if not args.no_reboot:
+                cli.reboot()
+                print(f"  Macintosh is rebooting! (total {time.monotonic() - t_total:.1f}s)")
+    return 0
+
+
+def cmd_reboot(args):
+    host = resolve_host(args.host, args.port)
+    with OtaClient(host, args.port) as cli:
+        cli.reboot()
+    print(f"Reboot sent to {host}.")
+    return 0
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        description="Over-the-network OS and App updater for the crisp OS"
+    )
+    ap.add_argument("--host", default=None, help="Mac IP address (auto-discovers if omitted)")
+    ap.add_argument("--port", type=int, default=OTA_PORT, help=f"OTA port (default {OTA_PORT})")
+
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_disc = sub.add_parser("discover", help="Find Mac running /bin/crisp-ota on LAN")
+    p_disc.add_argument("--timeout", type=float, default=2.0)
+    p_disc.set_defaults(func=cmd_discover)
+
+    p_stat = sub.add_parser("status", help="Query target arch, free RAM, and /dev/boot")
+    p_stat.set_defaults(func=cmd_status)
+
+    p_app = sub.add_parser("app", help="Install or update an app (stops running instance first)")
+    p_app.add_argument("name", help="App name (e.g. crisp-terminal, net, mytool)")
+    p_app.add_argument("--bin", default=None, help="Custom binary file path to upload")
+    p_app.add_argument("--dest", default="/bin", help="Destination directory on Mac (default /bin)")
+    p_app.add_argument("--build", action="store_true", help="Run 'make os' before uploading")
+    p_app.add_argument("--no-68020", action="store_true", help="Skip /bin020/<name> upload")
+    p_app.add_argument("--no-help", action="store_true", help="Skip /etc/help/<name>.md upload")
+    p_app.set_defaults(func=cmd_app)
+
+    p_os = sub.add_parser("os", help="Update the crisp OS (changed files + boot/kernel + reboot)")
+    p_os.add_argument("--kernel-only", action="store_true", help="Only flash /dev/boot, skip rootfs diff")
+    p_os.add_argument("--force-boot", action="store_true", help="Always flash /dev/boot even if unchanged")
+    p_os.add_argument("--image", default=None, help="Custom boot .dsk path (default build/the_crisp_os.dsk)")
+    p_os.add_argument("--build", action="store_true", help="Run 'make os' before uploading")
+    p_os.add_argument("--no-reboot", action="store_true", help="Flash without rebooting")
+    p_os.set_defaults(func=cmd_os)
+
+    p_reb = sub.add_parser("reboot", help="Reboot the Macintosh")
+    p_reb.set_defaults(func=cmd_reboot)
+
+    return ap
+
+
+def main():
+    ap = build_parser()
+    args = ap.parse_args()
+    try:
+        rc = args.func(args)
+    except (OtaError, ConnectionError, OSError, ValueError) as e:
+        sys.stderr.write(f"ERROR: {e}\n")
+        return 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

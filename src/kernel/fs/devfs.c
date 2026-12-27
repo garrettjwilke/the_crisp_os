@@ -260,6 +260,18 @@ static int devfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const vo
         }
         return (int)len;
     }
+    if (ino >= DEV_INO_BLK_BASE) {
+        blk_dev_t *b = blk_get((int)(ino - DEV_INO_BLK_BASE));
+        if (!b || (offset & 511U) || (len & 511U))
+            return -1;
+        uint32_t lba = offset >> 9;
+        uint32_t nsec = len >> 9;
+        if (lba > b->num_sectors || nsec > b->num_sectors - lba)
+            return -1;
+        if (blk_write(b, lba, nsec, buf) != 0)
+            return -1;
+        return (int)len;
+    }
     return -1;
 }
 
