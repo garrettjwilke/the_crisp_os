@@ -242,18 +242,19 @@ def main():
     a = ap.parse_args()
 
     fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=a.inodes)
+    def add_tree(parent_ino, host_dir):
+        for entry in sorted(os.listdir(host_dir)):
+            if entry.startswith('.'):
+                continue
+            full = os.path.join(host_dir, entry)
+            if os.path.isdir(full):
+                sub_ino = fs.mkdir(parent_ino, entry)
+                add_tree(sub_ino, full)
+            elif os.path.isfile(full):
+                fs.add_file(parent_ino, entry, open(full, 'rb').read())
+
     if a.empty:
         if a.tree and os.path.isdir(a.tree):
-            def add_tree(parent_ino, host_dir):
-                for entry in sorted(os.listdir(host_dir)):
-                    if entry.startswith('.'):
-                        continue
-                    full = os.path.join(host_dir, entry)
-                    if os.path.isdir(full):
-                        sub_ino = fs.mkdir(parent_ino, entry)
-                        add_tree(sub_ino, full)
-                    elif os.path.isfile(full):
-                        fs.add_file(parent_ino, entry, open(full, 'rb').read())
             add_tree(1, a.tree)
         raw = fs.finalize()
         open(a.out, 'wb').write(raw)
@@ -268,6 +269,8 @@ def main():
     fs.mkdir(1, 'apps')
     fs.mkdir(1, 'mnt')
     fs.mkdir(1, 'tmp')
+    if a.tree and os.path.isdir(a.tree):
+        add_tree(1, a.tree)
 
     gui_apps = []
     if a.bin_dir and os.path.isdir(a.bin_dir):

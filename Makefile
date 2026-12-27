@@ -543,7 +543,11 @@ $(FONTS_DIR)/.stamp: scripts/mkcfnt.py $(FONT_SRCS) | $(VARIANT_DIR)
 	python3 scripts/mkcfnt.py --src-dir assets/fonts --out-dir $(FONTS_DIR)
 	@touch $@
 
+TCC_SDK_ROOT := $(VARIANT_DIR)/sdk_root
 $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) $(FONTS_DIR)/.stamp \
+               $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
+               $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h \
+               $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
                $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BIN_NAMES)) \
                $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BIN_NAMES)) \
                $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
@@ -555,15 +559,24 @@ $(ROOTFS_IMG): scripts/mkcrispfs.py $(HELP_DOCS) $(FONTS_DIR)/.stamp \
 			[ $$keep -eq 1 ] || rm -f "$$f"; \
 		done; \
 	done
+	@rm -rf $(TCC_SDK_ROOT)
+	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib
+	@cp -R src/api/include/. $(TCC_SDK_ROOT)/usr/include/
+	@cp ports/tcc/include/*.h $(TCC_SDK_ROOT)/usr/include/
+	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(TCC_SDK_ROOT)/usr/include/
+	@cp $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(TCC_SDK_ROOT)/usr/lib/
+	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_ROOT)/usr/lib/libgcc.a
 	python3 scripts/mkcrispfs.py \
 		--out $(ROOTFS_IMG) \
-		--blocks 8192 \
+		--blocks 16384 \
+		--inodes 1024 \
 		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
 		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
 		--help-dir docs/help \
 		--apps-dir src/apps \
 		--ports-dir ports \
-		--fonts-dir $(FONTS_DIR)
+		--fonts-dir $(FONTS_DIR) \
+		--tree $(TCC_SDK_ROOT)
 
 $(DISK_DSK) $(DISK_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
                          $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(ROOTFS_IMG) scripts/mkimage.py
@@ -585,18 +598,13 @@ $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty; \
 	fi
 
-# Optional apps disk (SCSI ID 1 -> /apps). Populated with on-device C SDK (/apps/tcc).
-TCC_SDK_DIR := $(BUILD)/apps_sdk
-$(APPS_HDA): scripts/mkcrispfs.py $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(wildcard ports/tcc/include/*.h) $(wildcard ports/tcc/examples/*.c) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) | $(BUILD)
-	@rm -rf $(TCC_SDK_DIR)
-	@mkdir -p $(TCC_SDK_DIR)/tcc/include $(TCC_SDK_DIR)/tcc/lib $(TCC_SDK_DIR)/tcc/examples
-	@cp -R src/api/include/. $(TCC_SDK_DIR)/tcc/include/
-	@cp ports/tcc/include/*.h $(TCC_SDK_DIR)/tcc/include/
-	@cp ports/tcc/examples/*.c $(TCC_SDK_DIR)/tcc/examples/
-	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(TCC_SDK_DIR)/tcc/include/
-	@cp $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a $(TCC_SDK_DIR)/tcc/lib/
-	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_DIR)/tcc/lib/libgcc.a
-	python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty --tree "$(TCC_SDK_DIR)"
+# Optional apps disk (SCSI ID 1 -> /apps). Created empty on first build.
+$(APPS_HDA): scripts/mkcrispfs.py | $(BUILD)
+	@magic=""; \
+	if [ -f "$(APPS_HDA)" ]; then magic=$$(dd if="$(APPS_HDA)" bs=8 count=1 2>/dev/null); fi; \
+	if [ ! -f "$(APPS_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
+		python3 scripts/mkcrispfs.py --out "$(APPS_HDA)" --blocks 8192 --inodes 512 --empty; \
+	fi
 
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
 	@echo "--- [the crisp $(if $(filter 1,$(DEBUG)),debug,release) image] ---"

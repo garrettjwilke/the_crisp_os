@@ -18,7 +18,7 @@
 #endif
 
 #ifndef CONFIG_TCCDIR
-# define CONFIG_TCCDIR "/apps/tcc"
+# define CONFIG_TCCDIR "/usr"
 #endif
 
 #ifndef CONFIG_TCC_CRTPREFIX
@@ -26,9 +26,9 @@
 #endif
 
 #ifndef CONFIG_TCC_SYSINCLUDEPATHS
-# define CONFIG_TCC_SYSINCLUDEPATHS "{B}/include:/usr/include"
+# define CONFIG_TCC_SYSINCLUDEPATHS "{B}/include"
 #endif
 
 #ifndef CONFIG_TCC_LIBPATHS
-# define CONFIG_TCC_LIBPATHS "{B}/lib:/usr/lib"
+# define CONFIG_TCC_LIBPATHS "{B}/lib"
 #endif
