@@ -89,6 +89,7 @@ KERNEL_C_SRCS := \
 	src/kernel/main.c \
 	src/kernel/kprintf.c \
 	src/kernel/lib/kstring.c \
+	src/kernel/lib/inflate.c \
 	src/kernel/lib/rand.c \
 	src/kernel/mm/kalloc.c \
 	src/kernel/proc/proc.c \
@@ -205,7 +206,7 @@ UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all release debug os apps apps-reset install-app build-os-arch build-apps-arch \
+.PHONY: all release debug os floppy apps apps-reset install-app build-os-arch build-apps-arch \
 	clean distclean check-toolchain size disasm emu smoke \
 	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
@@ -219,6 +220,36 @@ os: check-toolchain
 	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch
 	@$(MAKE) DEBUG=0 CPU=68020 build-os-arch
 	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda
+
+# Build a self-contained single 800K bootable floppy (68000 kernel + RAM disk with desktop & core tools).
+FLOPPY_BINS := crisp-desktop,crisp-terminal,crisp-files,crisp-text-edit,crisp-monitor,sh,edit,ls,cat,cp,mv,rm,mkdir,rmdir,touch,pwd,echo,clear,head,tail,grep,wc,stat,chmod,ln,ps,kill,free,df,uname,date,mount,umount,reboot,poweroff
+FLOPPY_ROOTFS := $(BUILD)/floppy_rootfs.crispfs
+FLOPPY_DSK := $(BUILD)/the_crisp_floppy.dsk
+
+floppy: check-toolchain
+	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch
+	@$(MAKE) DEBUG=0 $(FLOPPY_DSK)
+
+$(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
+                  $(patsubst %,$(BUILD)/obj_68000/bin/%,$(BASE_NAMES)) | $(BUILD)
+	python3 scripts/mkcrispfs.py \
+		--out $(FLOPPY_ROOTFS) \
+		--blocks 1024 \
+		--inodes 128 \
+		--bin-dir $(BUILD)/obj_68000/bin \
+		--include-bins "$(FLOPPY_BINS)" \
+		--no-ota \
+		--seed-home crisp
+
+$(FLOPPY_DSK): $(BUILD)/obj_68000/boot.bin $(BUILD)/obj_68000/stage2.bin \
+               $(BUILD)/obj_68000/the_crisp.bin $(FLOPPY_ROOTFS) scripts/mkimage.py
+	python3 scripts/mkimage.py \
+		--boot $(BUILD)/obj_68000/boot.bin \
+		--stage2 $(BUILD)/obj_68000/stage2.bin \
+		--kernel $(BUILD)/obj_68000/the_crisp.bin \
+		--ramdisk $(FLOPPY_ROOTFS) \
+		--compress-ramdisk \
+		--dsk $(FLOPPY_DSK)
 
 # Build only changed apps/ports + TCC SDK and incrementally upsert into persistent HD10.
 # Never rebuilds the kernel or touches HD00!
@@ -318,6 +349,10 @@ $(OBJROOT)/%.o: %.S $(KERNEL_HEADERS) | $(OBJROOT)
 $(OBJROOT)/src/kernel/net/lwip/%.o: src/kernel/net/lwip/%.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(LWIP_CFLAGS) -c $< -o $@
+
+$(OBJROOT)/src/kernel/lib/inflate.o: src/kernel/lib/inflate.c $(KERNEL_HEADERS) | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(if $(filter 1,$(DEBUG)),,-O2) -c $< -o $@
 
 $(OBJROOT)/%.o: %.c $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
@@ -746,7 +781,7 @@ smoke:
 clean:
 	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/fonts $(BUILD)/src $(BUILD)/bin \
 		$(BUILD)/*.o $(BUILD)/*.bin $(BUILD)/*.elf $(BUILD)/*.map \
-		$(BUILD)/rootfs.crispfs $(BUILD)/the_crisp_os*.dsk $(BUILD)/HD00_the_crisp_os*.hda
+		$(BUILD)/rootfs.crispfs $(BUILD)/floppy_rootfs.crispfs $(BUILD)/the_crisp_os*.dsk $(BUILD)/the_crisp_floppy.dsk $(BUILD)/HD00_the_crisp_os*.hda
 
 # distclean removes everything including HD20_the_crisp_home.hda
 distclean:

@@ -9,6 +9,7 @@
 #include "env.h"
 #include "radius.h"
 #include "kstring.h"
+#include "inflate.h"
 #include "netif.h"
 #include "gui.h"
 #include "floppy.h"
@@ -92,7 +93,11 @@ static bool load_home_user(char *user_out, size_t cap)
 
 static void init_home_and_xdg(void)
 {
-    if (!vfs_is_mounted("/home")) {
+    char user[32];
+    bool has_home_mount = vfs_is_mounted("/home");
+    bool has_user = load_home_user(user, sizeof(user));
+
+    if (!has_home_mount && !has_user) {
         env_set("HOME_MOUNTED", "0");
         env_set("USER", "the crisp");
         env_set("HOME", "/");
@@ -102,8 +107,7 @@ static void init_home_and_xdg(void)
         return;
     }
 
-    char user[32];
-    if (!load_home_user(user, sizeof(user))) {
+    if (!has_user) {
         /* Fresh home disk: run standalone /bin/setup CLI tool! */
         char *argv[2] = { "/bin/setup", NULL };
         proc_spawn("/bin/setup", 1, argv, true);
@@ -178,13 +182,15 @@ static int cfg_line_value(const char *buf, const char *key, char *out, size_t ca
 static int boot_desktop_wanted(void)
 {
     const char *home;
+    const char *hm;
     char path[96];
     char buf[768];
     char val[8];
     int fd, n;
     size_t hlen;
 
-    if (!vfs_is_mounted("/home"))
+    hm = env_get("HOME_MOUNTED");
+    if (!hm || hm[0] != '1')
         return 0;
     home = env_get("HOME");
     if (!home || !home[0] || home[0] != '/')
@@ -251,6 +257,49 @@ void kmain(void)
 
     uint32_t kbytes = (uint32_t)(_kernel_end - _kernel_start);
     uint32_t heap_end = (uint32_t)(uintptr_t)fb.base - 0x4000UL;
+    uint8_t *ramdisk_base = NULL;
+    uint32_t ramdisk_size = 0;
+
+    if (bi->magic == BOOT_INFO_MAGIC && bi->ramdisk_addr != 0 && bi->ramdisk_size >= 16U) {
+        const uint8_t *rd_src = (const uint8_t *)(uintptr_t)bi->ramdisk_addr;
+        uint32_t avail = heap_end - (uint32_t)(uintptr_t)_kernel_end;
+
+        if (rd_src[0] == 'C' && rd_src[1] == 'R' && rd_src[2] == 'D' && rd_src[3] == 'Z') {
+            uint32_t uncomp_size = ((uint32_t)rd_src[4] << 24) | ((uint32_t)rd_src[5] << 16) |
+                                   ((uint32_t)rd_src[6] << 8)  | (uint32_t)rd_src[7];
+            uint32_t comp_size   = ((uint32_t)rd_src[8] << 24) | ((uint32_t)rd_src[9] << 16) |
+                                   ((uint32_t)rd_src[10] << 8) | (uint32_t)rd_src[11];
+            uint32_t comp_tmp    = ((uint32_t)(uintptr_t)_kernel_end + 4095UL) & ~4095UL;
+            uint32_t rd_dst      = (heap_end - uncomp_size) & ~511UL;
+
+            if (uncomp_size >= 512U && uncomp_size < avail &&
+                comp_size > 0 && 16U + comp_size <= bi->ramdisk_size &&
+                comp_tmp + comp_size <= rd_dst) {
+                size_t out_len = 0;
+                kprintf("ramdisk: decompressing %u KB -> %u KB...\n",
+                        comp_size >> 10, uncomp_size >> 10);
+                kmemmove((void *)(uintptr_t)comp_tmp, rd_src + 16, comp_size);
+                if (k_inflate((const uint8_t *)(uintptr_t)comp_tmp, comp_size,
+                              (uint8_t *)(uintptr_t)rd_dst, uncomp_size, &out_len) == 0 &&
+                    out_len == uncomp_size) {
+                    ramdisk_base = (uint8_t *)(uintptr_t)rd_dst;
+                    ramdisk_size = uncomp_size;
+                    heap_end = rd_dst;
+                } else {
+                    kputs("ramdisk: decompression FAILED!\n");
+                }
+            }
+        } else if (bi->ramdisk_size < avail) {
+            uint32_t rd_dst = (heap_end - bi->ramdisk_size) & ~511UL;
+            if (rd_dst > (uint32_t)(uintptr_t)_kernel_end + 0x40000UL) {
+                kmemmove((void *)(uintptr_t)rd_dst, rd_src, bi->ramdisk_size);
+                ramdisk_base = (uint8_t *)(uintptr_t)rd_dst;
+                ramdisk_size = bi->ramdisk_size;
+                heap_end = rd_dst;
+            }
+        }
+    }
+
     uint32_t heap_size = heap_end - (uint32_t)(uintptr_t)_kernel_end;
     kalloc_init(_kernel_end, heap_size);
     fb_console_attach_back();
@@ -283,6 +332,12 @@ void kmain(void)
     irq_enable();
 
     scsi_init();
+    if (ramdisk_base && ramdisk_size >= 512U) {
+        if (blk_register_ramdisk("root", ramdisk_base, ramdisk_size / 512U) == 0) {
+            kprintf("ramdisk: /dev/root (%u KB in RAM @ %p)\n",
+                    ramdisk_size >> 10, ramdisk_base);
+        }
+    }
     floppy_init();
     net_init();
     vfs_init();

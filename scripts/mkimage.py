@@ -7,6 +7,7 @@ boot blocks (boot.S -> stage2.S -> the crisp kernel).
 """
 import argparse
 import struct
+import zlib
 
 DISK_SIZE = 819200          # 800K floppy (1600 blocks of 512 bytes)
 BLOCK_SIZE = 512
@@ -113,8 +114,8 @@ def make_catalog_root_leaf(volname):
     return bytes(node)
 
 
-def build_hfs_dsk(boot_code, stage2, kernel, kernel020=None, volname='the crisp'):
-    """Construct a bootable 800K HFS volume image (optionally unified 68000+68020)."""
+def build_hfs_dsk(boot_code, stage2, kernel, kernel020=None, ramdisk=None, volname='the crisp'):
+    """Construct a bootable 800K HFS volume image (optionally unified or with RAM disk)."""
     disk = bytearray(DISK_SIZE)
 
     # Pad 68000 kernel to 512-byte boundary
@@ -124,15 +125,25 @@ def build_hfs_dsk(boot_code, stage2, kernel, kernel020=None, volname='the crisp'
     assert len(stage2) <= STAGE2_SIZE, f'stage2 too large: {len(stage2)}'
     stage2_buf = bytearray(stage2.ljust(STAGE2_SIZE, b'\0'))
 
+    next_off = STAGE2_SIZE + k_aligned
     k020_padded = b''
     if kernel020:
-        k020_off = STAGE2_SIZE + k_aligned
         k020_aligned = (len(kernel020) + 511) & ~511
         k020_padded = kernel020.ljust(k020_aligned, b'\0')
-        struct.pack_into('>II', stage2_buf, 28, k020_off, k020_aligned)
+        struct.pack_into('>II', stage2_buf, 28, next_off, k020_aligned)
+        next_off += k020_aligned
 
-    payload = bytes(stage2_buf) + kernel_padded + k020_padded
-    assert PAYLOAD_OFFSET + len(payload) <= DISK_SIZE - 1024, 'payload exceeds 800K disk'
+    rd_padded = b''
+    if ramdisk:
+        rd_aligned = (len(ramdisk) + 511) & ~511
+        rd_padded = ramdisk.ljust(rd_aligned, b'\0')
+        struct.pack_into('>II', stage2_buf, 36, next_off, rd_aligned)
+        next_off += rd_aligned
+
+    payload = bytes(stage2_buf) + kernel_padded + k020_padded + rd_padded
+    max_payload = DISK_SIZE - PAYLOAD_OFFSET - 1024
+    assert len(payload) <= max_payload, (
+        f'payload ({len(payload)} B) exceeds 800K disk capacity ({max_payload} B)')
 
     # Patch boot.S with PAYLOAD_OFFSET and k_aligned
     code = bytearray(boot_code)
@@ -250,34 +261,51 @@ def build_hda(vol, drv_bin, rootfs=None):
 def main():
     ap = argparse.ArgumentParser(description='Build bootable the crisp OS disk images')
     ap.add_argument('--boot', required=True)
-    ap.add_argument('--scsidrvr', required=True)
+    ap.add_argument('--scsidrvr', default=None)
     ap.add_argument('--stage2', required=True)
     ap.add_argument('--kernel', required=True)
     ap.add_argument('--kernel020', default=None, help='Optional 68020 kernel for unified disk')
+    ap.add_argument('--ramdisk', default=None, help='Optional crispfs RAM disk embedded in .dsk')
+    ap.add_argument('--compress-ramdisk', action='store_true', help='Deflate-compress --ramdisk with CRDZ header')
     ap.add_argument('--rootfs', default=None, help='Optional crispfs root partition image')
     ap.add_argument('--dsk', required=True)
-    ap.add_argument('--hda', required=True)
+    ap.add_argument('--hda', default=None)
     a = ap.parse_args()
 
     boot_code = open(a.boot, 'rb').read()
-    drv_bin = open(a.scsidrvr, 'rb').read()
+    drv_bin = open(a.scsidrvr, 'rb').read() if a.scsidrvr else None
     stage2 = open(a.stage2, 'rb').read()
     kernel = open(a.kernel, 'rb').read()
     kernel020 = open(a.kernel020, 'rb').read() if a.kernel020 else None
+    ramdisk = open(a.ramdisk, 'rb').read() if a.ramdisk else None
+    ramdisk_raw_len = len(ramdisk) if ramdisk else 0
+    if ramdisk and a.compress_ramdisk:
+        c = zlib.compressobj(level=9, wbits=-15)
+        comp = c.compress(ramdisk) + c.flush()
+        ramdisk = struct.pack('>4sIII', b'CRDZ', len(ramdisk), len(comp), 0) + comp
     rootfs = open(a.rootfs, 'rb').read() if a.rootfs else None
 
-    dsk, k_aligned = build_hfs_dsk(boot_code, stage2, kernel, kernel020=kernel020)
+    dsk, k_aligned = build_hfs_dsk(boot_code, stage2, kernel,
+                                   kernel020=kernel020, ramdisk=ramdisk)
     open(a.dsk, 'wb').write(dsk)
 
-    hda = build_hda(dsk, drv_bin, rootfs=rootfs)
-    open(a.hda, 'wb').write(hda)
+    if a.hda:
+        assert drv_bin is not None, '--scsidrvr is required when building --hda'
+        hda = build_hda(dsk, drv_bin, rootfs=rootfs)
+        open(a.hda, 'wb').write(hda)
 
     if kernel020:
         print(f'the crisp unified image: 68000={len(kernel)}B, 68020={len(kernel020)}B')
+    elif ramdisk:
+        if a.compress_ramdisk:
+            print(f'the crisp floppy image: kernel={len(kernel)}B, ramdisk={len(ramdisk)}B CRDZ ({ramdisk_raw_len}B raw)')
+        else:
+            print(f'the crisp floppy image: kernel={len(kernel)}B, ramdisk={len(ramdisk)}B')
     else:
         print(f'the crisp image builder: kernel {len(kernel)} bytes ({k_aligned} aligned)')
     print(f'  wrote {a.dsk} ({len(dsk)} bytes, 800K bootable HFS floppy)')
-    print(f'  wrote {a.hda} ({len(hda)} bytes, bootable SCSI hard disk with crispfs root)')
+    if a.hda:
+        print(f'  wrote {a.hda} ({len(hda)} bytes, bootable SCSI hard disk with crispfs root)')
 
 
 if __name__ == '__main__':
