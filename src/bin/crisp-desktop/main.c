@@ -8,11 +8,14 @@
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_xdg.h>
+#include <crisp_net.h>
+#include <crisp_netcfg.h>
 #include <gen_icons.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 int g_desk;
 int g_dock;
@@ -24,6 +27,8 @@ ui_metrics_t g_m;
 gfx_info_t g_fb;
 
 static uint32_t g_prefs_mtime;
+static int g_net_pid = -1;
+static int g_net_done;
 static uint32_t g_dsel_mask;
 static int g_drag_sel;
 static int g_drag_moved;
@@ -434,6 +439,75 @@ void desk_redraw_now(void)
     ui_frame_end();
 }
 
+static void desk_net_toast_result(int ok)
+{
+    sys_netif_info_t ni;
+    sys_wifi_ap_t w;
+    char ip[20], msg[48];
+
+    memset(&ni, 0, sizeof(ni));
+    net_info(&ni);
+    if (ok && ni.ip) {
+        net_format_ip(ni.ip, ip, sizeof(ip));
+        memset(&w, 0, sizeof(w));
+        if (ni.wifi && net_wifi_info(&w) == 0 && w.ssid[0])
+            snprintf(msg, sizeof(msg), "%s  %s", w.ssid, ip);
+        else
+            snprintf(msg, sizeof(msg), "Ethernet  %s", ip);
+        ui_toast("Network", msg);
+    } else {
+        ui_toast("Network", "Auto-connect failed");
+    }
+}
+
+static void desk_net_start(void)
+{
+    sys_netif_info_t ni;
+    char *nargv[3];
+
+    if (g_net_done)
+        return;
+    g_net_done = 1;
+    memset(&ni, 0, sizeof(ni));
+    if (net_info(&ni) != 0 || !ni.present)
+        return;
+    if (!crisp_netcfg_get_auto())
+        return;
+    if (ni.up && ni.ip)
+        return;
+    nargv[0] = "net";
+    nargv[1] = "up";
+    nargv[2] = "--auto";
+    g_net_pid = crisp_spawnp("net", 3, nargv, 0);
+    if (g_net_pid < 0) {
+        ui_toast("Network", "Could not start auto-connect");
+        return;
+    }
+    ui_timer_set(g_desk, DESK_TIMER_NETPOLL, 250);
+}
+
+static void desk_net_poll(void)
+{
+    int status = 0;
+    pid_t rc;
+
+    if (g_net_pid < 0)
+        return;
+    rc = waitpid(g_net_pid, &status, WNOHANG);
+    if (rc == 0) {
+        ui_timer_set(g_desk, DESK_TIMER_NETPOLL, 250);
+        return;
+    }
+    g_net_pid = -1;
+    {
+        sys_netif_info_t ni;
+        memset(&ni, 0, sizeof(ni));
+        net_info(&ni);
+        desk_net_toast_result(ni.ip != 0);
+    }
+    (void)status;
+}
+
 int main(int argc, char **argv)
 {
     ui_win_desc_t d;
@@ -475,6 +549,8 @@ int main(int argc, char **argv)
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
     ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
+    ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
+    desk_redraw_now();
 
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
@@ -502,6 +578,10 @@ int main(int argc, char **argv)
             } else if (ev.key == DESK_TIMER_CORNER) {
                 panel_poll_corner();
                 ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
+            } else if (ev.key == DESK_TIMER_NETSTART) {
+                desk_net_start();
+            } else if (ev.key == DESK_TIMER_NETPOLL) {
+                desk_net_poll();
             }
             continue;
         }

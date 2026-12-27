@@ -235,6 +235,7 @@ int      rt_handle_key(rt_doc_t *doc, uint16_t key, uint16_t mods);
 int      rt_search(rt_doc_t *doc, const char *needle);
 int      crisp_beep(void);
 int      crisp_snd_play(const uint8_t *pcm, uint16_t len);
+int      ui_toast(const char *title, const char *msg);
 int      ui_alert(const char *title, const char *msg);
 int      ui_confirm(const char *title, const char *msg);
 int      ui_confirm_ex(const char *title, const char *msg,

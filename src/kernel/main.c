@@ -143,6 +143,85 @@ static void init_home_and_xdg(void)
     kprintf("home:   user '%s' -> %s (XDG ready)\n", user, home);
 }
 
+static int cfg_line_value(const char *buf, const char *key, char *out, size_t cap)
+{
+    const char *p = buf;
+    size_t klen = kstrlen(key);
+
+    if (!buf || !key || !out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    while (*p) {
+        const char *nl = kstrchr(p, '\n');
+        const char *line = p;
+        size_t n;
+
+        while (*line == ' ' || *line == '\t' || *line == '\r')
+            line++;
+        if (kstrncmp(line, key, klen) == 0 && line[klen] == '=') {
+            const char *v = line + klen + 1;
+            n = 0;
+            while (v[n] && v[n] != '\n' && v[n] != '\r' && n + 1 < cap) {
+                out[n] = v[n];
+                n++;
+            }
+            out[n] = '\0';
+            return 0;
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    return -1;
+}
+
+static int boot_desktop_wanted(void)
+{
+    const char *home;
+    char path[96];
+    char buf[768];
+    char val[8];
+    int fd, n;
+    size_t hlen;
+
+    if (!vfs_is_mounted("/home"))
+        return 0;
+    home = env_get("HOME");
+    if (!home || !home[0] || home[0] != '/')
+        return 0;
+    hlen = kstrlen(home);
+    if (hlen + 22 >= sizeof(path))
+        return 0;
+    kstrcpy(path, home);
+    kstrcpy(path + hlen, "/.config/desktop/prefs");
+
+    fd = vfs_open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    n = vfs_read(fd, buf, sizeof(buf) - 1);
+    vfs_close(fd);
+    if (n <= 0)
+        return 0;
+    buf[n] = '\0';
+    if (cfg_line_value(buf, "boot_desktop", val, sizeof(val)) != 0)
+        return 0;
+    return val[0] == '1';
+}
+
+static const char *desktop_bin_path(void)
+{
+    int fd;
+
+    if (arch_is_68020()) {
+        fd = vfs_open("/bin020/crisp-desktop", O_RDONLY);
+        if (fd >= 0) {
+            vfs_close(fd);
+            return "/bin020/crisp-desktop";
+        }
+    }
+    return "/bin/crisp-desktop";
+}
+
 void kmain(void)
 {
     const boot_info_t *bi = (const boot_info_t *)BOOT_INFO_ADDR;
@@ -232,19 +311,33 @@ void kmain(void)
         }
     }
 
-    int fd = vfs_open("/etc/motd", O_RDONLY);
-    if (fd >= 0) {
-        char buf[256];
-        int n;
-        kputc('\n');
-        while ((n = vfs_read(fd, buf, sizeof(buf) - 1)) > 0) {
-            buf[n] = '\0';
-            kputs(buf);
-        }
-        vfs_close(fd);
-    }
+    if (boot_desktop_wanted()) {
+        const char *desk = desktop_bin_path();
+        char *desk_argv[1];
+        int rc;
 
-    kputs("\nType 'help' for commands (see /etc/mounts for auto-mounts).\n\n");
+        kprintf("init:   starting %s\n", desk);
+        desk_argv[0] = (char *)desk;
+        rc = proc_spawn(desk, 1, desk_argv, true);
+        if (rc < 0)
+            kprintf("init: desktop failed (%d); falling back to shell\n", rc);
+        else
+            kprintf("init: desktop exited (%d); starting shell\n", rc);
+    } else {
+        int fd = vfs_open("/etc/motd", O_RDONLY);
+        if (fd >= 0) {
+            char buf[256];
+            int n;
+            kputc('\n');
+            while ((n = vfs_read(fd, buf, sizeof(buf) - 1)) > 0) {
+                buf[n] = '\0';
+                kputs(buf);
+            }
+            vfs_close(fd);
+        }
+
+        kputs("\nType 'help' for commands (see /etc/mounts for auto-mounts).\n\n");
+    }
 
     /* PID 0 stays idle/init and respawns the login shell. */
     for (;;) {

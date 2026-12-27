@@ -2,7 +2,11 @@
 > Graphical desktop shell with wallpaper, dock, and app launcher.
 
 - Start the desktop from the text console:
-`desktop`
+`/bin/crisp-desktop`
+
+- Or enable **Start desktop at boot** in Settings → User. The next boot skips the login TTY and opens the desktop. If the desktop exits, the login shell starts as a recovery console.
+
+- After the desktop paints, auto-connect runs in the background when `auto=up`. A toast reports the SSID or Ethernet address, or a short failure. If the link is already up, auto-connect is skipped.
 
 - Open the app launcher:
 `Cmd-Space`

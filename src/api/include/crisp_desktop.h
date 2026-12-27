@@ -62,6 +62,7 @@ typedef struct {
     int  panel_corner;        /* CRISP_PANEL_* */
     int  panel_indicator;     /* 0/1 */
     int  panel_hotkey;        /* Cmd+<char> key (default '/'), 0 = off */
+    int  boot_desktop;        /* 1 = start desktop at boot, skip login TTY */
     char theme_name[CRISP_THEME_NAME_MAX];
     char desktop_pat[CRISP_PAT_REF_MAX];
     char active_title_pat[CRISP_PAT_REF_MAX];

@@ -8,14 +8,12 @@
  * ~/.config/network/interfaces (auto=up / auto=off).
  */
 #include <crisp_user.h>
+#include <crisp_netcfg.h>
 #include <sys/ioctl.h>
 
-#define NET_MAX 8
+#define NET_MAX CRISP_NETCFG_MAX
 
-typedef struct {
-    char ssid[64];
-    char key[64];
-} saved_net_t;
+typedef crisp_netcfg_net_t saved_net_t;
 
 typedef struct {
     const char *label;
@@ -35,121 +33,34 @@ static void path_join(char *out, size_t cap, const char *rel)
 
 static void ensure_dirs(void)
 {
-    char dir[512];
-    path_join(dir, sizeof(dir), "network");
-    crisp_config_mkdirs(dir);
+    crisp_netcfg_ensure();
 }
 
 static int get_boot_auto(void)
 {
-    static char path[512];
-    char autov[16];
-    path_join(path, sizeof(path), "network/interfaces");
-    autov[0] = '\0';
-    if (crisp_config_get(path, "auto", autov, sizeof(autov)) == 0 && autov[0])
-        return strcmp(autov, "up") == 0;
-    return 1;
+    return crisp_netcfg_get_auto();
 }
 
 static void set_boot_auto(int on)
 {
-    static char ipath[512], wpath[512];
-    char tmp[16];
-    path_join(ipath, sizeof(ipath), "network/interfaces");
-    path_join(wpath, sizeof(wpath), "network/wifi");
-    crisp_config_set(ipath, "auto", on ? "up" : "off");
-    if (crisp_config_get(wpath, "ssid", tmp, sizeof(tmp)) == 0)
-        crisp_config_set(wpath, "auto", on ? "join" : "off");
+    crisp_netcfg_set_auto(on);
     g_auto_join = on ? 1 : 0;
-}
-
-static void write_active_wifi(const char *ssid, const char *key)
-{
-    static char path[512], body[192];
-    path_join(path, sizeof(path), "network/wifi");
-    snprintf(body, sizeof(body),
-             "# BlueSCSI Wi-Fi (active network)\nssid=%s\nkey=%s\nauto=%s\n",
-             ssid ? ssid : "", key ? key : "",
-             g_auto_join ? "join" : "off");
-    crisp_config_write(path, body);
 }
 
 static void save_networks(void)
 {
-    static char path[512];
-    path_join(path, sizeof(path), "network/networks");
-    FILE *fp = fopen(path, "w");
-    if (!fp)
-        return;
-    fprintf(fp, "# saved Wi-Fi networks\ncount=%d\nactive=%d\nauto=%s\n",
-            g_nnets, g_active, g_auto_join ? "join" : "off");
-    for (int i = 0; i < g_nnets; i++) {
-        fprintf(fp, "ssid%d=%s\n", i, g_nets[i].ssid);
-        fprintf(fp, "key%d=%s\n", i, g_nets[i].key);
-    }
-    fclose(fp);
-    if (g_active >= 0 && g_active < g_nnets)
-        write_active_wifi(g_nets[g_active].ssid, g_nets[g_active].key);
-    else
-        write_active_wifi("", "");
+    crisp_netcfg_save(g_nets, g_nnets, g_active);
 }
 
 static int find_ssid(const char *ssid)
 {
-    for (int i = 0; i < g_nnets; i++) {
-        if (strcmp(g_nets[i].ssid, ssid) == 0)
-            return i;
-    }
-    return -1;
-}
-
-static void import_legacy_wifi(void)
-{
-    char path[512], ssid[64], key[64], autov[16];
-    path_join(path, sizeof(path), "network/wifi");
-    if (crisp_config_get(path, "ssid", ssid, sizeof(ssid)) != 0 || !ssid[0])
-        return;
-    crisp_config_get(path, "key", key, sizeof(key));
-    if (crisp_config_get(path, "auto", autov, sizeof(autov)) == 0)
-        g_auto_join = (strcmp(autov, "join") == 0);
-    if (find_ssid(ssid) < 0 && g_nnets < NET_MAX) {
-        strncpy(g_nets[g_nnets].ssid, ssid, sizeof(g_nets[0].ssid) - 1);
-        strncpy(g_nets[g_nnets].key, key, sizeof(g_nets[0].key) - 1);
-        g_active = g_nnets;
-        g_nnets++;
-    }
+    return crisp_netcfg_find(g_nets, g_nnets, ssid);
 }
 
 static void load_networks(void)
 {
-    char path[512], tmp[16];
-    memset(g_nets, 0, sizeof(g_nets));
-    g_nnets = 0;
-    g_active = -1;
     g_auto_join = get_boot_auto();
-    path_join(path, sizeof(path), "network/networks");
-    if (crisp_config_get(path, "count", tmp, sizeof(tmp)) == 0) {
-        int n = atoi(tmp);
-        if (n > NET_MAX)
-            n = NET_MAX;
-        for (int i = 0; i < n; i++) {
-            char ks[12], kk[12];
-            snprintf(ks, sizeof(ks), "ssid%d", i);
-            snprintf(kk, sizeof(kk), "key%d", i);
-            if (crisp_config_get(path, ks, g_nets[g_nnets].ssid,
-                                 sizeof(g_nets[0].ssid)) == 0 &&
-                g_nets[g_nnets].ssid[0]) {
-                crisp_config_get(path, kk, g_nets[g_nnets].key,
-                                 sizeof(g_nets[0].key));
-                g_nnets++;
-            }
-        }
-        if (crisp_config_get(path, "active", tmp, sizeof(tmp)) == 0)
-            g_active = atoi(tmp);
-    }
-    import_legacy_wifi();
-    if (g_active < 0 || g_active >= g_nnets)
-        g_active = g_nnets ? 0 : -1;
+    crisp_netcfg_load(g_nets, &g_nnets, &g_active);
 }
 
 /* ---- Clean, borderless lightweight terminal UI ---- */
@@ -335,64 +246,17 @@ static int simple_input(const char *title, const char *prompt,
 
 static int iface_connected(sys_netif_info_t *inf)
 {
-    memset(inf, 0, sizeof(*inf));
-    net_info(inf);
-    return inf->present && inf->ip != 0;
+    return crisp_netcfg_connected(inf);
 }
 
 static void status_line(char *out, size_t cap)
 {
-    sys_netif_info_t inf;
-    sys_wifi_ap_t w;
-    memset(&inf, 0, sizeof(inf));
-    net_info(&inf);
-    if (!inf.present) {
-        snprintf(out, cap, "no DaynaPORT");
-        return;
-    }
-    char ip[16];
-    net_format_ip(inf.ip, ip, sizeof(ip));
-    if (inf.wifi) {
-        memset(&w, 0, sizeof(w));
-        if (net_wifi_info(&w) == 0 && w.ssid[0])
-            snprintf(out, cap, "Wi-Fi %s  %s", w.ssid, inf.ip ? ip : "no IP");
-        else
-            snprintf(out, cap, "Wi-Fi idle  %s", inf.ip ? ip : "disconnected");
-    } else {
-        snprintf(out, cap, "Ethernet  %s", inf.ip ? ip : "disconnected");
-    }
+    crisp_netcfg_status_line(out, (int)cap);
 }
 
 static int bring_up(void)
 {
-    char iface[128], method[16];
-    char address[32], netmask[32], gateway[32], dns[32];
-    path_join(iface, sizeof(iface), "network/interfaces");
-    method[0] = '\0';
-    crisp_config_get(iface, "method", method, sizeof(method));
-    if (!method[0] || strcmp(method, "dhcp") == 0) {
-        ui_status_line("Requesting IP via DHCP...");
-        if (net_dhcp_start() != 0 || net_dhcp_wait(600) != 0) {
-            sys_netif_cfg_t down;
-            memset(&down, 0, sizeof(down));
-            down.up = 0;
-            net_cfg(&down);
-            return -1;
-        }
-        return 0;
-    }
-    sys_netif_cfg_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.up = 1;
-    crisp_config_get(iface, "address", address, sizeof(address));
-    crisp_config_get(iface, "netmask", netmask, sizeof(netmask));
-    crisp_config_get(iface, "gateway", gateway, sizeof(gateway));
-    crisp_config_get(iface, "dns", dns, sizeof(dns));
-    net_parse_ip(address, &cfg.ip);
-    net_parse_ip(netmask[0] ? netmask : "255.255.255.0", &cfg.netmask);
-    net_parse_ip(gateway, &cfg.gateway);
-    net_parse_ip(dns[0] ? dns : gateway, &cfg.dns);
-    return net_cfg(&cfg);
+    return crisp_netcfg_bring_up();
 }
 
 static uint16_t join_req_bsd16(const char *ssid, const char *key, uint8_t ch)
@@ -446,123 +310,38 @@ static void save_connect_log(const sys_netif_info_t *inf, const char *ssid,
     fclose(fp);
 }
 
-/* Undisturbed 6s handshake window, then check at 6s and 10s */
-static int wait_wifi_assoc(int attempt, int max_attempts)
-{
-    sys_wifi_ap_t w;
-    char msg[64];
-
-    for (int sec = 1; sec <= 6; sec++) {
-        snprintf(msg, sizeof(msg), "Attempt %d/%d: joining... (%ds)",
-                 attempt, max_attempts, sec);
-        ui_status_line(msg);
-        sleep_ticks(60);
-    }
-
-    for (int step = 0; step < 2; step++) {
-        if (step > 0) {
-            for (int s = 1; s <= 4; s++) {
-                snprintf(msg, sizeof(msg), "Attempt %d/%d: checking... (%ds)",
-                         attempt, max_attempts, 6 + s);
-                ui_status_line(msg);
-                sleep_ticks(60);
-            }
-        }
-        memset(&w, 0, sizeof(w));
-        if (net_wifi_info(&w) == 0 && w.ssid[0])
-            return 0;
-    }
-    return -1;
-}
-
 static int connect_saved_ch(int idx, uint8_t init_ch)
 {
+    sys_netif_info_t inf;
+    uint16_t bsd;
+
     if (idx < 0 || idx >= g_nnets)
         return -1;
-    sys_netif_info_t inf;
     memset(&inf, 0, sizeof(inf));
     net_info(&inf);
 
     ui_banner("Connecting", g_nets[idx].ssid);
-
-    uint8_t ch = init_ch;
-    uint16_t bsd = 0;
-    int attempts = 0;
-    int joined = inf.wifi ? 0 : 1;
-
-    if (inf.wifi) {
-        enum { MAX_TRIES = 5 };
-        for (int attempt = 1; attempt <= MAX_TRIES; attempt++) {
-            attempts = attempt;
-            if (attempt > 1) {
-                ui_status_line("Scanning before retry...");
-                static sys_wifi_ap_t raps[10];
-                memset(raps, 0, sizeof(raps));
-                int rn = net_wifi_scan(raps, 10);
-                for (int i = 0; i < rn; i++) {
-                    if (strcmp(raps[i].ssid, g_nets[idx].ssid) == 0) {
-                        ch = raps[i].channel;
-                        break;
-                    }
-                }
-            }
-
-            bsd = join_req_bsd16(g_nets[idx].ssid, g_nets[idx].key, ch);
-            ui_status_line("Sending join command...");
-            if (net_wifi_join_ch(g_nets[idx].ssid, g_nets[idx].key, ch) != 0) {
-                save_connect_log(&inf, g_nets[idx].ssid, strlen(g_nets[idx].key),
-                                 ch, bsd, attempts, 0, 0);
-                printf("\n\n  Join command failed (log: ~/crisp-network.log)\n");
-                ui_wait_key("Press any key...");
-                return -1;
-            }
-            if (wait_wifi_assoc(attempt, MAX_TRIES) == 0) {
-                joined = 1;
-                break;
-            }
-        }
-
-        if (!joined) {
-            static sys_netstats_t s;
-            memset(&s, 0, sizeof(s));
-            net_stats(&s, 0);
-            save_connect_log(&inf, g_nets[idx].ssid, strlen(g_nets[idx].key),
-                             ch, bsd, attempts, 0, 0);
-            printf("\n\n  Could not associate after %d attempts.\n", attempts);
-            printf("  SCSI: xf=%u out=%uB to=%u rst=%u st=0x%x\n",
-                   s.scsi_xfer_calls, s.scsi_bytes_out,
-                   s.scsi_phase_timeouts, s.scsi_bus_resets,
-                   s.dp_last_scsi_status);
-            puts("  Check password (Tab reveals it) or router channel.");
-            puts("  Log saved: ~/crisp-network.log");
-            ui_wait_key("Press any key...");
-            return -1;
-        }
-    }
-
-    g_active = idx;
-    save_networks();
-    if (bring_up() != 0) {
-        static sys_netstats_t s;
-        memset(&s, 0, sizeof(s));
-        net_stats(&s, 0);
+    bsd = join_req_bsd16(g_nets[idx].ssid, g_nets[idx].key, init_ch);
+    if (crisp_netcfg_connect(g_nets, idx, init_ch) != 0) {
         save_connect_log(&inf, g_nets[idx].ssid, strlen(g_nets[idx].key),
-                         ch, bsd, attempts, 1, 0);
-        printf("\n\n  DHCP failed (tx=%u/%u rx=%u to=%u rst=%u)\n",
-               s.dp_tx_frames, s.dp_tx_errors, s.dp_rx_frames,
-               s.scsi_phase_timeouts, s.scsi_bus_resets);
+                         init_ch, bsd, 5, 0, 0);
+        printf("\n\n  Could not connect (log: ~/crisp-network.log)\n");
         ui_wait_key("Press any key...");
         return -1;
     }
 
+    g_active = idx;
+    save_networks();
     memset(&inf, 0, sizeof(inf));
     net_info(&inf);
     save_connect_log(&inf, g_nets[idx].ssid, strlen(g_nets[idx].key),
-                     ch, bsd, attempts, 1, 1);
-    char ip[16], gw[16];
-    net_format_ip(inf.ip, ip, sizeof(ip));
-    net_format_ip(inf.gateway, gw, sizeof(gw));
-    printf("\n\n  Connected!  IP %s  GW %s\n", ip, gw);
+                     init_ch, bsd, 1, 1, 1);
+    {
+        char ip[16], gw[16];
+        net_format_ip(inf.ip, ip, sizeof(ip));
+        net_format_ip(inf.gateway, gw, sizeof(gw));
+        printf("\n\n  Connected!  IP %s  GW %s\n", ip, gw);
+    }
     ui_wait_key("Press any key...");
     return 0;
 }
@@ -574,20 +353,8 @@ static int connect_saved(int idx)
 
 static void add_or_update(const char *ssid, const char *key)
 {
-    int i = find_ssid(ssid);
-    if (i < 0) {
-        if (g_nnets >= NET_MAX) {
-            ui_notice("Saved networks", "Saved list is full");
-            return;
-        }
-        i = g_nnets++;
-    }
-    memset(&g_nets[i], 0, sizeof(g_nets[i]));
-    strncpy(g_nets[i].ssid, ssid, sizeof(g_nets[i].ssid) - 1);
-    if (key)
-        strncpy(g_nets[i].key, key, sizeof(g_nets[i].key) - 1);
-    g_active = i;
-    save_networks();
+    if (crisp_netcfg_add(g_nets, &g_nnets, &g_active, ssid, key) < 0)
+        ui_notice("Saved networks", "Saved list is full");
 }
 
 static __attribute__((noinline)) void menu_scan(void)
@@ -819,6 +586,7 @@ int main(int argc, char **argv)
     ensure_dirs();
     load_networks();
 
+    crisp_netcfg_set_progress(ui_status_line);
     ioctl(STDIN_FILENO, CRISP_TTY_RAW, 0);
     fputs("\x1b[?25l", stdout);
 
@@ -865,9 +633,7 @@ int main(int argc, char **argv)
                     ui_notice("Network", "Bring-up failed");
             }
         } else if (strcmp(opts[sel].label, "Disconnect") == 0) {
-            sys_netif_cfg_t cfg;
-            memset(&cfg, 0, sizeof(cfg));
-            net_cfg(&cfg);
+            crisp_netcfg_disconnect();
             ui_notice("Network", "Disconnected");
         } else if (strcmp(opts[sel].label, "Auto-connect on boot") == 0) {
             set_boot_auto(!boot_auto);

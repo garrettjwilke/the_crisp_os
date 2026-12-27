@@ -128,6 +128,10 @@ static ui_win_t   g_wins[UI_WIN_MAX];
 static uint8_t    g_order[UI_WIN_MAX];
 static uint8_t    g_order_n;
 static ui_timer_t g_timers[UI_TIMER_MAX];
+static int g_toast_win;
+static uint32_t g_toast_until;
+static char g_toast_title[32];
+static char g_toast_msg[48];
 
 typedef struct {
     ui_event_t q[UI_EV_QDEPTH];
@@ -312,6 +316,7 @@ static void win_view_screen(const ui_win_t *w, gfx_rect_t *out);
 static void expose_screen_rect(const gfx_rect_t *r);
 static void redraw_title_only(int win);
 static void win_paint_chrome_now(int win);
+static void toast_paint_locked(void);
 static void damage_win(ui_win_t *w);
 static ui_win_menus_t *win_menus(const ui_win_t *w);
 static int  win_menu_h(const ui_win_t *w);
@@ -1753,6 +1758,8 @@ static int pid_has_dirty(uint16_t pid)
 {
     int i;
     for (i = 0; i < UI_WIN_MAX; i++) {
+        if (g_toast_win > 0 && i + 1 == g_toast_win)
+            continue;
         if (g_wins[i].used && g_wins[i].pid == pid &&
             (g_wins[i].dirty_on || g_wins[i].chrome_dirty))
             return 1;
@@ -1764,6 +1771,12 @@ static void post_redraw(void)
 {
     ui_event_t ev;
     int i;
+
+    if (g_toast_win > 0) {
+        ui_win_t *tw = win_get(g_toast_win);
+        if (tw && (tw->dirty_on || tw->chrome_dirty))
+            toast_paint_locked();
+    }
 
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_REDRAW;
@@ -2200,6 +2213,8 @@ int ui_shutdown(void)
     g_implicit_cap = 0;
     g_active_win = 0;
     g_flash_win = 0;
+    g_toast_win = 0;
+    g_toast_until = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     cursor_enable(false);
     for (i = 0; i < UI_MENU_DEPTH_MAX; i++) {
@@ -2545,6 +2560,10 @@ int ui_win_destroy(int win)
     if (g_flash_win == win) g_flash_win = 0;
     cancel_win_timers(win);
     menu_free_win(win);
+    if (g_toast_win == win) {
+        g_toast_win = 0;
+        g_toast_until = 0;
+    }
     was_vis = !w->minimized;
     was_sys = (w->flags & UI_WF_SYS_CRITICAL) != 0;
     parent_id = w->parent;
@@ -4671,6 +4690,10 @@ static void handle_title_btn_action(int win, int btn, int16_t x, int16_t y)
         return;
 
     if (btn == BTN_CLOSE) {
+        if (g_toast_win == win) {
+            ui_win_destroy(win);
+            return;
+        }
         kmemset(&ev, 0, sizeof(ev));
         ev.type = UI_EV_CLOSE;
         ev.win = (uint16_t)win;
@@ -5871,6 +5894,11 @@ static void ui_pump_timers(void)
         g_flash_win = 0;
         redraw_title_only(fw);
     }
+    if (g_toast_win > 0 && g_toast_until && (int32_t)(now - g_toast_until) >= 0) {
+        int tw = g_toast_win;
+        g_toast_until = 0;
+        ui_win_destroy(tw);
+    }
     for (i = 0; i < UI_TIMER_MAX; i++) {
         if (g_timers[i].used && (int32_t)(now - g_timers[i].fire_tick) >= 0) {
             ui_event_t ev;
@@ -6086,6 +6114,10 @@ static void ui_drop_pid_windows(uint16_t pid)
         if (g_implicit_cap == win) g_implicit_cap = 0;
         if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
         if (g_flash_win == win) g_flash_win = 0;
+        if (g_toast_win == win) {
+            g_toast_win = 0;
+            g_toast_until = 0;
+        }
         cancel_win_timers(win);
         menu_free_win(win);
         win_damage_rect(w, &old_r);
@@ -6173,6 +6205,8 @@ void ui_proc_exit(uint16_t pid)
     }
     g_order_n = 0;
     g_menu_open = 0;
+    g_toast_win = 0;
+    g_toast_until = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
     kmemset(g_cli, 0, sizeof(g_cli));
     drag_erase_outline();
@@ -6712,6 +6746,75 @@ int ui_float_label_show(int cx, int bottom_y, const char *text)
 {
     ui_gui_lock();
     gfx_float_label_show(cx, bottom_y, text);
+    ui_gui_unlock();
+    return 0;
+}
+
+static void toast_paint_locked(void)
+{
+    ui_win_t *w;
+    gfx_rect_t c;
+    int saved;
+
+    if (g_toast_win <= 0)
+        return;
+    w = win_get(g_toast_win);
+    if (!w || !w->used) {
+        g_toast_win = 0;
+        return;
+    }
+    win_paint_chrome_now(g_toast_win);
+    win_view_screen(w, &c);
+    gfx_set_origin(c.x, c.y);
+    gfx_set_clip(&c);
+    gfx_fill_rect(0, 0, c.w, c.h, GFX_PAT_WHITE);
+    saved = gfx_get_font();
+    gfx_set_font(UI_FONT_HEADER);
+    gfx_draw_text(6, 4, g_toast_title[0] ? g_toast_title : "Notice", 0);
+    gfx_set_font(UI_FONT_BODY);
+    gfx_draw_text(6, 20, g_toast_msg, 0);
+    gfx_set_font(saved);
+    gfx_reset_clip();
+    gfx_set_origin(0, 0);
+    gfx_queue_present(w->x, w->y, w->w + 1, w->h + 1);
+    gfx_flush_present();
+    w->dirty_on = 0;
+    w->chrome_dirty = 0;
+}
+
+int ui_toast(const char *title, const char *msg)
+{
+    ui_win_desc_t d;
+    gfx_rect_t wa;
+    proc_t *cur = proc_current();
+    int win;
+
+    if (!g_active || !cur)
+        return -1;
+    if (g_toast_win > 0)
+        ui_win_destroy(g_toast_win);
+
+    kmemset(g_toast_title, 0, sizeof(g_toast_title));
+    kmemset(g_toast_msg, 0, sizeof(g_toast_msg));
+    if (title)
+        kstrncpy(g_toast_title, title, sizeof(g_toast_title) - 1);
+    if (msg)
+        kstrncpy(g_toast_msg, msg, sizeof(g_toast_msg) - 1);
+
+    ui_get_work_area(&wa);
+    kmemset(&d, 0, sizeof(d));
+    d.type = UI_WIN_TOAST;
+    d.w = 224;
+    d.h = 52;
+    d.x = (int16_t)(wa.x + wa.w - d.w - 10);
+    d.y = (int16_t)(wa.y + wa.h - d.h - 10);
+    win = ui_win_create(&d);
+    if (win < 0)
+        return -1;
+    g_toast_win = win;
+    g_toast_until = via_get_ticks() + 240U; /* ~4s at 60 Hz */
+    ui_gui_lock();
+    toast_paint_locked();
     ui_gui_unlock();
     return 0;
 }

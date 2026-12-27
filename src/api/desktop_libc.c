@@ -179,6 +179,7 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->panel_corner = CRISP_PANEL_TL;
     p->panel_indicator = 1;
     p->panel_hotkey = '/';
+    p->boot_desktop = 0;
     strcpy(p->theme_name, "Classic");
     snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", GFX_PAT_LTGRAY);
     snprintf(p->active_title_pat, sizeof(p->active_title_pat), "%d", GFX_PAT_WHITE);
@@ -717,6 +718,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     p->panel_hotkey = parse_int_key(path, "panel_hotkey", p->panel_hotkey);
     if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
         p->panel_hotkey = '/';
+    p->boot_desktop = parse_int_key(path, "boot_desktop", p->boot_desktop) ? 1 : 0;
     parse_str_key(path, "theme_name", p->theme_name, sizeof(p->theme_name));
     parse_str_key(path, "desktop_pat", p->desktop_pat, sizeof(p->desktop_pat));
     parse_str_key(path, "active_title_pat", p->active_title_pat, sizeof(p->active_title_pat));
@@ -731,7 +733,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[512];
-    char body[640];
+    char body[704];
 
     if (!p)
         return -1;
@@ -751,6 +753,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "panel_corner=%d\n"
              "panel_indicator=%d\n"
              "panel_hotkey=%d\n"
+             "boot_desktop=%d\n"
              "theme_name=%s\n"
              "desktop_pat=%s\n"
              "active_title_pat=%s\n"
@@ -763,6 +766,7 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              p->dock_autohide, p->dock_autohide_delay, p->dock_hide_on_max,
              p->title_side, p->title_dbl, p->mouse_speed,
              p->panel_corner, p->panel_indicator, p->panel_hotkey,
+             p->boot_desktop,
              p->theme_name, p->desktop_pat, p->active_title_pat,
              p->inactive_title_pat, p->slim_title_pat,
              p->body_font, p->header_font, p->chrome_font);

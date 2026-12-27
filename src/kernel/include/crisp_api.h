@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  18
+#define CRISP_API_VERSION  19
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -190,6 +190,7 @@
 #define API_GFX_TRUNCATE_TEXT   175
 #define API_UI_WIN_SET_UNSAVED  176
 #define API_UI_WIN_POWER_NOTIFY 177
+#define API_UI_TOAST            178
 
 /* Built-in font IDs (IDs 5..31 are loaded on demand from /etc/fonts/) */
 #define GFX_FONT_CHICAGO_12   0

@@ -48,7 +48,7 @@ make          # release: stripped, optimized HD00_the_crisp_os.hda
 make debug    # debug:   symbols, -Og, HD00_the_crisp_os_DEBUG.hda
 ```
 
-Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
+Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. Default boot is the login TTY. Settings → User can start the desktop at boot; `Cmd-Q` returns to the shell. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
 
 Headless testing (agents should start here):
 
@@ -68,12 +68,12 @@ DaynaPORT SCSI/Link is the shared path for Snow NAT and BlueSCSI v2 Wi-Fi. Setti
 **Snow**
 
 1. `make`, then open one of the `emu/*.snoww` workspaces (Ethernet is attached on SCSI ID 4).
-2. After login the shell runs `net up --auto` when `auto=up` in `~/.config/network/interfaces`.
-3. Check with `net`, `ping 10.0.0.1`, `nslookup example.com`, and `nc example.com 80`.
+2. After login the shell runs `net up --auto` when `auto=up` in `~/.config/network/interfaces`. If **Start desktop at boot** is on, the TTY is skipped and the desktop runs auto-connect after it paints, then toasts the result.
+3. Check with `net`, `ping 10.0.0.1`, `nslookup example.com`, and `nc example.com 80`. Settings → Network and `crisp-network` can scan, join, save, disconnect, and reconnect.
 4. Snow NAT answers ICMP on the gateway `10.0.0.1`. Use that as the emulator ping target.
 
 **BlueSCSI v2**
 
 1. Use DaynaPORT/network firmware. Put the network SCSI ID on a free slot that does not collide with the ID 0 / ID 2 disks.
-2. Join Wi-Fi in `bluescsi.ini` (`WiFiSSID` / password) or from the Mac with `crisp-network` (scan, saved networks, add/delete). `net wifi scan` / `net wifi join` still work. Active join is saved in `~/.config/network/wifi`; the saved list is `~/.config/network/networks`.
+2. Join Wi-Fi in `bluescsi.ini` (`WiFiSSID` / password) or from the Mac with Settings → Network or `crisp-network` (scan, saved networks, add/delete, disconnect/reconnect). `net wifi scan` / `net wifi join` still work. Active join is saved in `~/.config/network/wifi`; the saved list is `~/.config/network/networks`.
 3. `net up`, then `ping` the LAN gateway or an internet host. `crisp-hwtest --all` records PASS/FAIL/SKIP, including Wi-Fi association on BlueSCSI and SKIP in Snow.

@@ -2,11 +2,10 @@
  * /bin/settings — sidebar System Settings for the crisp desktop
  */
 #include "pat_editor.h"
+#include "net_page.h"
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
-#include <crisp_config.h>
-#include <crisp_net.h>
 #include <crisp_help.h>
 #include <gen_icons.h>
 #include <stdio.h>
@@ -450,6 +449,10 @@ static void draw_page(const gfx_rect_t *page)
         r.h = 16;
         ui_w_textfield_draw(&r, &g_user_tf);
         gfx_draw_text(page->x, page->y + y + 22, "Saved to /home/.crisp_user");
+        y += 46;
+        draw_check(page->x, page->y + y, "Start desktop at boot", g_prefs.boot_desktop);
+        y += 18;
+        gfx_draw_text(page->x, page->y + y, "Takes effect on next boot.");
         break;
     case PG_TIME:
         gfx_draw_header(page->x, page->y + y, "Date & Time");
@@ -504,55 +507,9 @@ static void draw_page(const gfx_rect_t *page)
         gfx_draw_text(page->x, page->y + y, line);
         break;
     }
-    default: {
-        char path[512], wpath[512];
-        char method[24], addr[24], autov[16], ssid[32], ip[20];
-        int auto_on = 1;
-        sys_netif_info_t ni;
-        gfx_draw_header(page->x, page->y + y, "Network");
-        y += g_m.header_font_h + 8;
-        crisp_config_path("network/interfaces", path, sizeof(path));
-        crisp_config_path("network/wifi", wpath, sizeof(wpath));
-        method[0] = addr[0] = autov[0] = ssid[0] = '\0';
-        crisp_config_get(path, "method", method, sizeof(method));
-        crisp_config_get(path, "address", addr, sizeof(addr));
-        if (crisp_config_get(path, "auto", autov, sizeof(autov)) == 0 && autov[0])
-            auto_on = (strcmp(autov, "up") == 0);
-        crisp_config_get(wpath, "ssid", ssid, sizeof(ssid));
-        draw_check(page->x, page->y + y, "Auto-connect on boot", auto_on);
-        y += 20;
-        snprintf(line, sizeof(line), "Method: %s", method[0] ? method : "dhcp");
-        gfx_draw_text(page->x, page->y + y, line);
-        y += 15;
-        if (ssid[0]) {
-            snprintf(line, sizeof(line), "Wi-Fi: %s", ssid);
-            gfx_draw_text(page->x, page->y + y, line);
-            y += 15;
-        } else if (addr[0]) {
-            snprintf(line, sizeof(line), "Saved IP: %s", addr);
-            gfx_draw_text(page->x, page->y + y, line);
-            y += 15;
-        }
-        memset(&ni, 0, sizeof(ni));
-        if (net_info(&ni) == 0) {
-            snprintf(line, sizeof(line), "Link: %s  (%s)",
-                     ni.present ? (ni.link ? "up" : "down") : "none",
-                     ni.up ? "iface up" : "iface down");
-            gfx_draw_text(page->x, page->y + y, line);
-            y += 15;
-            net_format_ip(ni.ip, ip, sizeof(ip));
-            snprintf(line, sizeof(line), "Live IP: %s", ni.ip ? ip : "(none)");
-            gfx_draw_text(page->x, page->y + y, line);
-            y += 15;
-            snprintf(line, sizeof(line), "DHCP: %s", ni.dhcp ? "bound" : "no");
-            gfx_draw_text(page->x, page->y + y, line);
-        } else {
-            gfx_draw_text(page->x, page->y + y, "Live status unavailable");
-        }
-        y += 18;
-        gfx_draw_text(page->x, page->y + y, "Config: ~/.config/network/");
+    default:
+        settings_net_draw(page);
         break;
-    }
     }
 }
 
@@ -815,6 +772,15 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             return 1;
         }
         return 0;
+    case PG_USER: {
+        int cy = page->y + 4 + g_m.header_font_h + 8 + 16 + 22 + 8;
+        if (y >= cy && y < cy + 16 && x >= page->x && x < page->x + page->w) {
+            g_prefs.boot_desktop = !g_prefs.boot_desktop;
+            save_prefs();
+            return 1;
+        }
+        return 0;
+    }
     case PG_MOUSE:
         y0 = 4 + g_m.header_font_h + 8;
         i = hit_radio_col(page, x, y, y0, 4, 18);
@@ -844,24 +810,10 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             crisp_beep();
         return 0;
     }
-    case PG_NET: {
-        int cy = page->y + 4 + g_m.header_font_h + 8;
-        if (y >= cy && y < cy + 16 && x >= page->x && x < page->x + page->w) {
-            char path[512], wpath[512], autov[16];
-            int auto_on = 1;
-            crisp_config_path("network/interfaces", path, sizeof(path));
-            crisp_config_path("network/wifi", wpath, sizeof(wpath));
-            autov[0] = '\0';
-            if (crisp_config_get(path, "auto", autov, sizeof(autov)) == 0 && autov[0])
-                auto_on = (strcmp(autov, "up") == 0);
-            auto_on = !auto_on;
-            crisp_config_set(path, "auto", auto_on ? "up" : "off");
-            if (crisp_config_get(wpath, "ssid", autov, sizeof(autov)) == 0)
-                crisp_config_set(wpath, "auto", auto_on ? "join" : "off");
-            return 1;
-        }
+    case PG_NET:
+        (void)x;
+        (void)y;
         return 0;
-    }
     default:
         return 0;
     }
@@ -906,6 +858,7 @@ int main(int argc, char **argv)
     if (g_npanel_pins < 0)
         g_npanel_pins = 0;
     load_user();
+    settings_net_init();
     now = time(NULL);
     if (localtime(&now))
         g_tm = *localtime(&now);
@@ -925,10 +878,14 @@ int main(int argc, char **argv)
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_SETTINGS;
-    d.w = 340;
-    d.h = 260;
-    d.x = (int16_t)(wa.x + 20);
-    d.y = (int16_t)(wa.y + 16);
+    d.w = 440;
+    d.h = 300;
+    if (d.w > wa.w - 12)
+        d.w = (int16_t)(wa.w - 12);
+    if (d.h > wa.h - 12)
+        d.h = (int16_t)(wa.h - 12);
+    d.x = (int16_t)(wa.x + 12);
+    d.y = (int16_t)(wa.y + 8);
     d.title = "Settings";
     g_win = ui_win_create(&d);
     if (g_win < 0) {
@@ -983,6 +940,12 @@ int main(int argc, char **argv)
                               (int16_t)(page.w - 8), 16 };
             if (ui_w_textfield_event(&tf, &g_user_tf, &ev)) {
                 save_user();
+                ui_win_invalidate(g_win, 0);
+                continue;
+            }
+        }
+        if (g_sb.selected == PG_NET && ev.win == (uint16_t)g_win) {
+            if (settings_net_event(&page, &ev)) {
                 ui_win_invalidate(g_win, 0);
                 continue;
             }

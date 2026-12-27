@@ -205,6 +205,7 @@ int      ui_outline_show(int win, const gfx_rect_t *r);
 void     ui_outline_hide(void);
 int      ui_float_label_show(int cx, int bottom_y, const char *text);
 void     ui_float_label_hide(void);
+int      ui_toast(const char *title, const char *msg);
 int      rt_copy_selection(rt_doc_t *doc);
 int      rt_handle_key(const rt_key_req_t *req);
 int      rt_search(rt_doc_t *doc, const char *needle);
