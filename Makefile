@@ -536,7 +536,7 @@ $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildca
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-book crisp-wiki make,$*),32768,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-book crisp-wiki crisp-share make,$*),32768,8192)
 
 # ---- Third-party ports (ports/<name>/ -> HD10:/apps/bin) ----
 

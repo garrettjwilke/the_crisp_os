@@ -70,6 +70,8 @@ static void launch_filter(void)
 
 static void launch_sync_query(void)
 {
+    if (strcmp(g_query, g_tf_buf) == 0)
+        return;
     strncpy(g_query, g_tf_buf, LAUNCH_QMAX);
     g_query[LAUNCH_QMAX] = '\0';
     g_qlen = (int)strlen(g_query);
@@ -256,7 +258,7 @@ void launch_event(const ui_event_t *ev)
             }
             return;
         }
-        if (ev->key == UI_KEY_ENTER) {
+        if (ev->key == UI_KEY_ENTER || ev->key == '\r' || ev->key == '\n') {
             launch_activate();
             return;
         }
