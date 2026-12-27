@@ -756,7 +756,7 @@ void gfx_dim_rect(int x, int y, int w, int h)
         return;
     x += g_ox;
     y += g_oy;
-    extent_touch(x - g_ox, y - g_oy, w, h);
+    /* Dim is a veil, not content. Screen-space pieces must not grow overflow. */
     if (!clip_span(&x, &y, &w, &h))
         return;
     if (!g_back)

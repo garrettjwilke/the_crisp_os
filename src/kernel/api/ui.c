@@ -3595,8 +3595,10 @@ void ui_win_end_draw(void)
     int keep_dirty = 0;
     ui_win_t *w = win_get(g_draw_win);
 
-    /* Apply API-wide dim veil if blocked by a critical modal, then present */
+    /* Apply API-wide dim veil if blocked by a critical modal, then present.
+     * Origin is screen-space here, so keep this out of content extent. */
     if (dimmed) {
+        gfx_extent_enable(0);
         gfx_set_origin(0, 0);
         for (p = 0; p < g_piece_n; p++) {
             gfx_set_clip(&g_pieces[p]);
