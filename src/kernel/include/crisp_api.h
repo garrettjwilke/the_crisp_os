@@ -346,7 +346,7 @@ typedef struct {
 #define UI_WF_FULLSCREEN_BTN  (1UL << 21) /* title-bar Fullscreen button; required to enter fullscreen */
 #define UI_WF_START_MAXIMIZED (1UL << 22) /* create already maximized; stripped before first paint */
 #define UI_WF_START_FULLSCREEN (1UL << 23) /* create already fullscreen; stripped before first paint */
-#define UI_WF_HUD             (1UL << 24) /* always-on-top desktop chrome, such as the corner nub */
+#define UI_WF_HUD             (1UL << 24) /* always-on-top desktop chrome */
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1

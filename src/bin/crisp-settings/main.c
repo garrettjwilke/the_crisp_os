@@ -47,7 +47,7 @@ static ui_sidebar_item_t g_all_items[PG_COUNT + EXT_PAGE_MAX];
 static int g_total_pages;
 
 static const char *const g_corner_names[] = {
-    "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right", "Disabled"
+    "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right"
 };
 
 static int g_win;
@@ -403,7 +403,7 @@ static void draw_page(const gfx_rect_t *page)
         int corner = g_prefs.panel_corner;
         char hk[20];
 
-        if (corner < 0 || corner > CRISP_PANEL_OFF)
+        if (corner < CRISP_PANEL_TL || corner > CRISP_PANEL_BR)
             corner = CRISP_PANEL_TL;
         gfx_draw_header(page->x, page->y + y, "Status Panel");
         y += g_m.header_font_h + 4;
@@ -425,19 +425,6 @@ static void draw_page(const gfx_rect_t *page)
         r.h = 16;
         ui_draw_button(&r, hk, g_capturing_key ? UI_BUTTON_PRESSED : 0);
         y += 21;
-
-        draw_check(page->x, page->y + y, "Show corner nub", g_prefs.panel_indicator);
-        y += 18;
-
-        {
-            int col2 = page->x + page->w / 2;
-            int sz = (g_prefs.panel_indicator_size == CRISP_PANEL_NUB_SMALL)
-                ? CRISP_PANEL_NUB_SMALL
-                : CRISP_PANEL_NUB_BIG;
-            draw_radio(page->x, page->y + y, "Big (16x16)", CRISP_PANEL_NUB_BIG, (int16_t)sz);
-            draw_radio(col2, page->y + y, "Small (8x8)", CRISP_PANEL_NUB_SMALL, (int16_t)sz);
-        }
-        y += 18;
 
         gfx_draw_bold(page->x, page->y + y, "Pinned Quick Settings");
         y += 15;
@@ -761,7 +748,10 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         br.w = 112;
         br.h = 16;
         if (gfx_rect_contains(&br, x, y)) {
-            g_prefs.panel_corner = (g_prefs.panel_corner + 1) % (CRISP_PANEL_OFF + 1);
+            int corner = g_prefs.panel_corner;
+            if (corner < CRISP_PANEL_TL || corner > CRISP_PANEL_BR)
+                corner = CRISP_PANEL_TL;
+            g_prefs.panel_corner = (corner + 1) % (CRISP_PANEL_BR + 1);
             save_prefs();
             return 1;
         }
@@ -771,24 +761,7 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             g_capturing_key = 1;
             return 1;
         }
-        py += 21;
-        if (y >= py && y < py + 14 && x >= page->x && x < page->x + page->w) {
-            g_prefs.panel_indicator = !g_prefs.panel_indicator;
-            save_prefs();
-            return 1;
-        }
-        py += 18;
-        if (y >= py && y < py + 14 && x >= page->x && x < page->x + page->w) {
-            int col2 = page->x + page->w / 2;
-            int want = (x >= col2) ? CRISP_PANEL_NUB_SMALL : CRISP_PANEL_NUB_BIG;
-            if (g_prefs.panel_indicator_size != want) {
-                g_prefs.panel_indicator_size = want;
-                save_prefs();
-                return 1;
-            }
-            return 0;
-        }
-        py += 18 + 15;
+        py += 21 + 15;
         for (i = 0; i < ncat; i++) {
             int ry = py + i * 15;
             if (y >= ry && y < ry + 14 && x >= page->x && x < page->x + page->w) {

@@ -10,6 +10,9 @@
 #define DOCK_GAP        2
 #define DOCK_SEP_W      7
 #define DOCK_EDIT_W     12
+#define DOCK_PANEL_SZ   8
+#define DOCK_PANEL_PAD  2
+#define DOCK_PANEL_H    (DOCK_PANEL_SZ + DOCK_PANEL_PAD * 2)
 #define DOCK_PICK_ROWS  8
 #define DOCK_PICK_MAX   CRISP_APP_MAX
 #define DOCK_POLL_MS    120
@@ -17,6 +20,7 @@
 #define HOT_NONE        (-1)
 #define HOT_APPS        (-2)
 #define HOT_EDIT        (-3)
+#define HOT_PANEL       (-4)
 
 static dock_ent_t g_ents[CRISP_DOCK_MAX + 8];
 static int g_nents;
@@ -699,25 +703,49 @@ static void slot_rect(int i, gfx_rect_t *r)
     r->h = (int16_t)(cell.h + 4);
 }
 
-static void tiny_edit_rect(gfx_rect_t *r)
+static int edit_col_x(void)
 {
-    gfx_rect_t row;
-    int x;
-
-    if (g_prefs.dock_edit_side == 0) {
-        x = strip_x0() + DOCK_PAD;
-    } else {
+    if (g_prefs.dock_edit_side == 0)
+        return strip_x0() + DOCK_PAD;
+    {
         int n = slot_count();
         int cell = cell_span();
         int apps_w = n * cell + (n - 1) * DOCK_GAP;
-        x = strip_x0() + DOCK_PAD + cell + DOCK_SEP_W + apps_w + DOCK_SEP_W;
+        return strip_x0() + DOCK_PAD + cell + DOCK_SEP_W + apps_w + DOCK_SEP_W;
     }
+}
+
+static void tiny_panel_rect(gfx_rect_t *r)
+{
+    gfx_rect_t row;
+    int top = 3;
+    int h = DOCK_PANEL_H;
 
     icon_row_rect(&row);
-    r->x = (int16_t)x;
-    r->y = (int16_t)(row.y + 3);
+    /* Compact 16px docks cannot fit a 12px hover box plus the Edit dots. */
+    if (row.h < top + h + 1 + 10 + 2) {
+        top = 1;
+        h = DOCK_PANEL_SZ + 2;
+    }
+    r->x = (int16_t)edit_col_x();
+    r->y = (int16_t)(row.y + top);
     r->w = DOCK_EDIT_W;
-    r->h = (int16_t)(row.h - 6);
+    r->h = (int16_t)h;
+}
+
+static void tiny_edit_rect(gfx_rect_t *r)
+{
+    gfx_rect_t row;
+    gfx_rect_t panel;
+
+    tiny_panel_rect(&panel);
+    icon_row_rect(&row);
+    r->x = panel.x;
+    r->y = (int16_t)(panel.y + panel.h + 1);
+    r->w = DOCK_EDIT_W;
+    r->h = (int16_t)(row.y + row.h - 2 - r->y);
+    if (r->h < 8)
+        r->h = 8;
 }
 
 static void add_row_rect(int i, gfx_rect_t *r)
@@ -751,6 +779,22 @@ static void draw_tiny_edit_glyph(const gfx_rect_t *r)
     }
 }
 
+static void draw_tiny_panel_glyph(const gfx_rect_t *r)
+{
+    gfx_rect_t box;
+    int x = r->x + (r->w - DOCK_PANEL_SZ) / 2;
+    int y = r->y + (r->h - DOCK_PANEL_SZ) / 2;
+
+    box.x = (int16_t)x;
+    box.y = (int16_t)y;
+    box.w = DOCK_PANEL_SZ;
+    box.h = DOCK_PANEL_SZ;
+    gfx_frame_rect(&box);
+    gfx_hline(x + 2, y + 2, 4);
+    gfx_hline(x + 2, y + 4, 4);
+    gfx_hline(x + 2, y + 6, 3);
+}
+
 static void invalidate_dock(void)
 {
     if (g_dock > 0 && !g_dock_hidden)
@@ -767,6 +811,10 @@ static int hot_rect(int h, gfx_rect_t *r)
         tiny_edit_rect(r);
         return 1;
     }
+    if (h == HOT_PANEL) {
+        tiny_panel_rect(r);
+        return 1;
+    }
     if (h >= 0 && h < g_nents) {
         slot_rect(h, r);
         return 1;
@@ -780,6 +828,8 @@ static const char *hot_name(int h)
         return "All Apps";
     if (h == HOT_EDIT)
         return "Edit Dock";
+    if (h == HOT_PANEL)
+        return "Status Panel";
     if (h >= 0 && h < g_nents)
         return g_ents[h].name;
     return NULL;
@@ -1010,13 +1060,18 @@ void dock_draw(void)
         gfx_frame_rect(&icons);
 
         if (!g_edit) {
-            gfx_rect_t ac, as, er;
+            gfx_rect_t ac, as, er, pr;
             int sep1_x, sep2_x;
             all_apps_cell_rect(&ac);
             all_apps_slot_rect(&as);
             gfx_draw_icon_size(ac.x, ac.y, ui_app_icon("apps"), icon);
             if (g_hot == HOT_APPS || g_held == HOT_APPS || apps_popup_is_apps_mode())
                 gfx_invert_rect(&as);
+
+            tiny_panel_rect(&pr);
+            draw_tiny_panel_glyph(&pr);
+            if (g_hot == HOT_PANEL || g_held == HOT_PANEL || panel_is_open())
+                gfx_invert_rect(&pr);
 
             tiny_edit_rect(&er);
             draw_tiny_edit_glyph(&er);
@@ -1081,6 +1136,9 @@ static int hit_slot(int x, int y)
         all_apps_slot_rect(&r);
         if (gfx_rect_contains(&r, x, y))
             return HOT_APPS;
+        tiny_panel_rect(&r);
+        if (gfx_rect_contains(&r, x, y))
+            return HOT_PANEL;
         tiny_edit_rect(&r);
         if (gfx_rect_contains(&r, x, y))
             return HOT_EDIT;
@@ -1377,6 +1435,12 @@ void dock_event(const ui_event_t *ev)
     if (ev->type == UI_EV_MOUSE_DOWN) {
         if (hit == HOT_EDIT) {
             edit_enter();
+            return;
+        }
+        if (hit == HOT_PANEL) {
+            ui_float_label_hide();
+            panel_toggle();
+            invalidate_dock();
             return;
         }
         if (hit == HOT_APPS) {

@@ -4,7 +4,8 @@ bugs found in current implementation or new things we need:
 - [ ] connecting to wifi on actual hardware requires disconnect then connect and it works
 - [ ] remove "reconnect" from wifi settings
 - [ ] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
-- [ ] the corner panel thing is bad UX...it covers up apps in use...need to find a better way
+- [x] the corner panel thing is bad UX...it covers up apps in use...need to find a better way
+
 
 new stuff needed:
 - [ ] a way for the agent to move mouse and click things with commands

@@ -5137,7 +5137,7 @@ void ui_post_key(uint16_t key)
         return;
 
     /* Cmd-Q quits the focused app. Desktop chrome keeps the shortcut unused
-     * so the corner panel can own leaving the desktop. */
+     * so the Status Panel can own leaving the desktop. */
     {
         uint16_t mods = kbd_mods();
         uint16_t k = key;

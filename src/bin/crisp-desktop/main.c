@@ -263,12 +263,8 @@ void desk_prefs_reload(int apply_theme)
     }
     if (g_desk > 0 &&
         (old.wallpaper != g_prefs.wallpaper ||
-         strcmp(old.desktop_pat, g_prefs.desktop_pat) != 0 ||
-         old.panel_corner != g_prefs.panel_corner ||
-         old.panel_indicator != g_prefs.panel_indicator ||
-         old.panel_indicator_size != g_prefs.panel_indicator_size)) {
+         strcmp(old.desktop_pat, g_prefs.desktop_pat) != 0)) {
         ui_win_invalidate(g_desk, 0);
-        panel_nub_sync();
     }
     if (g_dock > 0 && !dock_is_hidden() &&
         old.dock_edit_side != g_prefs.dock_edit_side) {
@@ -380,11 +376,6 @@ void desk_event(const ui_event_t *ev)
     }
     if (ev->type != UI_EV_MOUSE_DOWN && ev->type != UI_EV_DOUBLE_CLICK)
         return;
-    if (ev->type == UI_EV_MOUSE_DOWN && ui_win_content(g_desk, &c) == 0 &&
-        panel_hit_indicator(&c, ev->x, ev->y)) {
-        panel_toggle();
-        return;
-    }
     hit = desk_hit_icon(ev->x, ev->y);
     if (ev->type == UI_EV_MOUSE_DOWN) {
         int mod = (ev->mods & (UI_MOD_SHIFT | UI_MOD_CMD)) != 0;
@@ -430,8 +421,6 @@ static void draw_all(void)
             launch_draw();
         else if (ids[i] == g_panel)
             panel_draw();
-        else if (ids[i] == g_nub)
-            panel_nub_draw();
     }
 }
 
@@ -654,7 +643,6 @@ int main(int argc, char **argv)
         return 1;
     }
     dock_create();
-    panel_nub_sync();
     ui_hotkey_register(' ', UI_MOD_CMD);
     ui_hotkey_register(' ', UI_MOD_CTRL);
     ui_hotkey_register(' ', UI_MOD_CMD | UI_MOD_CTRL);
@@ -721,10 +709,6 @@ int main(int argc, char **argv)
             dock_event(&ev);
             continue;
         }
-        if (ev.win == (uint16_t)g_nub) {
-            panel_nub_event(&ev);
-            continue;
-        }
         if (ev.win == (uint16_t)g_desk)
             desk_event(&ev);
     }
@@ -732,7 +716,6 @@ int main(int argc, char **argv)
     apps_popup_close();
     ui_float_label_hide();
     panel_close();
-    panel_nub_close();
     launch_close();
     /* Leaving the desktop: close open GUI apps so none remain orphaned on console */
     {

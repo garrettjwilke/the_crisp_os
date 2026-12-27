@@ -10,5 +10,5 @@
   `ssh-keygen` (writes `/home/.ssh/id_ed25519` and `.pub`)
 
 - **Connect in from another computer**:
-  Manage `sshd` (Start / Stop / Restart, Automatic vs Manual startup, port, password login) in **Settings -> SSH** or from the Corner Status Panel.
+  Manage `sshd` (Start / Stop / Restart, Automatic vs Manual startup, port, password login) in **Settings -> SSH** or from the Status Panel.
   Set a login password with `sshd --set-password`, or add your public key to `/home/.ssh/authorized_keys`.
