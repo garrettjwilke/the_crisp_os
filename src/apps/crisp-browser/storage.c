@@ -217,13 +217,7 @@ int prefs_save(const struct nugsurf_prefs *p)
              "bm_open=%d\n"
              "bm_w=%d\n"
              "sb_mode=%d\n"
-             "maximized=%d\n"
-             "win_x=%d\n"
-             "win_y=%d\n"
-             "win_w=%d\n"
-             "win_h=%d\n"
              "show_alt_text=%d\n"
-             "max_mode=%d\n"
              "proxy_mode=%d\n"
              "proxy_last_mode=%d\n"
              "proxy_host=%s\n"
@@ -234,10 +228,8 @@ int prefs_save(const struct nugsurf_prefs *p)
              p->img_placeholders, p->img_max_h, p->restore_tabs,
              p->save_tabs_on_quit, p->session_save_all, p->prompt_save_sess,
              p->prompt_restore_tabs, p->remember_win, p->remember_sb,
-             p->bm_open, p->bm_w, p->sb_mode, p->maximized,
-             p->win_x, p->win_y, p->win_w, p->win_h,
+             p->bm_open, p->bm_w, p->sb_mode,
              g_br.show_alt_text ? 1 : 0,
-             g_br.max_mode ? 1 : 0,
              g_br.proxy_mode, g_br.proxy_last_mode,
              g_br.proxy_host, g_br.proxy_port,
              g_br.proxy_bypass_local ? 1 : 0);

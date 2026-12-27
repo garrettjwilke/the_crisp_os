@@ -24,6 +24,9 @@ static int        g_pq_n;
 static gfx_rect_t g_clip;
 static gfx_rect_t g_clip_stack[GFX_CLIP_STACK_MAX];
 static int        g_clip_sp;
+#define GFX_PROTECT_MAX 8
+static gfx_rect_t g_protect[GFX_PROTECT_MAX];
+static int        g_protect_n;
 static int        g_ox;
 static int        g_oy;
 static int        g_font_id = UI_FONT_BODY;
@@ -453,6 +456,102 @@ void gfx_reset_clip(void)
     g_clip.h = (int16_t)g_fb.height;
 }
 
+void gfx_protect_clear(void)
+{
+    g_protect_n = 0;
+}
+
+void gfx_protect_add(const gfx_rect_t *r)
+{
+    if (!r || r->w <= 0 || r->h <= 0 || g_protect_n >= GFX_PROTECT_MAX)
+        return;
+    g_protect[g_protect_n++] = *r;
+}
+
+static int gfx_rect_subtract(const gfx_rect_t *a, const gfx_rect_t *b, gfx_rect_t *out)
+{
+    gfx_rect_t hit;
+    int n = 0;
+    int ax1 = a->x + a->w;
+    int ay1 = a->y + a->h;
+    int bx0 = b->x;
+    int by0 = b->y;
+    int bx1 = b->x + b->w;
+    int by1 = b->y + b->h;
+    int hx0, hy0, hx1, hy1;
+
+    hx0 = a->x > bx0 ? a->x : bx0;
+    hy0 = a->y > by0 ? a->y : by0;
+    hx1 = ax1 < bx1 ? ax1 : bx1;
+    hy1 = ay1 < by1 ? ay1 : by1;
+    if (hx0 >= hx1 || hy0 >= hy1) {
+        out[0] = *a;
+        return 1;
+    }
+    hit.x = (int16_t)hx0;
+    hit.y = (int16_t)hy0;
+    hit.w = (int16_t)(hx1 - hx0);
+    hit.h = (int16_t)(hy1 - hy0);
+    if (hit.y > a->y) {
+        out[n].x = a->x;
+        out[n].y = a->y;
+        out[n].w = a->w;
+        out[n].h = (int16_t)(hit.y - a->y);
+        n++;
+    }
+    if (hit.y + hit.h < ay1) {
+        out[n].x = a->x;
+        out[n].y = (int16_t)(hit.y + hit.h);
+        out[n].w = a->w;
+        out[n].h = (int16_t)(ay1 - (hit.y + hit.h));
+        n++;
+    }
+    if (hit.x > a->x) {
+        out[n].x = a->x;
+        out[n].y = hit.y;
+        out[n].w = (int16_t)(hit.x - a->x);
+        out[n].h = hit.h;
+        n++;
+    }
+    if (hit.x + hit.w < ax1) {
+        out[n].x = (int16_t)(hit.x + hit.w);
+        out[n].y = hit.y;
+        out[n].w = (int16_t)(ax1 - (hit.x + hit.w));
+        out[n].h = hit.h;
+        n++;
+    }
+    return n;
+}
+
+static int gfx_unprotected_pieces(const gfx_rect_t *in, gfx_rect_t *out, int max)
+{
+    gfx_rect_t cur[16];
+    gfx_rect_t next[16];
+    int n = 1;
+    int i, p, k;
+
+    if (!in || in->w <= 0 || in->h <= 0 || max <= 0)
+        return 0;
+    cur[0] = *in;
+    for (i = 0; i < g_protect_n && n > 0; i++) {
+        int m = 0;
+        for (p = 0; p < n; p++) {
+            gfx_rect_t parts[4];
+            int c = gfx_rect_subtract(&cur[p], &g_protect[i], parts);
+            for (k = 0; k < c && m < 16; k++)
+                next[m++] = parts[k];
+        }
+        n = m;
+        for (p = 0; p < n; p++)
+            cur[p] = next[p];
+    }
+    if (n > max)
+        n = max;
+    for (p = 0; p < n; p++)
+        out[p] = cur[p];
+    return n;
+}
+
 void gfx_set_clip(const gfx_rect_t *r)
 {
     if (!r) {
@@ -767,27 +866,15 @@ void gfx_dim_rect(int x, int y, int w, int h)
         cursor_unshield(sh);
 }
 
-void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
+static void gfx_scroll_clipped(int x, int y, int w, int h, int dx, int dy)
 {
-    int x, y, w, h;
     int cw, ch;
     int sy0, dy0, step, row;
     int sh = 0;
     uint8_t *base = draw_base();
 
-    if (!base || !r || r->w <= 0 || r->h <= 0)
+    if (!base || w <= 0 || h <= 0)
         return;
-    if (dx == 0 && dy == 0)
-        return;
-    x = r->x + g_ox;
-    y = r->y + g_oy;
-    w = r->w;
-    h = r->h;
-    extent_touch(r->x, r->y, r->w, r->h);
-    if (!clip_span(&x, &y, &w, &h))
-        return;
-    dirty_touch(x, y, w, h);
-
     cw = w - (dx < 0 ? -dx : dx);
     ch = h - (dy < 0 ? -dy : dy);
     if (cw <= 0 || ch <= 0)
@@ -842,6 +929,39 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
 
     if (!g_back)
         cursor_unshield(sh);
+}
+
+void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
+{
+    int x, y, w, h;
+    gfx_rect_t clipped;
+    gfx_rect_t pieces[16];
+    int n, i;
+
+    if (!r || r->w <= 0 || r->h <= 0)
+        return;
+    if (dx == 0 && dy == 0)
+        return;
+    x = r->x + g_ox;
+    y = r->y + g_oy;
+    w = r->w;
+    h = r->h;
+    extent_touch(r->x, r->y, r->w, r->h);
+    if (!clip_span(&x, &y, &w, &h))
+        return;
+    dirty_touch(x, y, w, h);
+
+    clipped.x = (int16_t)x;
+    clipped.y = (int16_t)y;
+    clipped.w = (int16_t)w;
+    clipped.h = (int16_t)h;
+    if (g_protect_n <= 0) {
+        gfx_scroll_clipped(x, y, w, h, dx, dy);
+        return;
+    }
+    n = gfx_unprotected_pieces(&clipped, pieces, 16);
+    for (i = 0; i < n; i++)
+        gfx_scroll_clipped(pieces[i].x, pieces[i].y, pieces[i].w, pieces[i].h, dx, dy);
 }
 
 int gfx_bitblt(const gfx_bitblt_req_t *req)
@@ -909,18 +1029,44 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
     if (!g_back)
         sh = cursor_shield_rect(dx, dy, w, h);
 
-    hw.dst = base;
-    hw.src = clip.src;
-    hw.dst_stride = g_fb.stride;
-    hw.src_stride = clip.src_stride;
-    hw.dx = (uint16_t)dx;
-    hw.dy = (uint16_t)dy;
-    hw.sx = (uint16_t)sx;
-    hw.sy = (uint16_t)sy;
-    hw.w = (uint16_t)w;
-    hw.h = (uint16_t)h;
-    hw.mode = clip.mode;
-    fb_bitblt_asm(&hw);
+    if (g_protect_n <= 0) {
+        hw.dst = base;
+        hw.src = clip.src;
+        hw.dst_stride = g_fb.stride;
+        hw.src_stride = clip.src_stride;
+        hw.dx = (uint16_t)dx;
+        hw.dy = (uint16_t)dy;
+        hw.sx = (uint16_t)sx;
+        hw.sy = (uint16_t)sy;
+        hw.w = (uint16_t)w;
+        hw.h = (uint16_t)h;
+        hw.mode = clip.mode;
+        fb_bitblt_asm(&hw);
+    } else {
+        gfx_rect_t dest;
+        gfx_rect_t pieces[16];
+        int n, i;
+
+        dest.x = (int16_t)dx;
+        dest.y = (int16_t)dy;
+        dest.w = (int16_t)w;
+        dest.h = (int16_t)h;
+        n = gfx_unprotected_pieces(&dest, pieces, 16);
+        for (i = 0; i < n; i++) {
+            hw.dst = base;
+            hw.src = clip.src;
+            hw.dst_stride = g_fb.stride;
+            hw.src_stride = clip.src_stride;
+            hw.dx = (uint16_t)pieces[i].x;
+            hw.dy = (uint16_t)pieces[i].y;
+            hw.sx = (uint16_t)(sx + (pieces[i].x - dx));
+            hw.sy = (uint16_t)(sy + (pieces[i].y - dy));
+            hw.w = (uint16_t)pieces[i].w;
+            hw.h = (uint16_t)pieces[i].h;
+            hw.mode = clip.mode;
+            fb_bitblt_asm(&hw);
+        }
+    }
 
     if (!g_back)
         cursor_unshield(sh);

@@ -376,7 +376,6 @@ void settings_open(void)
 {
     static const char *const speed_opts[] = { "1 line", "2 lines", "4 lines", "6 lines", "8 lines" };
     static const char *const maxh_opts[]  = { "160 px", "260 px", "360 px" };
-    static const char *const max_opts[]   = { "Screen Fill (maximize with title bar)", "True Fullscreen (borderless, hover top for menu)" };
     static const char *const proxy_opts[] = {
         "Direct (No Proxy)",
         "Protoweb (Dallas T1)",
@@ -407,8 +406,6 @@ void settings_open(void)
         { UI_SET_CHECK,  0, 0, "Restore open tabs on launch", &g_br.prefs.restore_tabs, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Remember window size & position", &g_br.prefs.remember_win, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Remember sidebar state", &g_br.prefs.remember_sb, 0, 0, 0, 0 },
-        { UI_SET_HEADER, 0, 0, "Maximize Mode (Ctrl-F / F11)", 0, 0, 0, 0, 0 },
-        { UI_SET_RADIO,  2, 0, 0, &g_br.max_mode, max_opts, 0, 0, 0 },
         { UI_SET_ACTION, 0, ST_ACT_RESET_HOME, "Reset Home Page", 0, 0, 0, 0, 0 }
     };
 

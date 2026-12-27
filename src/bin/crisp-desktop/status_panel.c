@@ -33,6 +33,9 @@ typedef struct {
 } app_panel_entry_t;
 
 int g_panel;
+int g_nub;
+
+void panel_toggle(void);
 
 static ui_tabs_t g_tabs;
 static const char *g_tab_labels[3];
@@ -178,45 +181,135 @@ int panel_hit_indicator(const gfx_rect_t *c, int x, int y)
     }
 }
 
+static void panel_draw_nub_icon(const gfx_icon_t *icon, int right, int bottom)
+{
+    int x, y;
+
+    if (!icon || !icon->bits || !icon->mask || icon->w == 0 || icon->h == 0)
+        return;
+    for (y = 0; y < (int)icon->h; y++) {
+        for (x = 0; x < (int)icon->w; x++) {
+            int bit = 7 - (x & 7);
+            int byte = y * (int)icon->stride + (x >> 3);
+            int dx = right ? ((int)icon->w - 1 - x) : x;
+            int dy = bottom ? ((int)icon->h - 1 - y) : y;
+            gfx_rect_t px;
+
+            if ((icon->mask[byte] & (1 << bit)) == 0)
+                continue;
+            if (icon->bits[byte] & (1 << bit)) {
+                gfx_hline(dx, dy, 1);
+            } else {
+                px.x = (int16_t)dx;
+                px.y = (int16_t)dy;
+                px.w = 1;
+                px.h = 1;
+                gfx_fill_rect(&px, GFX_PAT_WHITE);
+            }
+        }
+    }
+}
+
 void panel_draw_indicator(const gfx_rect_t *c)
 {
-    int sz, lx, ly;
+    const gfx_icon_t *icon;
     int right, bottom;
 
     if (!c || !g_prefs.panel_indicator || g_prefs.panel_corner == CRISP_PANEL_OFF)
         return;
 
-    sz = panel_nub_sz();
     right = (g_prefs.panel_corner == CRISP_PANEL_TR ||
              g_prefs.panel_corner == CRISP_PANEL_BR);
     bottom = (g_prefs.panel_corner == CRISP_PANEL_BL ||
               g_prefs.panel_corner == CRISP_PANEL_BR);
-
-    /* Cover the wallpaper, then paint black/white diagonal stripes. */
-    for (ly = 0; ly < sz; ly++) {
-        gfx_rect_t row;
-        int len = sz - ly;
-
-        row.w = (int16_t)len;
-        row.h = 1;
-        row.x = (int16_t)(right ? (c->w - len) : 0);
-        row.y = (int16_t)(bottom ? (c->h - 1 - ly) : ly);
-        gfx_fill_rect(&row, GFX_PAT_WHITE);
+    {
+        const gfx_icon_set_t *set = ui_app_icon("panel_nub");
+        if (!set)
+            return;
+        icon = (panel_nub_sz() <= CRISP_PANEL_NUB_SMALL)
+            ? (set->small ? set->small : set->large)
+            : (set->large ? set->large : set->small);
     }
-    for (ly = 0; ly < sz; ly++) {
-        for (lx = 0; lx < sz; lx++) {
-            int x, y;
+    panel_draw_nub_icon(icon, right, bottom);
+}
 
-            if (lx + ly >= sz)
-                continue;
-            /* 2px black diagonals, 1px white gaps. */
-            if (((sz - 1 - (lx + ly)) % 3) == 2)
-                continue;
-            x = right ? (c->w - 1 - lx) : lx;
-            y = bottom ? (c->h - 1 - ly) : ly;
-            gfx_hline(x, y, 1);
-        }
+void panel_nub_close(void)
+{
+    if (g_nub > 0) {
+        ui_win_destroy(g_nub);
+        g_nub = 0;
     }
+}
+
+void panel_nub_sync(void)
+{
+    ui_win_desc_t d;
+    gfx_rect_t geom;
+    int sz;
+    int x = 0;
+    int y = 0;
+
+    if (g_prefs.panel_corner == CRISP_PANEL_OFF || !g_prefs.panel_indicator) {
+        panel_nub_close();
+        return;
+    }
+
+    sz = panel_nub_sz();
+    if (g_prefs.panel_corner == CRISP_PANEL_TR ||
+        g_prefs.panel_corner == CRISP_PANEL_BR)
+        x = (int)g_fb.width - sz;
+    if (g_prefs.panel_corner == CRISP_PANEL_BL ||
+        g_prefs.panel_corner == CRISP_PANEL_BR)
+        y = (int)g_fb.height - sz;
+
+    geom.x = (int16_t)x;
+    geom.y = (int16_t)y;
+    geom.w = (int16_t)sz;
+    geom.h = (int16_t)sz;
+
+    if (g_nub > 0) {
+        ui_win_set_geom(g_nub, &geom);
+        ui_win_invalidate(g_nub, 0);
+        return;
+    }
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_OVERLAY;
+    d.flags = UI_WF_CUSTOM | UI_WF_NO_ACTIVATE | UI_WF_NO_MARGIN |
+              UI_WF_CONFINED | UI_WF_HUD;
+    d.x = geom.x;
+    d.y = geom.y;
+    d.w = geom.w;
+    d.h = geom.h;
+    d.min_w = (int16_t)sz;
+    d.min_h = (int16_t)sz;
+    g_nub = ui_win_create(&d);
+}
+
+void panel_nub_draw(void)
+{
+    gfx_rect_t c;
+
+    if (g_nub <= 0)
+        return;
+    if (ui_win_begin_draw(g_nub) != 0)
+        return;
+    if (ui_win_content(g_nub, &c) != 0 || c.w <= 0 || c.h <= 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        panel_draw_indicator(&c);
+    } while (ui_win_more_draw(g_nub));
+    ui_win_end_draw();
+}
+
+void panel_nub_event(const ui_event_t *ev)
+{
+    if (!ev || ev->win != (uint16_t)g_nub)
+        return;
+    if (ev->type == UI_EV_MOUSE_DOWN)
+        panel_toggle();
 }
 
 static void refresh_app_panels(void)

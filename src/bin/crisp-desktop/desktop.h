@@ -33,6 +33,7 @@ extern int g_dock;
 extern int g_launch;
 extern int g_apps_win;
 extern int g_panel;
+extern int g_nub;
 extern int g_quit;
 extern crisp_desk_prefs_t g_prefs;
 extern ui_metrics_t g_m;
@@ -80,6 +81,10 @@ void panel_event(const ui_event_t *ev);
 void panel_refresh(void);
 void panel_draw_indicator(const gfx_rect_t *c);
 int  panel_hit_indicator(const gfx_rect_t *c, int x, int y);
+void panel_nub_sync(void);
+void panel_nub_draw(void);
+void panel_nub_event(const ui_event_t *ev);
+void panel_nub_close(void);
 
 void desk_launch_path(const char *path, const char *name);
 void desk_redraw_now(void);

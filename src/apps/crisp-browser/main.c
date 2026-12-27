@@ -1050,25 +1050,17 @@ static void handle_cmd(int cmd)
             render_draw_viewport();
         break;
     case CMD_FULL: {
-        int on = !g_br.is_max;
-        if (on) {
-            if (g_br.max_mode == 1) {
-                ui_win_fullscreen(g_br.win, 1);
-                g_br.is_true_fs = 1;
-            } else {
-                ui_win_maximize(g_br.win, 1);
-                g_br.is_true_fs = 0;
-            }
-            g_br.is_max = 1;
-        } else {
-            if (g_br.is_true_fs) {
-                ui_win_fullscreen(g_br.win, 0);
-                g_br.is_true_fs = 0;
-            } else {
-                ui_win_maximize(g_br.win, 0);
-            }
-            g_br.is_max = 0;
-        }
+        ui_win_info_t wi;
+        int on = 1;
+        if (ui_win_info(g_br.win, &wi) == 0)
+            on = (wi.state_flags & UI_WINFO_FULLSCREEN) ? 0 : 1;
+        else
+            on = !g_br.is_true_fs;
+        ui_win_fullscreen(g_br.win, on);
+        g_br.is_true_fs = on;
+        g_br.is_max = on || g_br.is_max;
+        if (!on && ui_win_info(g_br.win, &wi) == 0)
+            g_br.is_max = (wi.state_flags & UI_WINFO_MAXIMIZED) ? 1 : 0;
         break;
     }
     case CTX_OPEN_LINK:
@@ -1180,6 +1172,12 @@ static void handle_main_event(const ui_event_t *ev)
     if (ev->type == UI_EV_REDRAW || ev->type == UI_EV_RESIZE) {
         int was_resize = (ev->type == UI_EV_RESIZE);
         int old_cols = render_page_cols();
+        ui_win_info_t wi;
+        if (ui_win_info(g_br.win, &wi) == 0) {
+            g_br.is_true_fs = (wi.state_flags & UI_WINFO_FULLSCREEN) ? 1 : 0;
+            g_br.is_max = g_br.is_true_fs ||
+                          ((wi.state_flags & UI_WINFO_MAXIMIZED) ? 1 : 0);
+        }
         ui_event_t next;
         while (ui_poll_event(&next) > 0) {
             if (next.type == UI_EV_RESIZE)
@@ -1209,25 +1207,11 @@ static void handle_main_event(const ui_event_t *ev)
         }
         if (ev->key == UI_KEY_F11 ||
             ((ev->mods & UI_MOD_CTRL) && (ev->key == 'f' || ev->key == 'F'))) {
-            int on = !g_br.is_max;
-            if (on) {
-                if (g_br.max_mode == 1) {
-                    ui_win_fullscreen(g_br.win, 1);
-                    g_br.is_true_fs = 1;
-                } else {
-                    ui_win_maximize(g_br.win, 1);
-                    g_br.is_true_fs = 0;
-                }
-                g_br.is_max = 1;
-            } else {
-                if (g_br.is_true_fs) {
-                    ui_win_fullscreen(g_br.win, 0);
-                    g_br.is_true_fs = 0;
-                } else {
-                    ui_win_maximize(g_br.win, 0);
-                }
-                g_br.is_max = 0;
-            }
+            ui_event_t fake;
+            memset(&fake, 0, sizeof(fake));
+            fake.type = UI_EV_MENU;
+            fake.key = CMD_FULL;
+            handle_main_event(&fake);
             return;
         }
     }
@@ -1704,25 +1688,35 @@ int main(int argc, char **argv)
 
     ui_get_work_area(&wa);
     memset(&wd, 0, sizeof(wd));
-    if (g_br.prefs.remember_win && g_br.prefs.win_w >= 240 && g_br.prefs.win_h >= 160) {
-        wd.w = (int16_t)(g_br.prefs.win_w < wa.w ? g_br.prefs.win_w : wa.w);
-        wd.h = (int16_t)(g_br.prefs.win_h < wa.h ? g_br.prefs.win_h : wa.h);
-        wd.x = (int16_t)(g_br.prefs.win_x >= wa.x ? g_br.prefs.win_x : wa.x + 8);
-        wd.y = (int16_t)(g_br.prefs.win_y >= wa.y ? g_br.prefs.win_y : wa.y + 8);
-    } else {
-        wd.w = (int16_t)(wa.w > 480 ? wa.w - 16 : wa.w - 8);
-        wd.h = (int16_t)(wa.h > 300 ? wa.h - 16 : wa.h - 8);
-        wd.x = (int16_t)(wa.x + (wa.w - wd.w) / 2);
-        wd.y = (int16_t)(wa.y + (wa.h - wd.h) / 2);
-    }
+    wd.w = (int16_t)(wa.w > 480 ? wa.w - 16 : wa.w - 8);
+    wd.h = (int16_t)(wa.h > 300 ? wa.h - 16 : wa.h - 8);
+    wd.x = (int16_t)(wa.x + (wa.w - wd.w) / 2);
+    wd.y = (int16_t)(wa.y + (wa.h - wd.h) / 2);
     wd.title = BROWSER_TITLE;
     wd.type = UI_WIN_DOCUMENT;
     wd.min_w = 260;
     wd.min_h = 180;
     wd.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-               UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
-               UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER |
-               UI_WF_SHADOW | UI_WF_NO_MARGIN;
+               UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_FULLSCREEN_BTN |
+               UI_WF_SETTINGS_BTN | UI_WF_RESIZABLE | UI_WF_MOVABLE |
+               UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
+
+    if (g_br.prefs.remember_win) {
+        char wpath[160];
+        if (crisp_config_app_path("crisp-browser", "window", wpath, sizeof(wpath)) == 0 &&
+            crisp_config_get_int(wpath, "w", 0, 0, 4096) < 64 &&
+            g_br.prefs.win_w >= 240 && g_br.prefs.win_h >= 160) {
+            char body[128];
+            snprintf(body, sizeof(body),
+                     "x=%d\ny=%d\nw=%d\nh=%d\nmaximized=%d\nfullscreen=%d\n",
+                     g_br.prefs.win_x, g_br.prefs.win_y,
+                     g_br.prefs.win_w, g_br.prefs.win_h,
+                     g_br.prefs.maximized ? 1 : 0,
+                     (g_br.prefs.maximized && g_br.max_mode) ? 1 : 0);
+            crisp_config_write(wpath, body);
+        }
+        ui_win_geom_restore(&wd, "crisp-browser");
+    }
 
     g_br.win = ui_win_create(&wd);
     if (g_br.win <= 0) {
@@ -1731,20 +1725,22 @@ int main(int argc, char **argv)
     }
 
     ui_win_set_icon(g_br.win, crisp_app_icon("crisp-browser"));
+    if (g_br.prefs.remember_win) {
+        ui_win_geom_watch(g_br.win, "crisp-browser");
+        ui_win_geom_apply(g_br.win, "crisp-browser");
+    }
     ui_win_set_menu(g_br.win, g_menus, 5, 0);
     ui_win_set_overflow(g_br.win, UI_OVERFLOW_CLIP);
     ui_tooltip_init(&g_br.tip, g_br.win);
     ui_scroll_defer_init(&g_br.vscroll_defer, g_br.win, 0x7F02, &g_br.vscroll);
 
-    if (g_br.prefs.maximized) {
-        if (g_br.max_mode == 1) {
-            ui_win_fullscreen(g_br.win, 1);
-            g_br.is_true_fs = 1;
-        } else {
-            ui_win_maximize(g_br.win, 1);
-            g_br.is_true_fs = 0;
+    {
+        ui_win_info_t wi;
+        if (ui_win_info(g_br.win, &wi) == 0) {
+            g_br.is_true_fs = (wi.state_flags & UI_WINFO_FULLSCREEN) ? 1 : 0;
+            g_br.is_max = g_br.is_true_fs ||
+                          ((wi.state_flags & UI_WINFO_MAXIMIZED) ? 1 : 0);
         }
-        g_br.is_max = 1;
     }
 
     /* Init chrome widgets */
@@ -1827,24 +1823,6 @@ int main(int argc, char **argv)
             handle_main_event(&ev);
     }
 
-    /* Clean shutdown: persist window geometry, fullscreen/maximize state, prefs, session */
-    {
-        ui_win_info_t wi;
-        int cur_max = g_br.is_max;
-        if (ui_win_info(g_br.win, &wi) == 0 &&
-            (wi.state_flags & (UI_WINFO_MAXIMIZED | UI_WINFO_FULLSCREEN)))
-            cur_max = 1;
-        g_br.prefs.maximized = cur_max ? 1 : 0;
-        if (g_br.prefs.remember_win && !cur_max) {
-            ui_win_desc_t cur;
-            if (ui_win_get(g_br.win, &cur) == 0) {
-                g_br.prefs.win_x = cur.x;
-                g_br.prefs.win_y = cur.y;
-                g_br.prefs.win_w = cur.w;
-                g_br.prefs.win_h = cur.h;
-            }
-        }
-    }
     if (g_br.prefs.save_tabs_on_quit) {
         int i;
         for (i = 0; i < g_br.ntabs; i++)
@@ -1854,8 +1832,6 @@ int main(int argc, char **argv)
     prefs_save(&g_br.prefs);
     cache_stage_clear_all();
 
-    if (g_br.is_true_fs)
-        ui_win_fullscreen(g_br.win, 0);
     ui_tooltip_hide(&g_br.tip);
     pic_close_all();
     {

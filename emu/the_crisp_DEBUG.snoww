@@ -33,7 +33,7 @@
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD10_the_crisp_apps.hda"
+          "media": "../build/HD10_the_crisp_apps_DEBUG.hda"
         }
       }
     },

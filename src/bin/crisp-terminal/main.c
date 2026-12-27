@@ -461,6 +461,16 @@ static term_win_t *create_window(int show_alert)
     d.min_w = 200;
     d.min_h = 100 + TAB_BAR_H;
     d.title = "Terminal";
+    d.flags = UI_WF_FULLSCREEN_BTN;
+    {
+        int16_t cascade_x = d.x;
+        int16_t cascade_y = d.y;
+        if (ui_win_geom_restore(&d, "terminal") == 0 && open_win_count() > 0) {
+            d.x = cascade_x;
+            d.y = cascade_y;
+            d.flags &= ~(UI_WF_START_MAXIMIZED | UI_WF_START_FULLSCREEN);
+        }
+    }
 
     w->win = ui_win_create(&d);
     if (w->win < 0) {
@@ -470,6 +480,9 @@ static term_win_t *create_window(int show_alert)
     }
     w->used = 1;
     ui_win_set_icon(w->win, crisp_app_icon("terminal"));
+    ui_win_geom_watch(w->win, "terminal");
+    if (open_win_count() <= 1)
+        ui_win_geom_apply(w->win, "terminal");
     ui_win_set_overflow(w->win, UI_OVERFLOW_CLIP);
     ui_win_set_menu(w->win, g_menus, 2, 0);
     ui_win_menu_show(w->win, 1);

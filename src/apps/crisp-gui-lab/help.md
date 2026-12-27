@@ -8,7 +8,7 @@
 
 - Click a launcher button to open or raise that window type. Drag title bars; the dithered outline follows the pointer and the window moves on release.
 
-- **Document** registers a collapsible File/Edit menu. The strip starts **hidden**. Click the title-bar **down arrow** to show File/Edit, then the **up arrow** to hide it again. The arrow sits on the opposite side from Close/Min/Max. `Cmd-S` (and the other File/Edit accelerators) still work while the strip is hidden. File > Open/Save use the shared dialogs. Edit Cut/Copy/Paste use the typed clipboard.
+- **Document** registers a collapsible File/Edit menu. The strip starts **hidden**. Click the title-bar **down arrow** to show File/Edit, then the **up arrow** to hide it again. The arrow sits on the opposite side from Close/Min/Max. The Document window also has a fullscreen button next to Maximize, remembers its last frame, and in fullscreen shows a compact overlay title bar only when the pointer is at the top-center of the screen. `Cmd-S` (and the other File/Edit accelerators) still work while the strip is hidden. File > Open/Save use the shared dialogs. Edit Cut/Copy/Paste use the typed clipboard.
 
 - **File > Open Recent** opens a cascading submenu. Hover **More** for a second nested pane. `Cmd-1` and `Cmd-2` fire the recent-file commands even while the strip is hidden.
 

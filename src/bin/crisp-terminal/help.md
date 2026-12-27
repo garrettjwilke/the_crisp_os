@@ -10,6 +10,7 @@
 
 - Type shell commands at the prompt. Arrow keys, Home/End, and Tab work as they do on the text console. `Ctrl-C` interrupts the foreground job.
 
-- Resize the window to change the terminal size.
+- Resize the window to change the terminal size. Terminal remembers the last window position, size, maximize, and fullscreen state. Extra windows reuse that size and cascade.
+- The title-bar fullscreen button enters true fullscreen. Move the pointer to the top-center of the screen to show the overlay title bar.
 
 - Edit > Copy copies the visible screen of the active tab. Edit > Paste sends clipboard text to the active tab's shell.

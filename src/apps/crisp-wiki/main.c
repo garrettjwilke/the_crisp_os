@@ -736,17 +736,7 @@ static void start_game(void)
 
 static void capture_window_geom(void)
 {
-	ui_win_desc_t wd;
-	gfx_rect_t wa;
-
-	if (ui_win_get(g_win, &wd) != 0)
-		return;
-	ui_get_work_area(&wa);
-	g_prefs.art_x = wd.x;
-	g_prefs.art_y = wd.y;
-	g_prefs.art_w = wd.w;
-	g_prefs.art_h = wd.h;
-	g_prefs.art_max = (wd.w >= wa.w - 4 && wd.h >= wa.h - 4) ? 1 : 0;
+	/* Window geometry is stored by ui_win_geom_watch(). */
 }
 
 static void save_session_if_needed(void)
@@ -1668,35 +1658,43 @@ int main(int argc, char **argv)
 	memset(&d, 0, sizeof(d));
 	d.type = UI_WIN_DOCUMENT;
 	d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-		  UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
-		  UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER |
-		  UI_WF_SHADOW | UI_WF_NO_MARGIN;
-	if (g_prefs.art_w >= 280 && g_prefs.art_h >= 180) {
-		d.w = (int16_t)(g_prefs.art_w < wa.w ? g_prefs.art_w : wa.w);
-		d.h = (int16_t)(g_prefs.art_h < wa.h ? g_prefs.art_h : wa.h);
-		d.x = (int16_t)(g_prefs.art_x != PREFS_POS_AUTO ? g_prefs.art_x : wa.x + 16);
-		d.y = (int16_t)(g_prefs.art_y != PREFS_POS_AUTO ? g_prefs.art_y : wa.y + 12);
-	} else {
-		d.x = (int16_t)(wa.x + 16);
-		d.y = (int16_t)(wa.y + 12);
-		d.w = 460;
-		d.h = 300;
-	}
+		  UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_FULLSCREEN_BTN |
+		  UI_WF_SETTINGS_BTN | UI_WF_RESIZABLE | UI_WF_MOVABLE |
+		  UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
+	d.x = (int16_t)(wa.x + 16);
+	d.y = (int16_t)(wa.y + 12);
+	d.w = 460;
+	d.h = 300;
 	d.min_w = 280;
 	d.min_h = 180;
 	d.title = WIKI_TITLE;
+	{
+		char wpath[160];
+		if (crisp_config_app_path(WIKI_APP, "window", wpath, sizeof(wpath)) == 0 &&
+		    crisp_config_get_int(wpath, "w", 0, 0, 4096) < 64 &&
+		    g_prefs.art_w >= 280 && g_prefs.art_h >= 180) {
+			char body[128];
+			int ax = g_prefs.art_x != PREFS_POS_AUTO ? g_prefs.art_x : d.x;
+			int ay = g_prefs.art_y != PREFS_POS_AUTO ? g_prefs.art_y : d.y;
+			snprintf(body, sizeof(body),
+				 "x=%d\ny=%d\nw=%d\nh=%d\nmaximized=%d\nfullscreen=0\n",
+				 ax, ay, g_prefs.art_w, g_prefs.art_h, g_prefs.art_max ? 1 : 0);
+			crisp_config_write(wpath, body);
+		}
+	}
+	ui_win_geom_restore(&d, WIKI_APP);
 	g_win = ui_win_create(&d);
 	if (g_win < 0) {
 		ui_shutdown();
 		return 1;
 	}
 	ui_win_set_icon(g_win, crisp_app_icon(WIKI_APP));
+	ui_win_geom_watch(g_win, WIKI_APP);
+	ui_win_geom_apply(g_win, WIKI_APP);
 	ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
 	ui_win_set_menu(g_win, g_menus, 5, 0);
 	sync_menu_checks();
 	ui_win_menu_show(g_win, 1);
-	if (g_prefs.art_max)
-		ui_win_maximize(g_win, 1);
 	ui_scroll_defer_init(&g_sb_defer, g_win, SCROLL_TIMER, &g_sb);
 
 	open_arg[0] = '\0';

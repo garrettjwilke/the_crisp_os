@@ -1548,6 +1548,8 @@ static void open_test_window(int wt)
         d.x = 220; d.y = 24; d.w = 260; d.h = 190;
         d.min_w = 190; d.min_h = 120;
         d.title = "Document (Resizable)";
+        ui_win_geom_restore(&d, "gui-lab-doc");
+        d.flags |= UI_WF_FULLSCREEN_BTN;
         memset(&g_doc_sb, 0, sizeof(g_doc_sb));
         g_doc_sb.content = 40;
         g_doc_sb.viewport = 6;
@@ -1689,6 +1691,8 @@ static void open_test_window(int wt)
         else if (wt == WT_CONTROLS)
             ui_timer_set(g_wins[wt], TIMER_CARET_BLINK, 500);
         else if (wt == WT_DOC) {
+            ui_win_geom_watch(g_wins[wt], "gui-lab-doc");
+            ui_win_geom_apply(g_wins[wt], "gui-lab-doc");
             ui_win_set_menu(g_wins[wt], g_doc_menus, 2, 0);
             ui_win_set_context_menu(g_wins[wt], g_ctx_items, 3);
         } else if (wt == WT_CLIP) {

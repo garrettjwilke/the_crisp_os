@@ -1542,8 +1542,9 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
     d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
-              UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER | UI_WF_SHADOW;
+              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_FULLSCREEN_BTN |
+              UI_WF_SETTINGS_BTN | UI_WF_RESIZABLE | UI_WF_MOVABLE |
+              UI_WF_BORDER | UI_WF_SHADOW;
     d.x = (int16_t)(wa.x + 24);
     d.y = (int16_t)(wa.y + 20);
     d.w = 360;
@@ -1551,12 +1552,15 @@ int main(int argc, char **argv)
     d.min_w = 260;
     d.min_h = 160;
     d.title = "Files";
+    ui_win_geom_restore(&d, "files");
     g_win = ui_win_create(&d);
     if (g_win < 0) {
         ui_shutdown();
         return 1;
     }
     ui_win_set_icon(g_win, crisp_app_icon("files"));
+    ui_win_geom_watch(g_win, "files");
+    ui_win_geom_apply(g_win, "files");
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
     refresh_menus();
     ui_win_menu_show(g_win, 1);

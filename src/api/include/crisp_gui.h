@@ -77,6 +77,9 @@ int      ui_win_minimize(int win, int minimized);
 int      ui_win_maximize(int win, int maximized);
 int      ui_win_fullscreen(int win, int fullscreen);
 int      ui_set_dock_hide_on_max(int enabled);
+int      ui_win_geom_restore(ui_win_desc_t *desc, const char *app_id);
+int      ui_win_geom_watch(int win, const char *app_id);
+int      ui_win_geom_apply(int win, const char *app_id); /* no-op if create already restored state */
 int      ui_win_shade(int win, int shaded);
 int      ui_win_set_geom(int win, const gfx_rect_t *r);
 int      ui_win_get(int win, ui_win_desc_t *out);

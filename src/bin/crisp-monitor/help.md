@@ -8,3 +8,4 @@
 - CPU is busy process time versus wall time. Idle sleep is not counted as usage.
 
 - On Processes, select a row and click Kill to send `SIGTERM` to that pid.
+- Monitor remembers the last window position.

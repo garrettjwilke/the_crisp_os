@@ -29,6 +29,8 @@ int      gfx_pop_clip(void);
 void     gfx_set_origin(int x, int y);
 void     gfx_get_origin(int *x, int *y);
 void     gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy);
+void     gfx_protect_clear(void);
+void     gfx_protect_add(const gfx_rect_t *r);
 int      gfx_bitblt(const gfx_bitblt_req_t *req);
 int      gfx_draw_icon(int x, int y, const gfx_icon_t *icon);
 int      gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size);

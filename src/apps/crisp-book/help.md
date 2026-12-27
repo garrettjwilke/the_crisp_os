@@ -13,6 +13,8 @@
 
 - View > Page Mode flips a screen at a time. View > Scroll Mode uses the window scrollbar so a chapter can be scrolled. Text wraps to the full content width, including after the window is resized.
 
+- The window remembers its last position, size, maximize, and fullscreen state. The title-bar fullscreen button, View > Fullscreen, Ctrl-F, and F11 enter true fullscreen with no title bar or resize edges. Move the pointer to the top-center of the screen to show a compact overlay title bar.
+
 - Opening a book shows a wait cursor and the current stage, such as "Checking book...", "Reading book...", or "Loading chapter...", until the first page is ready.
 
 - Prefs, library, bookmarks, and highlights live in `~/.config/epubReader/`.

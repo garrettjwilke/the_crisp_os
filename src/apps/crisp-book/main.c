@@ -113,8 +113,7 @@ static int scroll_speed_lines(void)
     return g_scroll_speed_vals[g_scroll_speed];
 }
 static int  g_show_status = 1;   /* 1=show bottom status bar */
-static int  g_max_mode = 1;      /* 0=Screen Fill (Maximize), 1=True Fullscreen */
-static int  g_open_max = 0;      /* 1=enter maximize/fullscreen on book open */
+static int  g_open_max = 0;      /* 1=enter fullscreen on book open */
 
 static int  g_is_max;            /* currently maximized or fullscreen */
 static int  g_is_true_fs;        /* currently in true fullscreen */
@@ -212,11 +211,10 @@ static void save_prefs(void)
              "scroll_lines=%d\n"
              "dark=%d\n"
              "status=%d\n"
-             "max_mode=%d\n"
              "open_max=%d\n",
              g_body_font_name, g_head_font_name,
              g_margins, g_spacing, scroll_speed_lines(),
-             g_dark, g_show_status, g_max_mode, g_open_max);
+             g_dark, g_show_status, g_open_max);
     crisp_config_write(path, body);
 }
 
@@ -252,8 +250,6 @@ static void load_prefs(void)
         g_dark = atoi(val) ? 1 : 0;
     if (crisp_config_get(path, "status", val, sizeof(val)) == 0 && val[0])
         g_show_status = atoi(val) ? 1 : 0;
-    if (crisp_config_get(path, "max_mode", val, sizeof(val)) == 0 && val[0])
-        g_max_mode = atoi(val) ? 1 : 0;
     if (crisp_config_get(path, "open_max", val, sizeof(val)) == 0 && val[0])
         g_open_max = atoi(val) ? 1 : 0;
     sync_fonts();
@@ -1083,29 +1079,23 @@ static int convert_book(const char *path)
     return 0;
 }
 
+static void sync_win_state(void)
+{
+    ui_win_info_t wi;
+    if (ui_win_info(g_win, &wi) != 0)
+        return;
+    g_is_true_fs = (wi.state_flags & UI_WINFO_FULLSCREEN) ? 1 : 0;
+    g_is_max = g_is_true_fs || ((wi.state_flags & UI_WINFO_MAXIMIZED) ? 1 : 0);
+}
+
 static void set_max_state(int on)
 {
     on = on ? 1 : 0;
-    if (on == g_is_max)
+    sync_win_state();
+    if (on == g_is_true_fs)
         return;
-    if (on) {
-        if (g_max_mode == 1) {
-            ui_win_fullscreen(g_win, 1);
-            g_is_true_fs = 1;
-        } else {
-            ui_win_maximize(g_win, 1);
-            g_is_true_fs = 0;
-        }
-        g_is_max = 1;
-    } else {
-        if (g_is_true_fs) {
-            ui_win_fullscreen(g_win, 0);
-            g_is_true_fs = 0;
-        } else {
-            ui_win_maximize(g_win, 0);
-        }
-        g_is_max = 0;
-    }
+    ui_win_fullscreen(g_win, on);
+    sync_win_state();
 }
 
 static int open_book(const char *path)
@@ -1195,7 +1185,7 @@ static int open_book(const char *path)
     g_view = VIEW_READ;
     ui_win_set_title(g_win, g_book.title[0] ? g_book.title : "epubReader");
     busy_end();
-    if (g_open_max && !g_is_max)
+    if (g_open_max && !g_is_true_fs)
         set_max_state(1);
     else
         snap_window_to_line_grid();
@@ -1578,20 +1568,10 @@ static void step_page(int dir, int allow_chapter_turn)
 
 static void on_settings_changed(void *ctx)
 {
-    int want_fs;
     (void)ctx;
 
     sync_fonts();
     save_prefs();
-
-    /* If currently maximized/fullscreen and user switched maximize mode, transition live */
-    if (g_is_max) {
-        want_fs = (g_max_mode == 1);
-        if (want_fs != g_is_true_fs) {
-            set_max_state(0);
-            set_max_state(1);
-        }
-    }
 
     if (g_book_open) {
         g_doc_built = 0;
@@ -1613,7 +1593,6 @@ static void open_settings(void)
     static const char *const margin_opts[] = { "Narrow", "Normal", "Wide" };
     static const char *const space_opts[]  = { "Compact", "Normal", "Relaxed" };
     static const char *const speed_opts[]  = { "1 line", "2 lines", "4 lines", "6 lines", "8 lines" };
-    static const char *const max_opts[]    = { "Screen Fill (maximize with title bar)", "True Fullscreen (borderless, hover top for menu)" };
 
     const ui_setting_item_t typo_items[] = {
         { UI_SET_HEADER, 0, 0, "Fonts", 0, 0, 0, 0, 0 },
@@ -1633,10 +1612,8 @@ static void open_settings(void)
     };
 
     const ui_setting_item_t win_items[] = {
-        { UI_SET_HEADER, 0, 0, "Maximize Mode (Ctrl-F / F11)", 0, 0, 0, 0, 0 },
-        { UI_SET_RADIO,  2, 0, 0, &g_max_mode, max_opts, 0, 0, 0 },
         { UI_SET_HEADER, 0, 0, "Startup", 0, 0, 0, 0, 0 },
-        { UI_SET_CHECK,  0, 0, "Open books maximized / fullscreen", &g_open_max, 0, 0, 0, 0 }
+        { UI_SET_CHECK,  0, 0, "Open books fullscreen", &g_open_max, 0, 0, 0, 0 }
     };
 
     const ui_setting_page_t pages[] = {
@@ -1721,7 +1698,7 @@ static void handle_menu(uint16_t id)
             rt_copy_selection(&g_doc);
         break;
     case CMD_FULL:
-        set_max_state(!g_is_max);
+        set_max_state(!g_is_true_fs);
         break;
     default:
         break;
@@ -1755,9 +1732,9 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
     d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN |
-              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_SETTINGS_BTN |
-              UI_WF_RESIZABLE | UI_WF_MOVABLE | UI_WF_BORDER |
-              UI_WF_SHADOW | UI_WF_NO_MARGIN;
+              UI_WF_MIN_BTN | UI_WF_MAX_BTN | UI_WF_FULLSCREEN_BTN |
+              UI_WF_SETTINGS_BTN | UI_WF_RESIZABLE | UI_WF_MOVABLE |
+              UI_WF_BORDER | UI_WF_SHADOW | UI_WF_NO_MARGIN;
     d.x = (int16_t)(wa.x + 24);
     d.y = (int16_t)(wa.y + 16);
     d.w = 400;
@@ -1765,12 +1742,16 @@ int main(int argc, char **argv)
     d.min_w = 220;
     d.min_h = 140;
     d.title = "epubReader";
+    ui_win_geom_restore(&d, "epubReader");
     g_win = ui_win_create(&d);
     if (g_win < 0) {
         ui_shutdown();
         return 1;
     }
     ui_win_set_icon(g_win, crisp_app_icon("epubReader"));
+    ui_win_geom_watch(g_win, "epubReader");
+    ui_win_geom_apply(g_win, "epubReader");
+    sync_win_state();
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
     ui_win_set_menu(g_win, g_menus, 3, 0);
     ui_win_menu_show(g_win, 1);
@@ -1811,6 +1792,7 @@ int main(int argc, char **argv)
         }
         if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
             int was_resize = (ev.type == UI_EV_RESIZE);
+            sync_win_state();
             /* Coalesce back-to-back RESIZE + REDRAW so a resize never draws twice */
             ui_event_t next;
             while (ui_poll_event(&next) > 0) {
@@ -1835,10 +1817,10 @@ int main(int argc, char **argv)
                 draw();
                 continue;
             }
-            /* Ctrl-F or F11 toggles Maximize / True Fullscreen; Esc NEVER exits fullscreen */
+            /* Ctrl-F or F11 toggles True Fullscreen; Esc NEVER exits fullscreen */
             if (ev.key == UI_KEY_F11 ||
                 ((ev.mods & UI_MOD_CTRL) && (ev.key == 'f' || ev.key == 'F'))) {
-                set_max_state(!g_is_max);
+                set_max_state(!g_is_true_fs);
                 draw();
                 continue;
             }
@@ -1954,8 +1936,6 @@ int main(int argc, char **argv)
         }
     }
 
-    if (g_is_true_fs)
-        ui_win_fullscreen(g_win, 0);
     close_book();
     save_prefs();
     ui_win_destroy(g_win);

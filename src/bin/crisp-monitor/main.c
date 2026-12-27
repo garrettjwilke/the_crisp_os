@@ -299,12 +299,15 @@ int main(int argc, char **argv)
     d.w = 320;
     d.h = 220;
     d.title = "Monitor";
+    ui_win_geom_restore(&d, "monitor");
     g_win = ui_win_create(&d);
     if (g_win < 0) {
         ui_shutdown();
         return 1;
     }
     ui_win_set_icon(g_win, crisp_app_icon("monitor"));
+    ui_win_geom_watch(g_win, "monitor");
+    ui_win_geom_apply(g_win, "monitor");
     ui_win_set_menu(g_win, g_menus, 1, 0);
     ui_win_menu_show(g_win, 1);
     ui_timer_set(g_win, TIMER_REFRESH, 1000);

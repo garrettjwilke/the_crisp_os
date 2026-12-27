@@ -342,6 +342,10 @@ typedef struct {
 #define UI_WF_CRITICAL        (1UL << 18) /* blocks & dims parent window, stays paired with it */
 #define UI_WF_SYS_CRITICAL    (1UL << 19) /* blocks & dims entire system */
 #define UI_WF_SETTINGS_BTN    (1UL << 20) /* title-bar Settings cog button (inside menu toggle) */
+#define UI_WF_FULLSCREEN_BTN  (1UL << 21) /* title-bar Fullscreen button; required to enter fullscreen */
+#define UI_WF_START_MAXIMIZED (1UL << 22) /* create already maximized; stripped before first paint */
+#define UI_WF_START_FULLSCREEN (1UL << 23) /* create already fullscreen; stripped before first paint */
+#define UI_WF_HUD             (1UL << 24) /* always-on-top desktop chrome, such as the corner nub */
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1
@@ -551,7 +555,8 @@ typedef struct {
 #define UI_WINFO_FULLSCREEN (1U << 1)
 #define UI_WINFO_UNSAVED    (1U << 2)
 
-/* Owner-only snapshot of one session window, including minimized windows. */
+/* Snapshot of one window, including minimized windows.
+ * The desktop owner may query any window; an app may query its own. */
 typedef struct {
     uint16_t id;
     uint16_t pid;

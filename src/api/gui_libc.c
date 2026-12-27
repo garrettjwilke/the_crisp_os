@@ -2,7 +2,11 @@
  * the crisp OS — TRAP #1 GUI/GFX userland stubs (libcrisp.a)
  */
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "crisp_gui.h"
+#include "crisp_config.h"
 
 extern int32_t api_call0(uint32_t num);
 extern int32_t api_call1(uint32_t num, uint32_t a1);
@@ -215,19 +219,9 @@ int ui_init(void)
     return (int)api_call0(API_UI_INIT);
 }
 
-int ui_shutdown(void)
-{
-    return (int)api_call0(API_UI_SHUTDOWN);
-}
-
 int ui_win_create(const ui_win_desc_t *desc)
 {
     return (int)api_call1(API_UI_WIN_CREATE, (uint32_t)(uintptr_t)desc);
-}
-
-int ui_win_destroy(int win)
-{
-    return (int)api_call1(API_UI_WIN_DESTROY, (uint32_t)win);
 }
 
 int ui_win_move(int win, int x, int y)
@@ -813,21 +807,6 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
                           (uint32_t)(uintptr_t)items, (uint32_t)nitems);
 }
 
-int ui_poll_event(ui_event_t *out)
-{
-    return (int)api_call1(API_UI_POLL_EVENT, (uint32_t)(uintptr_t)out);
-}
-
-int ui_wait_event(ui_event_t *out)
-{
-    return (int)api_call1(API_UI_WAIT_EVENT, (uint32_t)(uintptr_t)out);
-}
-
-int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
-{
-    return (int)api_call2(API_UI_WAIT_EVENT_TO, (uint32_t)(uintptr_t)out, ms);
-}
-
 int ui_w_term_reset(ui_term_t *t, int cols, int rows)
 {
     return (int)api_call3(API_UI_W_TERM_RESET, (uint32_t)(uintptr_t)t,
@@ -1351,4 +1330,275 @@ int ui_toast(const char *title, const char *msg)
 int ui_toast_ex(const ui_toast_desc_t *desc)
 {
     return (int)api_call1(API_UI_TOAST_EX, (uint32_t)(uintptr_t)desc);
+}
+
+#define UI_GEOM_WATCH_MAX 8
+#define UI_GEOM_APP_MAX   24
+
+typedef struct {
+    int     win;
+    char    app[UI_GEOM_APP_MAX];
+    int16_t x, y, w, h;
+    uint8_t maximized;
+    uint8_t fullscreen;
+    uint8_t used;
+} ui_geom_watch_t;
+
+static ui_geom_watch_t g_geom[UI_GEOM_WATCH_MAX];
+
+static int geom_path(const char *app_id, char *out, size_t cap)
+{
+    if (!app_id || !app_id[0])
+        return -1;
+    return crisp_config_app_path(app_id, "window", out, cap);
+}
+
+static int geom_load(const char *app_id, int *x, int *y, int *w, int *h,
+                     int *maximized, int *fullscreen)
+{
+    char path[160];
+    int sw, sh;
+
+    if (geom_path(app_id, path, sizeof(path)) != 0)
+        return -1;
+    sw = crisp_config_get_int(path, "w", 0, 0, 4096);
+    sh = crisp_config_get_int(path, "h", 0, 0, 4096);
+    if (sw < 64 || sh < 40)
+        return -1;
+    if (x)
+        *x = crisp_config_get_int(path, "x", 0, -4096, 4096);
+    if (y)
+        *y = crisp_config_get_int(path, "y", 0, -4096, 4096);
+    if (w)
+        *w = sw;
+    if (h)
+        *h = sh;
+    if (maximized)
+        *maximized = crisp_config_get_int(path, "maximized", 0, 0, 1);
+    if (fullscreen)
+        *fullscreen = crisp_config_get_int(path, "fullscreen", 0, 0, 1);
+    return 0;
+}
+
+static int geom_save_values(const char *app_id, int x, int y, int w, int h,
+                            int maximized, int fullscreen)
+{
+    char path[160];
+    char buf[160];
+
+    if (geom_path(app_id, path, sizeof(path)) != 0)
+        return -1;
+    snprintf(buf, sizeof(buf),
+             "x=%d\ny=%d\nw=%d\nh=%d\nmaximized=%d\nfullscreen=%d\n",
+             x, y, w, h, maximized ? 1 : 0, fullscreen ? 1 : 0);
+    return crisp_config_write(path, buf);
+}
+
+static ui_geom_watch_t *geom_find(int win)
+{
+    int i;
+    for (i = 0; i < UI_GEOM_WATCH_MAX; i++) {
+        if (g_geom[i].used && g_geom[i].win == win)
+            return &g_geom[i];
+    }
+    return 0;
+}
+
+static void geom_capture(ui_geom_watch_t *g)
+{
+    ui_win_desc_t cur;
+    ui_win_info_t wi;
+    int maximized = 0;
+    int fullscreen = 0;
+
+    if (!g || !g->used)
+        return;
+    if (ui_win_info(g->win, &wi) == 0) {
+        maximized = (wi.state_flags & UI_WINFO_MAXIMIZED) ? 1 : 0;
+        fullscreen = (wi.state_flags & UI_WINFO_FULLSCREEN) ? 1 : 0;
+        g->maximized = (uint8_t)maximized;
+        g->fullscreen = (uint8_t)fullscreen;
+    } else {
+        maximized = g->maximized;
+        fullscreen = g->fullscreen;
+    }
+    if (!maximized && !fullscreen && ui_win_get(g->win, &cur) == 0) {
+        g->x = cur.x;
+        g->y = cur.y;
+        g->w = cur.w;
+        g->h = cur.h;
+    }
+}
+
+static void geom_flush(ui_geom_watch_t *g)
+{
+    if (!g || !g->used || !g->app[0] || g->w < 64 || g->h < 40)
+        return;
+    geom_save_values(g->app, g->x, g->y, g->w, g->h, g->maximized, g->fullscreen);
+}
+
+static void geom_poll_saves(void)
+{
+    int i;
+    for (i = 0; i < UI_GEOM_WATCH_MAX; i++) {
+        ui_geom_watch_t *g = &g_geom[i];
+        int16_t ox, oy, ow, oh;
+        uint8_t om, of;
+        if (!g->used)
+            continue;
+        ox = g->x;
+        oy = g->y;
+        ow = g->w;
+        oh = g->h;
+        om = g->maximized;
+        of = g->fullscreen;
+        geom_capture(g);
+        if (g->x != ox || g->y != oy || g->w != ow || g->h != oh ||
+            g->maximized != om || g->fullscreen != of)
+            geom_flush(g);
+    }
+}
+
+static void geom_unwatch(int win, int save)
+{
+    ui_geom_watch_t *g = geom_find(win);
+    if (!g)
+        return;
+    if (save) {
+        geom_capture(g);
+        geom_flush(g);
+    }
+    memset(g, 0, sizeof(*g));
+}
+
+static void geom_save_all(void)
+{
+    int i;
+    for (i = 0; i < UI_GEOM_WATCH_MAX; i++) {
+        if (!g_geom[i].used)
+            continue;
+        geom_capture(&g_geom[i]);
+        geom_flush(&g_geom[i]);
+    }
+}
+
+int ui_win_geom_restore(ui_win_desc_t *desc, const char *app_id)
+{
+    gfx_rect_t wa;
+    int x, y, w, h;
+    int min_w, min_h;
+    int maximized = 0;
+    int fullscreen = 0;
+
+    if (!desc || geom_load(app_id, &x, &y, &w, &h, &maximized, &fullscreen) != 0)
+        return -1;
+    ui_get_work_area(&wa);
+    min_w = desc->min_w > 0 ? desc->min_w : 64;
+    min_h = desc->min_h > 0 ? desc->min_h : 40;
+    if (w < min_w)
+        w = min_w;
+    if (h < min_h)
+        h = min_h;
+    if (w > wa.w)
+        w = wa.w;
+    if (h > wa.h)
+        h = wa.h;
+    if (x < wa.x)
+        x = wa.x;
+    if (y < wa.y)
+        y = wa.y;
+    if (x + w > wa.x + wa.w)
+        x = wa.x + wa.w - w;
+    if (y + h > wa.y + wa.h)
+        y = wa.y + wa.h - h;
+    if (x < wa.x)
+        x = wa.x;
+    if (y < wa.y)
+        y = wa.y;
+    desc->x = (int16_t)x;
+    desc->y = (int16_t)y;
+    desc->w = (int16_t)w;
+    desc->h = (int16_t)h;
+    desc->flags &= ~(UI_WF_START_MAXIMIZED | UI_WF_START_FULLSCREEN);
+    if (fullscreen)
+        desc->flags |= UI_WF_START_FULLSCREEN;
+    else if (maximized)
+        desc->flags |= UI_WF_START_MAXIMIZED;
+    return 0;
+}
+
+int ui_win_geom_watch(int win, const char *app_id)
+{
+    ui_geom_watch_t *g;
+    int i;
+
+    if (win <= 0 || !app_id || !app_id[0])
+        return -1;
+    g = geom_find(win);
+    if (!g) {
+        for (i = 0; i < UI_GEOM_WATCH_MAX; i++) {
+            if (!g_geom[i].used) {
+                g = &g_geom[i];
+                break;
+            }
+        }
+    }
+    if (!g)
+        return -1;
+    memset(g, 0, sizeof(*g));
+    g->used = 1;
+    g->win = win;
+    strncpy(g->app, app_id, UI_GEOM_APP_MAX - 1);
+    geom_capture(g);
+    return 0;
+}
+
+int ui_win_geom_apply(int win, const char *app_id)
+{
+    int maximized = 0;
+    int fullscreen = 0;
+
+    if (win <= 0 || geom_load(app_id, 0, 0, 0, 0, &maximized, &fullscreen) != 0)
+        return -1;
+    if (fullscreen) {
+        if (ui_win_fullscreen(win, 1) == 0)
+            return 0;
+        maximized = 1;
+    }
+    if (maximized)
+        return ui_win_maximize(win, 1);
+    return 0;
+}
+
+int ui_shutdown(void)
+{
+    geom_save_all();
+    return (int)api_call0(API_UI_SHUTDOWN);
+}
+
+int ui_win_destroy(int win)
+{
+    geom_unwatch(win, 1);
+    return (int)api_call1(API_UI_WIN_DESTROY, (uint32_t)win);
+}
+
+int ui_poll_event(ui_event_t *out)
+{
+    int rc = (int)api_call1(API_UI_POLL_EVENT, (uint32_t)(uintptr_t)out);
+    geom_poll_saves();
+    return rc;
+}
+
+int ui_wait_event(ui_event_t *out)
+{
+    int rc = (int)api_call1(API_UI_WAIT_EVENT, (uint32_t)(uintptr_t)out);
+    geom_poll_saves();
+    return rc;
+}
+
+int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
+{
+    int rc = (int)api_call2(API_UI_WAIT_EVENT_TO, (uint32_t)(uintptr_t)out, ms);
+    geom_poll_saves();
+    return rc;
 }

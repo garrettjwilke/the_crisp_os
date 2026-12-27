@@ -268,6 +268,7 @@ void desk_prefs_reload(int apply_theme)
          old.panel_indicator != g_prefs.panel_indicator ||
          old.panel_indicator_size != g_prefs.panel_indicator_size)) {
         ui_win_invalidate(g_desk, 0);
+        panel_nub_sync();
     }
     if (g_dock > 0 && !dock_is_hidden() &&
         old.dock_edit_side != g_prefs.dock_edit_side) {
@@ -314,7 +315,6 @@ void desk_draw(void)
                 gfx_draw_icon_label(cx, ly, desk_icon_name(i), sel);
             }
         }
-        panel_draw_indicator(&c);
     } while (ui_win_more_draw(g_desk));
     ui_win_end_draw();
 }
@@ -430,6 +430,8 @@ static void draw_all(void)
             launch_draw();
         else if (ids[i] == g_panel)
             panel_draw();
+        else if (ids[i] == g_nub)
+            panel_nub_draw();
     }
 }
 
@@ -652,6 +654,7 @@ int main(int argc, char **argv)
         return 1;
     }
     dock_create();
+    panel_nub_sync();
     ui_hotkey_register(' ', UI_MOD_CMD);
     ui_hotkey_register(' ', UI_MOD_CTRL);
     ui_hotkey_register(' ', UI_MOD_CMD | UI_MOD_CTRL);
@@ -721,6 +724,10 @@ int main(int argc, char **argv)
             dock_event(&ev);
             continue;
         }
+        if (ev.win == (uint16_t)g_nub) {
+            panel_nub_event(&ev);
+            continue;
+        }
         if (ev.win == (uint16_t)g_desk)
             desk_event(&ev);
         if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD) &&
@@ -731,6 +738,7 @@ int main(int argc, char **argv)
     apps_popup_close();
     ui_float_label_hide();
     panel_close();
+    panel_nub_close();
     launch_close();
     /* Intentional Cmd-Q: close open GUI apps so none remain orphaned on console */
     {
