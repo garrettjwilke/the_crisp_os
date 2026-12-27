@@ -58,6 +58,7 @@ int      gfx_font_find(const char *name);
 int      gfx_set_font(int id);
 int      gfx_get_font(void);
 void     gfx_draw_text_ex(const gfx_text_req_t *req);
+int      gfx_draw_text_ex_w(const gfx_text_req_t *req);
 int      gfx_measure_text_ex(const gfx_text_req_t *req);
 int      rt_layout(rt_doc_t *doc, int width);
 void     rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y);

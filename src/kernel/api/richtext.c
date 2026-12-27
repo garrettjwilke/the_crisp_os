@@ -84,20 +84,6 @@ static int rt_char_width(const crisp_font_t *f, unsigned char uc, uint32_t style
     return w;
 }
 
-static int rt_measure_run(int font_id, uint32_t style, const char *s, int len)
-{
-    gfx_text_req_t req;
-    if (len <= 0 || !s)
-        return 0;
-    req.x = 0;
-    req.y = 0;
-    req.font_id = (int16_t)font_id;
-    req.len = (int16_t)len;
-    req.style = style;
-    req.text = s;
-    return gfx_measure_text_ex(&req);
-}
-
 typedef struct {
     int32_t line_w;
     int32_t avail;
@@ -451,6 +437,10 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
 
     view_bot = scroll_y + (int32_t)view->h;
     first = find_first_visible_line(doc, scroll_y);
+    {
+        int def_font = gfx_get_font();
+        int cached_fid = -1;
+        const crisp_font_t *cached_f = 0;
 
     for (i = first; i < (int)doc->line_count; i++) {
         const rt_line_t *ln = &doc->lines[i];
@@ -521,7 +511,11 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
 
             fid = rt_span_font(blk, sp);
             st = rt_span_style(blk, sp, doc->hover_link);
-            f = font_acquire(fid, gfx_get_font());
+            if (fid != cached_fid) {
+                cached_f = font_acquire(fid, def_font);
+                cached_fid = fid;
+            }
+            f = cached_f;
             gy = sy + (int)ln->ascent - (int)f->ascent;
 
             if (sp->flags & RT_SPAN_ICON) {
@@ -535,11 +529,10 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
                 treq.len = (int16_t)draw_len;
                 treq.style = st;
                 treq.text = sp->text + a;
-                gfx_draw_text_ex(&treq);
-                if (s < ln->end_span)
-                    x += rt_measure_run(fid, st, sp->text + a, draw_len);
+                x += gfx_draw_text_ex_w(&treq);
             }
         }
+    }
     }
 
     if (sel_lo >= 0 && sel_hi > sel_lo)

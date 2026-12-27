@@ -95,6 +95,7 @@ static const char *g_bm_items[BM_MAX];
 static ui_list_t g_toc_list;
 static const char *g_toc_items[TOC_MAX];
 static char g_toc_titles[TOC_MAX][80];
+static uint16_t g_toc_blk[TOC_MAX];
 static int g_ntoc;
 static ui_tabsidebar_t g_side;
 static ui_split_t g_split;
@@ -127,8 +128,31 @@ static int g_selecting;
 static int32_t g_sel_anchor;
 static int g_ctx_link;
 static int g_ctx_bm;
+static int g_cur_cursor = UI_CURSOR_ARROW;
 static char g_session_info[48];
 static const int g_scroll_speed_vals[4] = { 2, 4, 8, 12 };
+
+typedef struct {
+	gfx_rect_t c;
+	gfx_rect_t tab_r;
+	gfx_rect_t tool_r;
+	gfx_rect_t side_r;
+	gfx_rect_t split_r;
+	gfx_rect_t body_r;
+	gfx_rect_t sb_r;
+	gfx_rect_t st_r;
+	int        valid;
+} wiki_layout_t;
+
+static wiki_layout_t g_lay;
+
+static void set_cursor_fast(int cur)
+{
+	if (g_cur_cursor != cur) {
+		g_cur_cursor = cur;
+		ui_set_cursor(cur);
+	}
+}
 
 static tab_t *curtab(void);
 
@@ -363,46 +387,11 @@ static int try_open_corpus(void)
 	return -1;
 }
 
-static void build_toc(void)
-{
-	uint32_t i = 0;
-	g_ntoc = 0;
-	if (!g_art_loaded) {
-		refresh_toc_list();
-		return;
-	}
-	while (i < g_art.len && g_ntoc < TOC_MAX) {
-		if (g_art.style && (g_art.style[i] & STY_HEADING)) {
-			uint32_t e = i;
-			int n = 0;
-			while (e < g_art.len && g_art.text[e] != '\n')
-				e++;
-			while (i < e && n < 79)
-				g_toc_titles[g_ntoc][n++] = g_art.text[i++];
-			g_toc_titles[g_ntoc][n] = '\0';
-			g_ntoc++;
-			i = e;
-		} else {
-			i++;
-		}
-	}
-	refresh_toc_list();
-}
-
-static int link_at(uint32_t off)
-{
-	int i;
-	for (i = 0; i < g_art.nlinks; i++) {
-		if (off >= g_art.links[i].start && off < g_art.links[i].end)
-			return i;
-	}
-	return -1;
-}
-
 static void build_doc(void)
 {
 	uint16_t nb = 0, ns = 0;
 	uint32_t i = 0;
+	int cur_link = 0;
 
 	memset(&g_doc, 0, sizeof(g_doc));
 	g_doc.blocks = g_blks;
@@ -414,8 +403,11 @@ static void build_doc(void)
 	g_doc.caret = -1;
 	g_doc.hover_link = 0;
 	g_doc_built = 0;
-	if (!g_art_loaded || !g_blks || !g_spans || !g_lines)
+	g_ntoc = 0;
+	if (!g_art_loaded || !g_blks || !g_spans || !g_lines) {
+		refresh_toc_list();
 		return;
+	}
 
 	if (g_art.title[0] && nb < RT_BLK_CAP && ns < RT_SPAN_CAP) {
 		rt_block_t *blk = &g_blks[nb++];
@@ -441,24 +433,53 @@ static void build_doc(void)
 			continue;
 		}
 		end = i;
-		while (end < g_art.len && g_art.text[end] != '\n')
-			end++;
-		if (g_art.style && (g_art.style[i] & STY_HEADING))
+		{
+			const char *nl = (const char *)memchr(g_art.text + i, '\n',
+							      (size_t)(g_art.len - i));
+			end = nl ? (uint32_t)(nl - g_art.text) : g_art.len;
+		}
+		if (g_art.style && (g_art.style[i] & STY_HEADING)) {
 			kind = RT_BLK_H2;
+			if (g_ntoc < TOC_MAX) {
+				uint32_t tlen = end - i;
+				if (tlen > 79)
+					tlen = 79;
+				memcpy(g_toc_titles[g_ntoc], g_art.text + i, (size_t)tlen);
+				g_toc_titles[g_ntoc][tlen] = '\0';
+				g_toc_blk[g_ntoc] = nb;
+				g_ntoc++;
+			}
+		}
 		first = ns;
 		p = i;
 		while (p < end && ns < RT_SPAN_CAP) {
 			unsigned char st = g_art.style ? g_art.style[p] : 0;
-			int lk = (st & STY_LINK) ? link_at(p) : -1;
-			uint32_t run = p + 1;
+			int lk = -1;
+			uint32_t run;
 			rt_span_t *sp;
-			while (run < end) {
-				unsigned char st2 = g_art.style ? g_art.style[run] : 0;
-				int lk2 = (st2 & STY_LINK) ? link_at(run) : -1;
-				if (((st2 ^ st) & (STY_BOLD | STY_ITALIC | STY_HEADING | STY_LINK)) || lk2 != lk)
-					break;
-				run++;
+
+			if (st & STY_LINK) {
+				while (cur_link < g_art.nlinks && g_art.links[cur_link].end <= p)
+					cur_link++;
+				if (cur_link < g_art.nlinks &&
+				    p >= g_art.links[cur_link].start &&
+				    p < g_art.links[cur_link].end) {
+					lk = cur_link;
+					run = g_art.links[cur_link].end;
+					if (run > end)
+						run = end;
+				} else {
+					run = p + 1;
+				}
+			} else if (g_art.style) {
+				int rem = (int)(end - p);
+				int rlen = crisp_find_fmt_run((const uint8_t *)(g_art.style + p),
+							      rem > 32767 ? 32767 : rem, st);
+				run = p + (uint32_t)(rlen > 0 ? rlen : 1);
+			} else {
+				run = end;
 			}
+
 			sp = &g_spans[ns++];
 			memset(sp, 0, sizeof(*sp));
 			sp->text = g_art.text + p;
@@ -487,6 +508,7 @@ static void build_doc(void)
 	g_doc.block_count = nb;
 	g_doc.span_count = ns;
 	g_doc_built = 1;
+	refresh_toc_list();
 }
 
 static void layout_doc(int width)
@@ -502,25 +524,26 @@ static int load_entry(int entry, int push_hist)
 {
 	struct wiki_idx idx;
 	tab_t *t = curtab();
+	int show_busy = 0;
 
 	if (!g_pack_ok || !t)
 		return -1;
-	ui_busy_begin("Loading article...", UI_BUSY_CRITICAL);
-	if (wiki_read_entry(&g_pack, entry, &idx) != 0) {
-		ui_busy_end();
+	if (wiki_read_entry(&g_pack, entry, &idx) != 0)
 		return -1;
-	}
 	if (idx.flags & WIKI_IDX_REDIRECT) {
 		entry = (int)idx.offset;
-		if (wiki_read_entry(&g_pack, entry, &idx) != 0) {
-			ui_busy_end();
+		if (wiki_read_entry(&g_pack, entry, &idx) != 0)
 			return -1;
-		}
+	}
+	if (idx.length > 16384u) {
+		show_busy = 1;
+		ui_busy_begin("Loading article...", UI_BUSY_CRITICAL);
 	}
 	wiki_article_free(&g_art);
 	wiki_article_init(&g_art);
-	if (wiki_load_article(&g_pack, entry, &g_art) != 0) {
-		ui_busy_end();
+	if (wiki_load_article_idx(&g_pack, &idx, &g_art) != 0) {
+		if (show_busy)
+			ui_busy_end();
 		ui_alert(WIKI_TITLE, "Could not load article.");
 		return -1;
 	}
@@ -536,10 +559,11 @@ static int load_entry(int entry, int push_hist)
 	g_sb.pos = 0;
 	g_doc.layout_w = 0;
 	g_selecting = 0;
-	build_toc();
+	g_lay.valid = 0;
 	build_doc();
 	update_window_title();
-	ui_busy_end();
+	if (show_busy)
+		ui_busy_end();
 	if (g_game && !g_game_done) {
 		if (!push_hist)
 			; /* TOC jump */
@@ -589,6 +613,7 @@ static void open_home(void)
 	strcpy(t->title, "Search");
 	g_art_loaded = 0;
 	g_ntoc = 0;
+	g_lay.valid = 0;
 	refresh_toc_list();
 	update_window_title();
 	refresh_tabs();
@@ -651,50 +676,14 @@ static void switch_tab(int idx)
 
 static void do_search(void)
 {
-	int lo, i;
 	g_nhits = 0;
 	g_searched = 1;
 	if (!g_pack_ok || !g_query_buf[0]) {
 		refresh_hits();
 		return;
 	}
-	lo = wiki_prefix_lower(&g_pack, g_query_buf);
-	for (i = 0; i < WIKI_SEARCH_MAX; i++) {
-		struct wiki_idx e;
-		char title[WIKI_TITLE_MAX];
-		int tlen, plen = (int)strlen(g_query_buf);
-		if (lo + i >= (int)g_pack.meta.n_entries)
-			break;
-		if (wiki_read_entry(&g_pack, lo + i, &e) != 0)
-			break;
-		tlen = wiki_read_title(&g_pack, &e, title, (int)sizeof(title));
-		if (tlen < 0)
-			break;
-		if (wiki_title_cmp(title, tlen < plen ? tlen : plen,
-				   g_query_buf, plen) != 0 &&
-		    !(tlen >= plen && wiki_title_cmp(title, plen, g_query_buf, plen) == 0))
-			break;
-		{
-			int k, ok = 1;
-			if (tlen < plen)
-				ok = 0;
-			for (k = 0; ok && k < plen; k++) {
-				char a = title[k], b = g_query_buf[k];
-				if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-				if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-				if (a == '_') a = ' ';
-				if (b == '_') b = ' ';
-				if (a != b)
-					ok = 0;
-			}
-			if (!ok)
-				break;
-		}
-		strncpy(g_hit_titles[g_nhits], title, WIKI_TITLE_MAX - 1);
-		g_hit_titles[g_nhits][WIKI_TITLE_MAX - 1] = '\0';
-		g_hit_entry[g_nhits] = lo + i;
-		g_nhits++;
-	}
+	g_nhits = wiki_search_prefix(&g_pack, g_query_buf,
+				     g_hit_titles, g_hit_entry, WIKI_SEARCH_MAX);
 	g_hits.selected = g_nhits > 0 ? 0 : -1;
 	refresh_hits();
 	set_status(g_nhits ? "Select a title" : "No matches");
@@ -847,6 +836,7 @@ static void on_settings_changed(void *ctx)
 	strncpy(g_prefs.head_font, g_head_font_name, sizeof(g_prefs.head_font) - 1);
 	g_prefs.head_font[sizeof(g_prefs.head_font) - 1] = '\0';
 	apply_article_fonts();
+	g_lay.valid = 0;
 	prefs_save(&g_prefs);
 	sync_menu_checks();
 	request_redraw();
@@ -1053,16 +1043,19 @@ static void handle_cmd(int cmd)
 			break;
 		g_prefs.toc_open = 1;
 		g_prefs.toc_tab = SIDE_TAB_BOOKMARKS;
+		g_lay.valid = 0;
 		refresh_bms();
 		sync_menu_checks();
 		break;
 	case CMD_TOC:
 		g_prefs.toc_open = 1;
 		g_prefs.toc_tab = SIDE_TAB_CONTENTS;
+		g_lay.valid = 0;
 		sync_menu_checks();
 		break;
 	case CMD_SIDEBAR:
 		g_prefs.toc_open = !g_prefs.toc_open;
+		g_lay.valid = 0;
 		sync_menu_checks();
 		break;
 	case CMD_GAME:
@@ -1160,11 +1153,27 @@ static void layout_rects(const gfx_rect_t *c, gfx_rect_t *tab_r, gfx_rect_t *too
 	*body_r = rem;
 }
 
+static int ensure_layout(void)
+{
+	if (g_lay.valid)
+		return 0;
+	if (ui_win_content(g_win, &g_lay.c) != 0)
+		return -1;
+	layout_rects(&g_lay.c, &g_lay.tab_r, &g_lay.tool_r, &g_lay.side_r,
+		     &g_lay.split_r, &g_lay.body_r, &g_lay.sb_r, &g_lay.st_r);
+	g_lay.valid = 1;
+	return 0;
+}
+
 static void sync_article_layout(const gfx_rect_t *body_r)
 {
 	int32_t max_y;
+	int want_w = body_r->w - 8;
 
-	layout_doc(body_r->w - 8);
+	if (want_w < 24)
+		want_w = 24;
+	if (!g_doc_built || g_doc.layout_w != (uint16_t)want_w)
+		layout_doc(want_w);
 	g_sb.viewport = body_r->h;
 	g_sb.content = g_doc.total_h > 0 ? g_doc.total_h : 1;
 	max_y = g_doc.total_h - body_r->h;
@@ -1187,75 +1196,120 @@ static void draw_article_pane(const gfx_rect_t *body_r)
 	}
 }
 
+/* Redraw only the visible lines containing link_a or link_b (for hover feedback). */
+static void redraw_link_lines(const gfx_rect_t *body_r, uint16_t link_a, uint16_t link_b)
+{
+	int i;
+	int32_t view_bot = g_scroll_y + (int32_t)body_r->h;
+
+	if (g_doc.line_count == 0 || ui_win_begin_scroll(g_win) != 0)
+		return;
+
+	for (i = 0; i < (int)g_doc.line_count; i++) {
+		const rt_line_t *ln = &g_doc.lines[i];
+		uint16_t s;
+		int hit = 0;
+
+		if (ln->y + (int32_t)ln->h <= g_scroll_y)
+			continue;
+		if (ln->y >= view_bot)
+			break;
+		for (s = ln->start_span; s <= ln->end_span && s < g_doc.span_count; s++) {
+			uint16_t lid = g_doc.spans[s].link_id;
+			if (lid != 0 && (lid == link_a || lid == link_b)) {
+				hit = 1;
+				break;
+			}
+		}
+		if (hit) {
+			gfx_rect_t lr;
+			int32_t sy = (int32_t)body_r->y + (ln->y - g_scroll_y);
+			int32_t ey = sy + (int32_t)ln->h;
+			if (sy < body_r->y)
+				sy = body_r->y;
+			if (ey > body_r->y + body_r->h)
+				ey = body_r->y + body_r->h;
+			if (ey > sy) {
+				lr.x = body_r->x;
+				lr.y = (int16_t)sy;
+				lr.w = body_r->w;
+				lr.h = (int16_t)(ey - sy);
+				if (gfx_push_clip(&lr) == 0) {
+					gfx_fill_rect(&lr, GFX_PAT_WHITE);
+					rt_draw(&g_doc, &lr, g_scroll_y + (int32_t)(lr.y - body_r->y));
+					if (g_prefs.dark_mode)
+						gfx_invert_rect(&lr);
+					gfx_pop_clip();
+				}
+			}
+		}
+	}
+	ui_win_end_draw();
+}
+
 static void draw(void)
 {
-	gfx_rect_t c, tab_r, tool_r, side_r, split_r, body_r, sb_r, st_r;
 	tab_t *t = curtab();
 	int home = !t || t->home;
 
 	if (ui_win_begin_draw(g_win) != 0)
 		return;
-	if (ui_win_content(g_win, &c) != 0) {
+	g_lay.valid = 0;
+	if (ensure_layout() != 0) {
 		ui_win_end_draw();
 		return;
 	}
-	layout_rects(&c, &tab_r, &tool_r, &side_r, &split_r, &body_r, &sb_r, &st_r);
 	if (!home) {
 		ui_scroll_defer_cancel(&g_sb_defer);
-		sync_article_layout(&body_r);
+		sync_article_layout(&g_lay.body_r);
 		ui_scroll_defer_sync(&g_sb_defer, g_scroll_y);
 	}
 	do {
-		gfx_fill_rect(&c, GFX_PAT_WHITE);
+		gfx_fill_rect(&g_lay.c, GFX_PAT_WHITE);
 		refresh_tabs();
-		ui_w_tabs_draw(&tab_r, &g_ui_tabs);
+		ui_w_tabs_draw(&g_lay.tab_r, &g_ui_tabs);
 		if (home) {
 			g_query.caret_on = 1;
-			ui_w_textfield_draw(&tool_r, &g_query);
-			ui_w_list_draw(&body_r, &g_hits);
+			ui_w_textfield_draw(&g_lay.tool_r, &g_query);
+			ui_w_list_draw(&g_lay.body_r, &g_hits);
 		} else {
-			draw_article_pane(&body_r);
-			ui_draw_scrollbar(&sb_r, &g_sb);
+			draw_article_pane(&g_lay.body_r);
+			ui_draw_scrollbar(&g_lay.sb_r, &g_sb);
 		}
-		if (side_r.w > 0) {
+		if (g_lay.side_r.w > 0) {
 			sync_sidebar_list();
-			ui_w_tabsidebar_draw(&side_r, &g_side);
+			ui_w_tabsidebar_draw(&g_lay.side_r, &g_side);
 			if (g_prefs.toc_tab == SIDE_TAB_CONTENTS && g_ntoc <= 0 &&
 			    g_side.list_r.w > 0) {
 				gfx_draw_text(g_side.list_r.x + 6, g_side.list_r.y + 6,
 					      home ? "No contents" : "No headings");
 			}
-			if (split_r.w > 0)
-				ui_w_split_draw(&split_r, &g_split);
+			if (g_lay.split_r.w > 0)
+				ui_w_split_draw(&g_lay.split_r, &g_split);
 		}
-		ui_w_statusbar_draw(&st_r, &g_st);
+		ui_w_statusbar_draw(&g_lay.st_r, &g_st);
 	} while (ui_win_more_draw(g_win));
 	ui_win_end_draw();
 }
 
 static void draw_query_fast(void)
 {
-	gfx_rect_t c, tab_r, tool_r, side_r, split_r, body_r, sb_r, st_r;
-
-	if (ui_win_content(g_win, &c) != 0)
+	if (ensure_layout() != 0)
 		return;
-	layout_rects(&c, &tab_r, &tool_r, &side_r, &split_r, &body_r, &sb_r, &st_r);
 	g_query.caret_on = 1;
 	if (ui_win_begin_scroll(g_win) == 0) {
-		ui_w_textfield_draw(&tool_r, &g_query);
+		ui_w_textfield_draw(&g_lay.tool_r, &g_query);
 		ui_win_end_draw();
 	} else {
 		request_redraw();
 	}
 }
 
-static void draw_scroll_preview(const gfx_rect_t *sb_r, const gfx_rect_t *st_r)
+static void draw_scroll_preview(const gfx_rect_t *sb_r)
 {
-	if (ui_win_begin_scroll(g_win) != 0)
+	if (sb_r->w <= 0 || ui_win_begin_scroll(g_win) != 0)
 		return;
-	if (sb_r->w > 0)
-		ui_draw_scrollbar(sb_r, &g_sb);
-	ui_w_statusbar_draw(st_r, &g_st);
+	ui_draw_scrollbar(sb_r, &g_sb);
 	ui_win_end_draw();
 }
 
@@ -1294,9 +1348,10 @@ static int article_scroll_delta(uint16_t key, int32_t page, int32_t *delta)
 }
 
 static void scroll_article_to(int32_t new_y, const gfx_rect_t *body_r,
-			     const gfx_rect_t *sb_r, const gfx_rect_t *st_r)
+			     const gfx_rect_t *sb_r)
 {
 	int32_t old_y = g_scroll_y;
+	int32_t dy;
 
 	sync_article_layout(body_r);
 	if (new_y < 0)
@@ -1309,11 +1364,37 @@ static void scroll_article_to(int32_t new_y, const gfx_rect_t *body_r,
 	g_sb.pos = new_y;
 	ui_scroll_defer_sync(&g_sb_defer, new_y);
 	if (new_y == old_y) {
-		draw_scroll_preview(sb_r, st_r);
+		draw_scroll_preview(sb_r);
 		return;
 	}
-	if (!g_prefs.dark_mode && ui_win_begin_scroll(g_win) == 0) {
-		rt_scroll(&g_doc, body_r, old_y, new_y);
+	dy = new_y - old_y;
+	if (ui_win_begin_scroll(g_win) == 0) {
+		if (!g_prefs.dark_mode) {
+			rt_scroll(&g_doc, body_r, old_y, new_y);
+		} else if (dy >= (int32_t)body_r->h || dy <= -(int32_t)body_r->h) {
+			gfx_fill_rect(body_r, GFX_PAT_WHITE);
+			draw_article_pane(body_r);
+		} else {
+			gfx_rect_t strip;
+			int32_t strip_scroll;
+			gfx_scroll_rect(body_r, 0, (int)(-dy));
+			strip.x = body_r->x;
+			strip.w = body_r->w;
+			if (dy > 0) {
+				strip.y = (int16_t)(body_r->y + body_r->h - dy);
+				strip.h = (int16_t)dy;
+			} else {
+				strip.y = body_r->y;
+				strip.h = (int16_t)(-dy);
+			}
+			strip_scroll = new_y + (int32_t)(strip.y - body_r->y);
+			if (gfx_push_clip(&strip) == 0) {
+				gfx_fill_rect(&strip, GFX_PAT_WHITE);
+				rt_draw(&g_doc, &strip, strip_scroll);
+				gfx_invert_rect(&strip);
+				gfx_pop_clip();
+			}
+		}
 		ui_draw_scrollbar(sb_r, &g_sb);
 		ui_win_end_draw();
 	} else {
@@ -1322,7 +1403,7 @@ static void scroll_article_to(int32_t new_y, const gfx_rect_t *body_r,
 }
 
 static void defer_article_scroll(int32_t new_y, const gfx_rect_t *body_r,
-				const gfx_rect_t *sb_r, const gfx_rect_t *st_r)
+				const gfx_rect_t *sb_r)
 {
 	int32_t max_y;
 	int sres;
@@ -1338,16 +1419,15 @@ static void defer_article_scroll(int32_t new_y, const gfx_rect_t *body_r,
 
 	sres = ui_scroll_defer_notify(&g_sb_defer, &g_sb, new_y);
 	if (sres == UI_SCROLL_DEFER)
-		draw_scroll_preview(sb_r, st_r);
+		draw_scroll_preview(sb_r);
 	else
-		scroll_article_to(g_sb.pos, body_r, sb_r, st_r);
+		scroll_article_to(g_sb.pos, body_r, sb_r);
 }
 
-static void commit_article_scroll(const gfx_rect_t *body_r, const gfx_rect_t *sb_r,
-				 const gfx_rect_t *st_r)
+static void commit_article_scroll(const gfx_rect_t *body_r, const gfx_rect_t *sb_r)
 {
 	if (g_sb_defer.pending || g_sb.pos != g_scroll_y)
-		scroll_article_to(g_sb.pos, body_r, sb_r, st_r);
+		scroll_article_to(g_sb.pos, body_r, sb_r);
 }
 
 static void activate_search(void)
@@ -1362,7 +1442,6 @@ static void activate_search(void)
 static int handle_query_event(const gfx_rect_t *tool_r, const ui_event_t *ev)
 {
 	int r = ui_w_textfield_event(tool_r, &g_query, ev);
-	int was_searched;
 
 	if (r == 2) {
 		activate_search();
@@ -1371,7 +1450,6 @@ static int handle_query_event(const gfx_rect_t *tool_r, const ui_event_t *ev)
 	if (r <= 0)
 		return 0;
 
-	was_searched = g_searched;
 	if (ev->type == UI_EV_KEY)
 		g_searched = 0;
 
@@ -1379,17 +1457,14 @@ static int handle_query_event(const gfx_rect_t *tool_r, const ui_event_t *ev)
 		ui_event_t next;
 		while (ui_poll_event(&next) > 0) {
 			if (next.type == UI_EV_KEY && next.win == (uint16_t)g_win &&
-			    next.key != UI_KEY_ESC) {
+			    next.key != UI_KEY_ESC && !(next.mods & UI_MOD_CMD)) {
 				int r2 = ui_w_textfield_event(tool_r, &g_query, &next);
 				if (r2 == 2) {
 					activate_search();
 					return 1;
 				}
 			} else {
-				if (was_searched)
-					request_redraw();
-				else
-					draw_query_fast();
+				draw_query_fast();
 				g_replay = next;
 				g_replay_on = 1;
 				return 1;
@@ -1397,10 +1472,7 @@ static int handle_query_event(const gfx_rect_t *tool_r, const ui_event_t *ev)
 		}
 	}
 
-	if (was_searched)
-		request_redraw();
-	else
-		draw_query_fast();
+	draw_query_fast();
 	return 1;
 }
 
@@ -1414,16 +1486,23 @@ static void follow_link(int link_id, int new_tab)
 	open_title(title, new_tab);
 }
 
-static void jump_toc(int idx, const gfx_rect_t *body_r, const gfx_rect_t *sb_r,
-		     const gfx_rect_t *st_r)
+static void jump_toc(int idx, const gfx_rect_t *body_r, const gfx_rect_t *sb_r)
 {
 	int32_t jump = 0;
+	int i;
+	uint16_t target_blk;
+
 	if (idx < 0 || idx >= g_ntoc)
 		return;
 	sync_article_layout(body_r);
-	if (g_ntoc > 1)
-		jump = (int32_t)((long)idx * g_doc.total_h / g_ntoc);
-	defer_article_scroll(jump, body_r, sb_r, st_r);
+	target_blk = g_toc_blk[idx];
+	for (i = 0; i < (int)g_doc.line_count; i++) {
+		if (g_doc.lines[i].block_idx >= target_blk) {
+			jump = g_doc.lines[i].y;
+			break;
+		}
+	}
+	scroll_article_to(jump, body_r, sb_r);
 }
 
 static void apply_split_width(const gfx_rect_t *split_r)
@@ -1440,6 +1519,7 @@ static void apply_split_width(const gfx_rect_t *split_r)
 	if (toc_w > TOC_W_MAX)
 		toc_w = TOC_W_MAX;
 	g_prefs.toc_w = toc_w;
+	g_lay.valid = 0;
 }
 
 static int run_selftest(void)
@@ -1538,7 +1618,7 @@ int main(int argc, char **argv)
 {
 	ui_win_desc_t d;
 	ui_event_t ev;
-	gfx_rect_t wa, c, tab_r, tool_r, side_r, split_r, body_r, sb_r, st_r;
+	gfx_rect_t wa;
 	char open_arg[WIKI_TITLE_MAX];
 
 	if (crisp_maybe_help(argc, argv, WIKI_APP))
@@ -1629,8 +1709,6 @@ int main(int argc, char **argv)
 	if (g_prefs.art_max)
 		ui_win_maximize(g_win, 1);
 	ui_scroll_defer_init(&g_sb_defer, g_win, SCROLL_TIMER, &g_sb);
-	g_sb_defer.settle_ms = 300;
-	g_sb_defer.rapid_ms = 300;
 
 	open_arg[0] = '\0';
 	if (argc > 1 && argv[1] && argv[1][0]) {
@@ -1642,7 +1720,7 @@ int main(int argc, char **argv)
 	} else {
 		restore_session();
 	}
-	draw();
+	request_redraw();
 
 	for (;;) {
 		tab_t *t;
@@ -1675,8 +1753,12 @@ int main(int argc, char **argv)
 		}
 		if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
 			ui_event_t next;
+			if (ev.type == UI_EV_RESIZE)
+				g_lay.valid = 0;
 			while (ui_poll_event(&next) > 0) {
-				if (next.type != UI_EV_RESIZE && next.type != UI_EV_REDRAW) {
+				if (next.type == UI_EV_RESIZE) {
+					g_lay.valid = 0;
+				} else if (next.type != UI_EV_REDRAW) {
 					draw();
 					ev = next;
 					goto handle_ev;
@@ -1685,14 +1767,25 @@ int main(int argc, char **argv)
 			draw();
 			continue;
 		}
-		if (ui_win_content(g_win, &c) != 0)
+		if (ensure_layout() != 0)
 			continue;
-		layout_rects(&c, &tab_r, &tool_r, &side_r, &split_r, &body_r, &sb_r, &st_r);
 		t = curtab();
 		home = !t || t->home;
 
+		/* Fast path: focused search-bar typing skips tab/sidebar TRAP #1 calls */
+		if (home && ev.type == UI_EV_KEY && !(ev.mods & UI_MOD_CMD) &&
+		    !((ev.mods & UI_MOD_CTRL) && ev.key == UI_KEY_TAB)) {
+			if (handle_query_event(&g_lay.tool_r, &ev))
+				continue;
+			if (ev.key == UI_KEY_UP || ev.key == UI_KEY_DOWN) {
+				if (ui_w_list_event(&g_lay.body_r, &g_hits, &ev))
+					request_redraw();
+				continue;
+			}
+		}
+
 		{
-			int tr = ui_w_tabs_event(&tab_r, &g_ui_tabs, &ev);
+			int tr = ui_w_tabs_event(&g_lay.tab_r, &g_ui_tabs, &ev);
 			if (tr == UI_TABS_EV_SELECT) {
 				switch_tab(g_ui_tabs.selected);
 				request_redraw();
@@ -1723,18 +1816,18 @@ int main(int argc, char **argv)
 			};
 			g_ctx_link = -1;
 			g_ctx_bm = -1;
-			if (!home && gfx_rect_contains(&body_r, ev.x, ev.y)) {
+			if (!home && gfx_rect_contains(&g_lay.body_r, ev.x, ev.y)) {
 				rt_hit_t hit;
-				sync_article_layout(&body_r);
-				if (rt_hit_test(&g_doc, &body_r, g_scroll_y, ev.x, ev.y, &hit) == 0 &&
+				sync_article_layout(&g_lay.body_r);
+				if (rt_hit_test(&g_doc, &g_lay.body_r, g_scroll_y, ev.x, ev.y, &hit) == 0 &&
 				    hit.link_id > 0) {
 					g_ctx_link = hit.link_id;
 					ui_win_set_context_menu(g_win, link_ctx, 3);
 				}
-			} else if (side_r.w > 0 && g_prefs.toc_tab == SIDE_TAB_BOOKMARKS &&
+			} else if (g_lay.side_r.w > 0 && g_prefs.toc_tab == SIDE_TAB_BOOKMARKS &&
 				   gfx_rect_contains(&g_side.list_r, ev.x, ev.y)) {
 				sync_sidebar_list();
-				ui_w_tabsidebar_event(&side_r, &g_side, &ev);
+				ui_w_tabsidebar_event(&g_lay.side_r, &g_side, &ev);
 				if (g_bm_list.selected >= 0 && g_bm_list.selected < g_bms.n) {
 					g_ctx_bm = g_bm_list.selected;
 					ui_win_set_context_menu(g_win, bm_ctx, 3);
@@ -1743,16 +1836,16 @@ int main(int argc, char **argv)
 			continue;
 		}
 
-		if (side_r.w > 0) {
-			if (split_r.w > 0 && ui_w_split_event(&split_r, &g_split, &ev) > 0) {
-				apply_split_width(&split_r);
+		if (g_lay.side_r.w > 0) {
+			if (g_lay.split_r.w > 0 && ui_w_split_event(&g_lay.split_r, &g_split, &ev) > 0) {
+				apply_split_width(&g_lay.split_r);
 				request_redraw();
 				continue;
 			}
 			{
 				int sres;
 				sync_sidebar_list();
-				sres = ui_w_tabsidebar_event(&side_r, &g_side, &ev);
+				sres = ui_w_tabsidebar_event(&g_lay.side_r, &g_side, &ev);
 				if (sres == UI_TABSIDE_EV_TAB) {
 					g_prefs.toc_tab = g_side.selected;
 					request_redraw();
@@ -1768,7 +1861,7 @@ int main(int argc, char **argv)
 					    g_bm_list.selected < g_bms.n)
 						open_title(g_bms.item[g_bm_list.selected].title, 0);
 					else if (!home)
-						jump_toc(g_toc_list.selected, &body_r, &sb_r, &st_r);
+						jump_toc(g_toc_list.selected, &g_lay.body_r, &g_lay.sb_r);
 					request_redraw();
 					continue;
 				}
@@ -1777,7 +1870,7 @@ int main(int argc, char **argv)
 
 		if (ev.type == UI_EV_KEY && (ev.mods & UI_MOD_CMD)) {
 			if (!home)
-				commit_article_scroll(&body_r, &sb_r, &st_r);
+				commit_article_scroll(&g_lay.body_r, &g_lay.sb_r);
 			if (handle_app_shortcut(&ev)) {
 				request_redraw();
 				continue;
@@ -1785,29 +1878,29 @@ int main(int argc, char **argv)
 		}
 
 		if (home) {
-			if (handle_query_event(&tool_r, &ev))
+			if (handle_query_event(&g_lay.tool_r, &ev))
 				continue;
-			if (ui_w_list_event(&body_r, &g_hits, &ev)) {
+			if (ui_w_list_event(&g_lay.body_r, &g_hits, &ev)) {
 				if (ev.type == UI_EV_DOUBLE_CLICK &&
 				    g_hits.selected >= 0 && g_hits.selected < g_nhits)
 					load_entry(g_hit_entry[g_hits.selected], 1);
 				request_redraw();
 			} else if (ev.type == UI_EV_KEY &&
 				   (ev.key == UI_KEY_UP || ev.key == UI_KEY_DOWN)) {
-				ui_w_list_event(&body_r, &g_hits, &ev);
+				ui_w_list_event(&g_lay.body_r, &g_hits, &ev);
 				request_redraw();
 			}
 			continue;
 		}
 
 		{
-			int sres = ui_scroll_defer_event(&g_sb_defer, &sb_r, &g_sb, &ev);
+			int sres = ui_scroll_defer_event(&g_sb_defer, &g_lay.sb_r, &g_sb, &ev);
 			if (sres == UI_SCROLL_DEFER) {
-				draw_scroll_preview(&sb_r, &st_r);
+				draw_scroll_preview(&g_lay.sb_r);
 				continue;
 			}
 			if (sres == UI_SCROLL_RENDER || sres == UI_SCROLL_COMMIT) {
-				scroll_article_to(g_sb.pos, &body_r, &sb_r, &st_r);
+				scroll_article_to(g_sb.pos, &g_lay.body_r, &g_lay.sb_r);
 				continue;
 			}
 		}
@@ -1815,42 +1908,38 @@ int main(int argc, char **argv)
 		if (ev.type == UI_EV_MOUSE_MOVE) {
 			if (g_selecting) {
 				rt_hit_t hit;
-				if (rt_hit_test(&g_doc, &body_r, g_scroll_y, ev.x, ev.y, &hit) == 0) {
+				if (rt_hit_test(&g_doc, &g_lay.body_r, g_scroll_y, ev.x, ev.y, &hit) == 0) {
 					int32_t a = g_sel_anchor < hit.char_index ? g_sel_anchor : hit.char_index;
 					int32_t b = g_sel_anchor > hit.char_index ? g_sel_anchor : hit.char_index;
 					if (g_prefs.dark_mode) {
-						rt_select_update(&g_doc, &body_r, g_scroll_y, a, b);
+						rt_select_update(&g_doc, &g_lay.body_r, g_scroll_y, a, b);
 						request_redraw();
 					} else if (ui_win_begin_scroll(g_win) == 0) {
-						rt_select_update(&g_doc, &body_r, g_scroll_y, a, b);
+						rt_select_update(&g_doc, &g_lay.body_r, g_scroll_y, a, b);
 						ui_win_end_draw();
 					}
 				}
 				continue;
 			}
-			if (gfx_rect_contains(&body_r, ev.x, ev.y)) {
+			if (gfx_rect_contains(&g_lay.body_r, ev.x, ev.y)) {
 				rt_hit_t hit;
 				uint16_t old = g_doc.hover_link;
-				sync_article_layout(&body_r);
-				if (rt_hit_test(&g_doc, &body_r, g_scroll_y, ev.x, ev.y, &hit) == 0 &&
+				sync_article_layout(&g_lay.body_r);
+				if (rt_hit_test(&g_doc, &g_lay.body_r, g_scroll_y, ev.x, ev.y, &hit) == 0 &&
 				    hit.link_id > 0) {
 					g_doc.hover_link = hit.link_id;
-					ui_set_cursor(UI_CURSOR_HAND);
+					set_cursor_fast(UI_CURSOR_HAND);
 				} else {
 					g_doc.hover_link = 0;
-					ui_set_cursor(UI_CURSOR_ARROW);
+					set_cursor_fast(UI_CURSOR_ARROW);
 				}
-				if (g_doc.hover_link != old && ui_win_begin_scroll(g_win) == 0) {
-					draw_article_pane(&body_r);
-					ui_win_end_draw();
-				}
+				if (g_doc.hover_link != old)
+					redraw_link_lines(&g_lay.body_r, old, g_doc.hover_link);
 			} else if (g_doc.hover_link) {
+				uint16_t old = g_doc.hover_link;
 				g_doc.hover_link = 0;
-				ui_set_cursor(UI_CURSOR_ARROW);
-				if (ui_win_begin_scroll(g_win) == 0) {
-					draw_article_pane(&body_r);
-					ui_win_end_draw();
-				}
+				set_cursor_fast(UI_CURSOR_ARROW);
+				redraw_link_lines(&g_lay.body_r, old, 0);
 			}
 			continue;
 		}
@@ -1864,8 +1953,8 @@ int main(int argc, char **argv)
 			int32_t next_y;
 			int32_t delta = 0;
 			int32_t page;
-			sync_article_layout(&body_r);
-			page = article_page_delta(&body_r);
+			sync_article_layout(&g_lay.body_r);
+			page = article_page_delta(&g_lay.body_r);
 			if (!article_scroll_delta(ev.key, page, &delta))
 				continue;
 			next_y = (g_sb_defer.pending ? g_sb.pos : g_scroll_y) + delta;
@@ -1878,24 +1967,24 @@ int main(int argc, char **argv)
 					    article_scroll_delta(next.key, page, &d2)) {
 						next_y += d2;
 					} else {
-						defer_article_scroll(next_y, &body_r, &sb_r, &st_r);
+						defer_article_scroll(next_y, &g_lay.body_r, &g_lay.sb_r);
 						g_replay = next;
 						g_replay_on = 1;
 						goto scrolled;
 					}
 				}
 			}
-			defer_article_scroll(next_y, &body_r, &sb_r, &st_r);
+			defer_article_scroll(next_y, &g_lay.body_r, &g_lay.sb_r);
 scrolled:
 			continue;
 		}
 
 		if ((ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_DOUBLE_CLICK) &&
-		    gfx_rect_contains(&body_r, ev.x, ev.y)) {
+		    gfx_rect_contains(&g_lay.body_r, ev.x, ev.y)) {
 			rt_hit_t hit;
-			commit_article_scroll(&body_r, &sb_r, &st_r);
-			sync_article_layout(&body_r);
-			if (rt_hit_test(&g_doc, &body_r, g_scroll_y, ev.x, ev.y, &hit) == 0) {
+			commit_article_scroll(&g_lay.body_r, &g_lay.sb_r);
+			sync_article_layout(&g_lay.body_r);
+			if (rt_hit_test(&g_doc, &g_lay.body_r, g_scroll_y, ev.x, ev.y, &hit) == 0) {
 				if (hit.link_id > 0) {
 					int dbl = (ev.type == UI_EV_DOUBLE_CLICK);
 					if (g_prefs.link_click == LINK_CLICK_DOUBLE && !dbl)
@@ -1907,11 +1996,11 @@ scrolled:
 					g_selecting = 1;
 					g_sel_anchor = hit.char_index;
 					if (g_prefs.dark_mode) {
-						rt_select_update(&g_doc, &body_r, g_scroll_y,
+						rt_select_update(&g_doc, &g_lay.body_r, g_scroll_y,
 								 hit.char_index, hit.char_index);
 						request_redraw();
 					} else if (ui_win_begin_scroll(g_win) == 0) {
-						rt_select_update(&g_doc, &body_r, g_scroll_y,
+						rt_select_update(&g_doc, &g_lay.body_r, g_scroll_y,
 								 hit.char_index, hit.char_index);
 						ui_win_end_draw();
 					}

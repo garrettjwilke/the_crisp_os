@@ -444,3 +444,109 @@ sht_noamp:
 	move.l	%a0,%d0
 	sub.l	(%sp)+,%d0
 	rts
+
+| size_t crisp_scan_wiki_plain(const char *p, size_t n)
+| Scan up to n bytes of a nugwiki STORE payload until '\x01' or '[['.
+	.globl	crisp_scan_wiki_plain
+crisp_scan_wiki_plain:
+	movem.l	%d2-%d3,-(%sp)
+	movea.l	12(%sp),%a0		| p
+	move.l	16(%sp),%d1		| n
+	movea.l	%a0,%a1			| start
+	tst.l	%d1
+	beq.s	swp_done
+	move.l	%d1,%d2
+	swap	%d2			| high 16 bits
+	subq.w	#1,%d1
+	bcs.s	swp_hi_dec
+	moveq	#1,%d3			| '\x01'
+swp_loop:
+	move.b	(%a0)+,%d0
+	cmp.b	%d3,%d0
+	beq.s	swp_hit
+	cmpi.b	#91,%d0			| '['
+	beq.s	swp_lbr
+swp_next:
+	dbra	%d1,swp_loop
+swp_hi_dec:
+	subq.w	#1,%d2
+	bcc.s	swp_loop
+swp_done:
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	movem.l	(%sp)+,%d2-%d3
+	rts
+swp_lbr:
+	tst.w	%d1
+	bne.s	swp_lbr_chk
+	tst.w	%d2
+	beq.s	swp_done		| '[' was the last byte -> plain
+swp_lbr_chk:
+	cmpi.b	#91,(%a0)		| next byte == '[' ?
+	bne.s	swp_next
+swp_hit:
+	subq.l	#1,%a0
+	move.l	%a0,%d0
+	sub.l	%a1,%d0
+	movem.l	(%sp)+,%d2-%d3
+	rts
+
+| int crisp_wiki_title_cmp(const char *a, int alen, const char *b, int blen)
+| Case-insensitive MediaWiki title compare ('_' == ' ', 'A'-'Z' -> 'a'-'z').
+	.globl	crisp_wiki_title_cmp
+crisp_wiki_title_cmp:
+	movem.l	%d2-%d4,-(%sp)
+	movea.l	16(%sp),%a0		| a
+	move.l	20(%sp),%d2		| alen
+	movea.l	24(%sp),%a1		| b
+	move.l	28(%sp),%d3		| blen
+	move.l	%d2,%d4
+	cmp.l	%d3,%d4
+	ble.s	wtc_min_ok
+	move.l	%d3,%d4			| d4 = min(alen, blen)
+wtc_min_ok:
+	tst.l	%d4
+	ble.s	wtc_len_diff
+	subq.w	#1,%d4			| title len <= 65535
+	moveq	#0,%d0
+	moveq	#0,%d1
+wtc_loop:
+	move.b	(%a0)+,%d0
+	move.b	(%a1)+,%d1
+	cmp.b	%d1,%d0
+	beq.s	wtc_next		| fast path: exact byte match
+	cmpi.b	#95,%d0			| '_'
+	bne.s	wtc_a_uc
+	moveq	#32,%d0			| ' '
+	bra.s	wtc_b
+wtc_a_uc:
+	cmpi.b	#65,%d0			| 'A'
+	bcs.s	wtc_b
+	cmpi.b	#90,%d0			| 'Z'
+	bhi.s	wtc_b
+	addi.b	#32,%d0
+wtc_b:
+	cmpi.b	#95,%d1			| '_'
+	bne.s	wtc_b_uc
+	moveq	#32,%d1			| ' '
+	bra.s	wtc_cmp
+wtc_b_uc:
+	cmpi.b	#65,%d1			| 'A'
+	bcs.s	wtc_cmp
+	cmpi.b	#90,%d1			| 'Z'
+	bhi.s	wtc_cmp
+	addi.b	#32,%d1
+wtc_cmp:
+	cmp.b	%d1,%d0
+	bne.s	wtc_diff
+wtc_next:
+	dbra	%d4,wtc_loop
+wtc_len_diff:
+	move.l	%d2,%d0
+	sub.l	%d3,%d0
+	movem.l	(%sp)+,%d2-%d4
+	rts
+wtc_diff:
+	sub.l	%d1,%d0
+	movem.l	(%sp)+,%d2-%d4
+	rts

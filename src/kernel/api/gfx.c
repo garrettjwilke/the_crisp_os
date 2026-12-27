@@ -1401,7 +1401,7 @@ static void unpack_glyph_row32(const uint8_t *src, int row_bytes, int height,
     }
 }
 
-void gfx_draw_text_ex(const gfx_text_req_t *req)
+int gfx_draw_text_ex_w(const gfx_text_req_t *req)
 {
     const crisp_font_t *f;
     uint8_t *base = draw_base();
@@ -1418,12 +1418,12 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
     uint32_t row32[32];
 
     if (!base || !req || !req->text)
-        return;
+        return 0;
     fid = (req->font_id < 0) ? g_font_id : (int)req->font_id;
     f = font_acquire(fid, g_font_id);
     len = (req->len < 0) ? (int)kstrlen(req->text) : (int)req->len;
     if (len <= 0)
-        return;
+        return 0;
 
     style = req->style;
     bold_extra = (style & GFX_TEXT_BOLD) ? 1 : 0;
@@ -1437,7 +1437,7 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
 
     if (x0 + tw <= g_clip.x || x0 >= g_clip.x + g_clip.w ||
         y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
-        return;
+        return tw;
 
     {
         int tx = x0, ty = y, ttw = tw, tth = th;
@@ -1582,6 +1582,12 @@ void gfx_draw_text_ex(const gfx_text_req_t *req)
 
     if (!g_back)
         cursor_unshield(sh);
+    return tw;
+}
+
+void gfx_draw_text_ex(const gfx_text_req_t *req)
+{
+    (void)gfx_draw_text_ex_w(req);
 }
 
 void gfx_draw_text(int x, int y, const char *s, int invert)

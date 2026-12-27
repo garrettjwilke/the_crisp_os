@@ -468,5 +468,7 @@ int      ui_tooltip_handle_event(ui_tooltip_t *tt, const ui_event_t *ev);
 
 /* Fast 68k ASM helpers (asm_fast.S) */
 int      crisp_find_fmt_run(const uint8_t *fmt, int len, uint8_t val);
+uint32_t crisp_scan_wiki_plain(const char *p, uint32_t n);
+int      crisp_wiki_title_cmp(const char *a, int alen, const char *b, int blen);
 
 #endif /* _CRISP_GUI_H */
