@@ -343,6 +343,10 @@ static void rt_invert_range(const rt_doc_t *doc, const gfx_rect_t *view,
 
     view_bot = scroll_y + (int32_t)view->h;
     first = find_first_visible_line(doc, scroll_y);
+    {
+        int def_font = gfx_get_font();
+        int cached_fid = -1;
+        const crisp_font_t *cached_f = 0;
 
     for (i = first; i < (int)doc->line_count; i++) {
         const rt_line_t *ln = &doc->lines[i];
@@ -391,7 +395,11 @@ static void rt_invert_range(const rt_doc_t *doc, const gfx_rect_t *view,
 
             fid = rt_span_font(blk, sp);
             st = rt_span_style(blk, sp, doc->hover_link);
-            f = font_acquire(fid, gfx_get_font());
+            if (fid != cached_fid) {
+                cached_f = font_acquire(fid, def_font);
+                cached_fid = fid;
+            }
+            f = cached_f;
 
             for (j = a; j < b_end; j++) {
                 unsigned char ch = (unsigned char)sp->text[j];
@@ -408,6 +416,7 @@ static void rt_invert_range(const rt_doc_t *doc, const gfx_rect_t *view,
 
         if (sel_x0 >= 0 && sel_x1 > sel_x0)
             gfx_invert_rect(sel_x0, sy, sel_x1 - sel_x0, (int)ln->h);
+    }
     }
 }
 
@@ -538,13 +547,27 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
     if (sel_lo >= 0 && sel_hi > sel_lo)
         rt_invert_range(doc, view, scroll_y, sel_lo, sel_hi);
 
-    if (doc->search && doc->search_len > 0) {
-        int32_t pos = 0;
+    if (doc->search && doc->search_len > 0 && first < (int)doc->line_count) {
+        /* Only scan spans overlapping visible lines instead of the entire document */
+        int last = first;
+        while (last + 1 < (int)doc->line_count && doc->lines[last + 1].y < view_bot)
+            last++;
+        uint16_t s_start = doc->lines[first].start_span;
+        uint16_t o_start = doc->lines[first].start_off;
+        uint16_t s_end = doc->lines[last].end_span;
+        uint16_t o_end = doc->lines[last].end_off;
+        int32_t pos = doc->lines[first].char_start;
         uint16_t si;
-        for (si = 0; si < doc->span_count; si++) {
+        if (s_end >= doc->span_count)
+            s_end = (uint16_t)(doc->span_count - 1);
+        for (si = s_start; si <= s_end; si++) {
+            uint16_t j0 = (si == s_start) ? o_start : 0;
+            uint16_t j1 = (si == s_end && o_end < doc->spans[si].len) ? o_end : doc->spans[si].len;
             uint16_t j;
-            for (j = 0; j < doc->spans[si].len; j++, pos++) {
-                uint16_t k = 0, s2 = si, o2 = j;
+            for (j = j0; j < j1; j++, pos++) {
+                if (doc->spans[si].text[j] != doc->search[0])
+                    continue;
+                uint16_t k = 1, s2 = si, o2 = (uint16_t)(j + 1);
                 while (k < doc->search_len && s2 < doc->span_count) {
                     if (o2 >= doc->spans[s2].len) {
                         s2++;
@@ -564,6 +587,9 @@ void rt_draw(const rt_doc_t *doc, const gfx_rect_t *view, int32_t scroll_y)
 
     if (doc->caret >= 0)
         rt_invert_range(doc, view, scroll_y, doc->caret, doc->caret + 1);
+
+    if (doc->flags & RT_DOC_INVERT)
+        gfx_invert_rect(view->x, view->y, view->w, view->h);
 
     gfx_pop_clip();
 }

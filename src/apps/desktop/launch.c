@@ -26,26 +26,9 @@ int launch_is_open(void)
 
 static int icmp_contains(const char *name, const char *q)
 {
-    int i, j;
     if (!q[0])
         return 1;
-    for (i = 0; name[i]; i++) {
-        for (j = 0; q[j]; j++) {
-            int a = (unsigned char)name[i + j];
-            int b = (unsigned char)q[j];
-            if (!a)
-                return 0;
-            if (a >= 'A' && a <= 'Z')
-                a += 'a' - 'A';
-            if (b >= 'A' && b <= 'Z')
-                b += 'a' - 'A';
-            if (a != b)
-                break;
-        }
-        if (!q[j])
-            return 1;
-    }
-    return 0;
+    return strcasestr(name, q) != NULL;
 }
 
 static uint16_t uses_of(const char *name)

@@ -360,147 +360,181 @@ invr_span_done:
 | void fb_fill_rect_asm(uint8_t *base, uint32_t stride, uint32_t x, uint32_t y,
 |                       uint32_t w, uint32_t h, uint32_t pattern)
 | pattern is 0x00 or 0xFF. Caller has clipped.
+| Masks and byte span are hoisted once outside the scanline loop.
 	.globl	fb_fill_rect_asm
 fb_fill_rect_asm:
 	movem.l	%d2-%d7/%a2-%a3,-(%sp)
-	movea.l	36(%sp),%a2
-	move.l	40(%sp),%d7
-	move.l	44(%sp),%d5
-	move.l	48(%sp),%d6
-	move.l	52(%sp),%d3
-	move.l	56(%sp),%d4
-	move.l	60(%sp),%d2		| pattern byte
+	movea.l	36(%sp),%a2		| base
+	move.l	40(%sp),%d7		| stride
+	move.l	44(%sp),%d0		| x
+	move.l	48(%sp),%d1		| y
+	move.l	52(%sp),%d3		| w
+	move.l	56(%sp),%d4		| h
+	move.l	60(%sp),%d6		| pattern (0 or 0xFF)
 	tst.l	%d4
 	beq	fillr_done
-	move.w	%d6,%d0
-	mulu.w	%d7,%d0
-	adda.l	%d0,%a2
-	move.l	%d2,%a3			| pattern; fillr_span clobbers d2
+	tst.l	%d3
+	beq	fillr_done
 
-fillr_row:
-	movea.l	%a2,%a0
-	move.l	%d5,%d0
-	move.l	%d3,%d1
-	bsr	fillr_span
-	adda.l	%d7,%a2
-	subq.l	#1,%d4
-	bne.s	fillr_row
-fillr_done:
-	movem.l	(%sp)+,%d2-%d7/%a2-%a3
-	rts
+	mulu.w	%d7,%d1
+	adda.l	%d1,%a2			| row0 = base + y * stride
 
-| Fill bits [x, x+w) on scanline a0 with pattern in a3 (0 or 0xFF).
-fillr_span:
-	tst.l	%d1
-	beq	fillr_span_done
-	move.l	%d0,%d2
-	add.l	%d1,%d0			| x1
-	move.l	%d2,%d1
-	lsr.l	#3,%d1
-	lea	(%a0,%d1.l),%a1
 	move.l	%d0,%d1
-	subq.l	#1,%d1
-	lsr.l	#3,%d1
-	lea	(%a0,%d1.l),%a0
+	lsr.l	#3,%d1			| b0 = x >> 3
+	adda.l	%d1,%a2			| a2 = &row0[b0]
 
-	cmpa.l	%a0,%a1
-	bne.s	fillr_multi
+	move.l	%d0,%d2
+	add.l	%d3,%d2			| x1 = x + w
+	move.l	%d2,%d3
+	subq.l	#1,%d3
+	lsr.l	#3,%d3			| b1 = (x1 - 1) >> 3
+	sub.l	%d1,%d3			| d3 = span = b1 - b0
 
+	| Head mask: 0xFF >> (x & 7)
+	moveq	#-1,%d5
+	andi.w	#7,%d0
+	lsr.b	%d0,%d5			| d5.b = head_mask
+
+	| Tail mask: (x1 & 7) ? (0xFF << (8 - (x1 & 7))) : 0xFF
 	moveq	#-1,%d1
-	move.w	%d2,%d2
 	andi.w	#7,%d2
-	lsr.b	%d2,%d1
-	move.w	%d0,%d2
-	andi.w	#7,%d2
-	beq.s	fillr_one
+	beq.s	fillr_tmask_ok
 	moveq	#8,%d0
 	sub.w	%d2,%d0
-	moveq	#-1,%d2
-	lsl.b	%d0,%d2
-	and.b	%d2,%d1
-fillr_one:
-	move.l	%a3,%d0
-	tst.b	%d0
-	beq.s	fillr_one_clear
-	or.b	%d1,(%a1)
-	rts
-fillr_one_clear:
-	not.b	%d1
-	and.b	%d1,(%a1)
-	rts
+	lsl.b	%d0,%d1
+fillr_tmask_ok:
+	| d1.b = tail_mask, d5.b = head_mask
+	subq.w	#1,%d4			| dbra count = h - 1
+
+	tst.w	%d3
+	bne.s	fillr_multi
+
+	| Single-byte span: mask = head_mask & tail_mask
+	and.b	%d1,%d5
+	tst.b	%d6
+	beq.s	fillr_1_clr
+fillr_1_set:
+	or.b	%d5,(%a2)
+	adda.l	%d7,%a2
+	dbra	%d4,fillr_1_set
+	bra	fillr_done
+fillr_1_clr:
+	not.b	%d5
+fillr_1_clrlp:
+	and.b	%d5,(%a2)
+	adda.l	%d7,%a2
+	dbra	%d4,fillr_1_clrlp
+	bra	fillr_done
 
 fillr_multi:
-	move.w	%d2,%d1
-	andi.w	#7,%d1
-	beq.s	fillr_mid
-	moveq	#-1,%d2
-	lsr.b	%d1,%d2
-	move.l	%a3,%d1
-	tst.b	%d1
-	beq.s	fillr_head_clear
-	or.b	%d2,(%a1)+
-	bra.s	fillr_mid
-fillr_head_clear:
-	not.b	%d2
-	and.b	%d2,(%a1)+
+	| d3 = span (>= 1). Interior full bytes = span - 1.
+	| If head_mask == 0xFF, fold head into interior; if tail_mask == 0xFF, fold tail.
+	move.b	%d1,%d2			| d2.b = tail_mask
+	moveq	#0,%d1
+	tst.b	%d6
+	beq.s	fillr_pat_ready
+	moveq	#-1,%d1			| d1 = 0xFFFFFFFF (or 0x00000000)
+fillr_pat_ready:
+	| d6.l = pat32, d5.b = head_mask (or 0 if folded), d2.b = tail_mask (or 0 if folded)
+	move.l	%d1,%d6
+	subq.w	#1,%d3			| d3 = interior byte count
+	movea.l	%d3,%a3			| save interior count in a3
+	cmpi.b	#0xFF,%d5
+	bne.s	fillr_chk_tail
+	moveq	#0,%d5			| no partial head
+	addq.l	#1,%a3
+fillr_chk_tail:
+	cmpi.b	#0xFF,%d2
+	bne.s	fillr_rows
+	moveq	#0,%d2			| no partial tail
+	addq.l	#1,%a3
 
-fillr_mid:
-	move.w	%d0,%d1
-	andi.w	#7,%d1
-	bne.s	fillr_mid_cnt
-	addq.l	#1,%a0
-fillr_mid_cnt:
-	move.l	%a0,%d2
-	sub.l	%a1,%d2
-	ble.s	fillr_tail
-	move.l	%a3,%d1
-	tst.b	%d1
-	beq.s	fillr_pat_ok
-	moveq	#-1,%d1			| 0xFFFFFFFF
-fillr_pat_ok:
-	| Align to even address for 68000-safe longword store
-	move.l	%a1,%d0
-	btst	#0,%d0
-	beq.s	fillr_mid_even
-	move.b	%d1,(%a1)+
-	subq.l	#1,%d2
-	beq.s	fillr_mid_done_reload
-fillr_mid_even:
-	move.l	%d2,%d0
-	lsr.l	#2,%d0
-	beq.s	fillr_mid_rem
-	subq.w	#1,%d0
-fillr_mid_long:
-	move.l	%d1,(%a1)+
-	dbra	%d0,fillr_mid_long
-fillr_mid_rem:
-	andi.w	#3,%d2
-	beq.s	fillr_mid_done_reload
-	subq.w	#1,%d2
-fillr_mid_byte:
-	move.b	%d1,(%a1)+
-	dbra	%d2,fillr_mid_byte
-fillr_mid_done_reload:
-	move.l	%d5,%d0
-	add.l	%d3,%d0			| restore x1 for fillr_tail
+fillr_rows:
+	tst.b	%d6
+	beq.s	fillr_rows_clr
 
-fillr_tail:
-	move.w	%d0,%d1
-	andi.w	#7,%d1
-	beq.s	fillr_span_done
-	moveq	#8,%d2
-	sub.w	%d1,%d2
-	moveq	#-1,%d1
-	lsl.b	%d2,%d1
+	| --- Set (0xFF) multi-byte rows ---
+fillr_set_row:
+	movea.l	%a2,%a0
+	tst.b	%d5
+	beq.s	fillr_set_mid
+	or.b	%d5,(%a0)+
+fillr_set_mid:
 	move.l	%a3,%d0
-	tst.b	%d0
-	beq.s	fillr_tail_clear
-	or.b	%d1,(%a0)
-	rts
-fillr_tail_clear:
-	not.b	%d1
-	and.b	%d1,(%a0)
-fillr_span_done:
+	beq.s	fillr_set_tail
+	move.l	%a0,%d1
+	btst	#0,%d1
+	beq.s	fillr_set_even
+	move.b	%d6,(%a0)+
+	subq.w	#1,%d0
+	beq.s	fillr_set_tail
+fillr_set_even:
+	move.w	%d0,%d1
+	lsr.w	#2,%d1
+	beq.s	fillr_set_rem
+	subq.w	#1,%d1
+fillr_set_l:
+	move.l	%d6,(%a0)+
+	dbra	%d1,fillr_set_l
+fillr_set_rem:
+	andi.w	#3,%d0
+	beq.s	fillr_set_tail
+	subq.w	#1,%d0
+fillr_set_b:
+	move.b	%d6,(%a0)+
+	dbra	%d0,fillr_set_b
+fillr_set_tail:
+	tst.b	%d2
+	beq.s	fillr_set_next
+	or.b	%d2,(%a0)
+fillr_set_next:
+	adda.l	%d7,%a2
+	dbra	%d4,fillr_set_row
+	bra.s	fillr_done
+
+	| --- Clear (0x00) multi-byte rows ---
+fillr_rows_clr:
+	not.b	%d5			| inverted head mask (0xFF if none)
+	not.b	%d2			| inverted tail mask (0xFF if none)
+fillr_clr_row:
+	movea.l	%a2,%a0
+	cmpi.b	#0xFF,%d5
+	beq.s	fillr_clr_mid
+	and.b	%d5,(%a0)+
+fillr_clr_mid:
+	move.l	%a3,%d0
+	beq.s	fillr_clr_tail
+	move.l	%a0,%d1
+	btst	#0,%d1
+	beq.s	fillr_clr_even
+	move.b	%d6,(%a0)+
+	subq.w	#1,%d0
+	beq.s	fillr_clr_tail
+fillr_clr_even:
+	move.w	%d0,%d1
+	lsr.w	#2,%d1
+	beq.s	fillr_clr_rem
+	subq.w	#1,%d1
+fillr_clr_l:
+	move.l	%d6,(%a0)+
+	dbra	%d1,fillr_clr_l
+fillr_clr_rem:
+	andi.w	#3,%d0
+	beq.s	fillr_clr_tail
+	subq.w	#1,%d0
+fillr_clr_b:
+	move.b	%d6,(%a0)+
+	dbra	%d0,fillr_clr_b
+fillr_clr_tail:
+	cmpi.b	#0xFF,%d2
+	beq.s	fillr_clr_next
+	and.b	%d2,(%a0)
+fillr_clr_next:
+	adda.l	%d7,%a2
+	dbra	%d4,fillr_clr_row
+
+fillr_done:
+	movem.l	(%sp)+,%d2-%d7/%a2-%a3
 	rts
 
 | void fb_blit_glyph16_asm(uint8_t *dst, uint32_t stride, const uint16_t *rows,
@@ -1617,9 +1651,36 @@ bblt_ac_row:
 	and.b	%d3,%d4
 	or.b	%d4,%d0
 	move.b	%d0,(%a0)+
-	| Interior full bytes
+	| Interior full bytes (32-bit move.l when aligned, or unconditionally on 68020)
 	move.w	%d1,%d4
 	beq.s	bblt_ac_tail
+	cmpi.w	#4,%d4
+	bcs.s	bblt_ac_mid_b
+#ifndef __mc68020__
+	move.l	%a0,%d0
+	move.l	%a1,%d4
+	eor.l	%d4,%d0
+	move.w	%d1,%d4
+	btst	#0,%d0
+	bne.s	bblt_ac_mid_b
+#endif
+	move.l	%a0,%d0
+	btst	#0,%d0
+	beq.s	bblt_ac_even
+	move.b	(%a1)+,(%a0)+
+	subq.w	#1,%d4
+bblt_ac_even:
+	move.w	%d4,%d0
+	lsr.w	#2,%d0
+	beq.s	bblt_ac_rem
+	subq.w	#1,%d0
+bblt_ac_mid_l:
+	move.l	(%a1)+,(%a0)+
+	dbra	%d0,bblt_ac_mid_l
+bblt_ac_rem:
+	andi.w	#3,%d4
+	beq.s	bblt_ac_tail
+bblt_ac_mid_b:
 	subq.w	#1,%d4
 bblt_ac_mid:
 	move.b	(%a1)+,(%a0)+
@@ -1669,19 +1730,22 @@ bblt_cs_row:
 	and.b	(%a0),%d1
 	or.b	%d1,%d0
 	move.b	%d0,(%a0)+
-	| Interior full bytes (span - 1)
+	| Interior full bytes (span - 1): cache prev byte in d1 (1 read/byte)
 	move.w	0(%sp),%d4
 	subq.w	#1,%d4
 	beq.s	bblt_cs_tail
 	subq.w	#1,%d4
+	move.b	(%a1)+,%d1
 bblt_cs_mid:
-	move.b	(%a1)+,%d0
+	move.w	%d1,%d0
 	lsl.w	#8,%d0
-	move.b	(%a1),%d0
+	move.b	(%a1)+,%d1
+	move.b	%d1,%d0
 	lsl.w	%d6,%d0
 	lsr.w	#8,%d0
 	move.b	%d0,(%a0)+
 	dbra	%d4,bblt_cs_mid
+	subq.l	#1,%a1			| point a1 at last read byte for tail
 bblt_cs_tail:
 	move.b	(%a1)+,%d0
 	lsl.w	#8,%d0

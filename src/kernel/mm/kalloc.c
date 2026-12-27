@@ -14,21 +14,9 @@
 #define BLK_MAGIC    0xC5A1U
 #define GUARD_COOKIE 0xCAFEBABEUL
 
-/* Small-object slab pools */
+/* Small-object slab pools (contiguous payloads for O(1) index lookup) */
 #define SLAB64_COUNT  64
 #define SLAB128_COUNT 48
-
-typedef struct {
-    bool     used;
-    uint16_t owner_pid;
-    uint8_t  data[64];
-} slab64_t;
-
-typedef struct {
-    bool     used;
-    uint16_t owner_pid;
-    uint8_t  data[128];
-} slab128_t;
 
 typedef struct heap_blk {
     uint32_t         size;      /* usable payload size (includes 4B guard at end) */
@@ -40,15 +28,35 @@ typedef struct heap_blk {
     struct heap_blk *prev;
 } heap_blk_t; /* 20 bytes, 4-byte aligned */
 
-static slab64_t    g_slab64[SLAB64_COUNT];
-static slab128_t   g_slab128[SLAB128_COUNT];
+static uint8_t     g_slab64_data[SLAB64_COUNT][64] __attribute__((aligned(4)));
+static uint8_t     g_slab64_used[SLAB64_COUNT];
+static uint16_t    g_slab64_pid[SLAB64_COUNT];
+static uint8_t     g_slab64_free[SLAB64_COUNT];
+static int         g_slab64_free_n;
+
+static uint8_t     g_slab128_data[SLAB128_COUNT][128] __attribute__((aligned(4)));
+static uint8_t     g_slab128_used[SLAB128_COUNT];
+static uint16_t    g_slab128_pid[SLAB128_COUNT];
+static uint8_t     g_slab128_free[SLAB128_COUNT];
+static int         g_slab128_free_n;
+
 static heap_blk_t *g_head;
 static uint32_t    g_total_bytes;
 
 void kalloc_init(void *heap_start, uint32_t heap_size)
 {
-    kmemset(g_slab64, 0, sizeof(g_slab64));
-    kmemset(g_slab128, 0, sizeof(g_slab128));
+    int i;
+    kmemset(g_slab64_used, 0, sizeof(g_slab64_used));
+    kmemset(g_slab64_pid, 0, sizeof(g_slab64_pid));
+    for (i = 0; i < SLAB64_COUNT; i++)
+        g_slab64_free[i] = (uint8_t)(SLAB64_COUNT - 1 - i);
+    g_slab64_free_n = SLAB64_COUNT;
+
+    kmemset(g_slab128_used, 0, sizeof(g_slab128_used));
+    kmemset(g_slab128_pid, 0, sizeof(g_slab128_pid));
+    for (i = 0; i < SLAB128_COUNT; i++)
+        g_slab128_free[i] = (uint8_t)(SLAB128_COUNT - 1 - i);
+    g_slab128_free_n = SLAB128_COUNT;
 
     uintptr_t start = ((uintptr_t)heap_start + 3U) & ~3U;
     uint32_t adj = (uint32_t)(start - (uintptr_t)heap_start);
@@ -66,7 +74,7 @@ void kalloc_init(void *heap_start, uint32_t heap_size)
     g_head->owner_pid = 0;
     g_head->next      = NULL;
     g_head->prev      = NULL;
-    g_total_bytes     = heap_size + sizeof(g_slab64) + sizeof(g_slab128);
+    g_total_bytes     = heap_size + sizeof(g_slab64_data) + sizeof(g_slab128_data);
 }
 
 void *kmalloc_pid(uint32_t size, uint16_t pid)
@@ -76,28 +84,22 @@ void *kmalloc_pid(uint32_t size, uint16_t pid)
 
     uint16_t sr = irq_save();
 
-    /* Fast path: 64-byte slab pool */
-    if (size <= 64U) {
-        for (int i = 0; i < SLAB64_COUNT; i++) {
-            if (!g_slab64[i].used) {
-                g_slab64[i].used = true;
-                g_slab64[i].owner_pid = pid;
-                irq_restore(sr);
-                return g_slab64[i].data;
-            }
-        }
+    /* O(1) fast path: 64-byte slab pool */
+    if (size <= 64U && g_slab64_free_n > 0) {
+        uint8_t idx = g_slab64_free[--g_slab64_free_n];
+        g_slab64_used[idx] = 1;
+        g_slab64_pid[idx] = pid;
+        irq_restore(sr);
+        return g_slab64_data[idx];
     }
 
-    /* Fast path: 128-byte slab pool */
-    if (size <= 128U) {
-        for (int i = 0; i < SLAB128_COUNT; i++) {
-            if (!g_slab128[i].used) {
-                g_slab128[i].used = true;
-                g_slab128[i].owner_pid = pid;
-                irq_restore(sr);
-                return g_slab128[i].data;
-            }
-        }
+    /* O(1) fast path: 128-byte slab pool */
+    if (size <= 128U && g_slab128_free_n > 0) {
+        uint8_t idx = g_slab128_free[--g_slab128_free_n];
+        g_slab128_used[idx] = 1;
+        g_slab128_pid[idx] = pid;
+        irq_restore(sr);
+        return g_slab128_data[idx];
     }
 
     if (!g_head) {
@@ -183,17 +185,19 @@ static uint32_t usable_size(void *ptr)
 {
     uintptr_t p = (uintptr_t)ptr;
 
-    if (p >= (uintptr_t)g_slab64 && p < (uintptr_t)(g_slab64 + SLAB64_COUNT)) {
-        for (int i = 0; i < SLAB64_COUNT; i++) {
-            if (g_slab64[i].used && g_slab64[i].data == (uint8_t *)ptr)
-                return 64U;
+    if (p >= (uintptr_t)g_slab64_data && p < (uintptr_t)(g_slab64_data + SLAB64_COUNT)) {
+        uint32_t off = (uint32_t)(p - (uintptr_t)g_slab64_data);
+        if ((off & 63U) == 0) {
+            uint32_t idx = off >> 6;
+            return g_slab64_used[idx] ? 64U : 0;
         }
         return 0;
     }
-    if (p >= (uintptr_t)g_slab128 && p < (uintptr_t)(g_slab128 + SLAB128_COUNT)) {
-        for (int i = 0; i < SLAB128_COUNT; i++) {
-            if (g_slab128[i].used && g_slab128[i].data == (uint8_t *)ptr)
-                return 128U;
+    if (p >= (uintptr_t)g_slab128_data && p < (uintptr_t)(g_slab128_data + SLAB128_COUNT)) {
+        uint32_t off = (uint32_t)(p - (uintptr_t)g_slab128_data);
+        if ((off & 127U) == 0) {
+            uint32_t idx = off >> 7;
+            return g_slab128_used[idx] ? 128U : 0;
         }
         return 0;
     }
@@ -242,27 +246,33 @@ void kfree(void *ptr)
     uint16_t sr = irq_save();
     uintptr_t p = (uintptr_t)ptr;
 
-    /* Check slab64 */
-    if (p >= (uintptr_t)g_slab64 && p < (uintptr_t)(g_slab64 + SLAB64_COUNT)) {
-        for (int i = 0; i < SLAB64_COUNT; i++) {
-            if (g_slab64[i].data == (uint8_t *)ptr) {
-                g_slab64[i].used = false;
-                g_slab64[i].owner_pid = 0;
-                irq_restore(sr);
-                return;
+    /* O(1) check slab64 */
+    if (p >= (uintptr_t)g_slab64_data && p < (uintptr_t)(g_slab64_data + SLAB64_COUNT)) {
+        uint32_t off = (uint32_t)(p - (uintptr_t)g_slab64_data);
+        if ((off & 63U) == 0) {
+            uint32_t idx = off >> 6;
+            if (g_slab64_used[idx]) {
+                g_slab64_used[idx] = 0;
+                g_slab64_pid[idx] = 0;
+                g_slab64_free[g_slab64_free_n++] = (uint8_t)idx;
             }
+            irq_restore(sr);
+            return;
         }
     }
 
-    /* Check slab128 */
-    if (p >= (uintptr_t)g_slab128 && p < (uintptr_t)(g_slab128 + SLAB128_COUNT)) {
-        for (int i = 0; i < SLAB128_COUNT; i++) {
-            if (g_slab128[i].data == (uint8_t *)ptr) {
-                g_slab128[i].used = false;
-                g_slab128[i].owner_pid = 0;
-                irq_restore(sr);
-                return;
+    /* O(1) check slab128 */
+    if (p >= (uintptr_t)g_slab128_data && p < (uintptr_t)(g_slab128_data + SLAB128_COUNT)) {
+        uint32_t off = (uint32_t)(p - (uintptr_t)g_slab128_data);
+        if ((off & 127U) == 0) {
+            uint32_t idx = off >> 7;
+            if (g_slab128_used[idx]) {
+                g_slab128_used[idx] = 0;
+                g_slab128_pid[idx] = 0;
+                g_slab128_free[g_slab128_free_n++] = (uint8_t)idx;
             }
+            irq_restore(sr);
+            return;
         }
     }
 
@@ -279,31 +289,34 @@ uint32_t kalloc_free_pid(uint16_t pid)
     uint16_t sr = irq_save();
 
     for (int i = 0; i < SLAB64_COUNT; i++) {
-        if (g_slab64[i].used && g_slab64[i].owner_pid == pid) {
-            g_slab64[i].used = false;
-            g_slab64[i].owner_pid = 0;
+        if (g_slab64_used[i] && g_slab64_pid[i] == pid) {
+            g_slab64_used[i] = 0;
+            g_slab64_pid[i] = 0;
+            g_slab64_free[g_slab64_free_n++] = (uint8_t)i;
             reclaimed += 64U;
         }
     }
     for (int i = 0; i < SLAB128_COUNT; i++) {
-        if (g_slab128[i].used && g_slab128[i].owner_pid == pid) {
-            g_slab128[i].used = false;
-            g_slab128[i].owner_pid = 0;
+        if (g_slab128_used[i] && g_slab128_pid[i] == pid) {
+            g_slab128_used[i] = 0;
+            g_slab128_pid[i] = 0;
+            g_slab128_free[g_slab128_free_n++] = (uint8_t)i;
             reclaimed += 128U;
         }
     }
 
+    /* O(N) sweep: free_heap_blk coalesces at most b->prev and b->next, so
+     * the next unvisited block is always b->next->next if b->next is free. */
     heap_blk_t *b = g_head;
     while (b) {
-        heap_blk_t *nxt = b->next;
         if (b->used && b->owner_pid == pid) {
+            heap_blk_t *nxt = (b->next && !b->next->used) ? b->next->next : b->next;
             reclaimed += b->size;
             free_heap_blk(b);
-            /* Restart safely after coalescing */
-            b = g_head;
+            b = nxt;
             continue;
         }
-        b = nxt;
+        b = b->next;
     }
 
     irq_restore(sr);
@@ -316,10 +329,10 @@ uint32_t kalloc_pid_bytes(uint16_t pid)
     uint16_t sr = irq_save();
 
     for (int i = 0; i < SLAB64_COUNT; i++)
-        if (g_slab64[i].used && g_slab64[i].owner_pid == pid)
+        if (g_slab64_used[i] && g_slab64_pid[i] == pid)
             total += 64U;
     for (int i = 0; i < SLAB128_COUNT; i++)
-        if (g_slab128[i].used && g_slab128[i].owner_pid == pid)
+        if (g_slab128_used[i] && g_slab128_pid[i] == pid)
             total += 128U;
     for (heap_blk_t *b = g_head; b; b = b->next)
         if (b->used && b->owner_pid == pid)
@@ -336,11 +349,11 @@ void kalloc_get_stats(kalloc_stats_t *out)
 
     uint16_t sr = irq_save();
     for (int i = 0; i < SLAB64_COUNT; i++) {
-        if (g_slab64[i].used) { out->used_bytes += 64U; out->alloc_count++; }
+        if (g_slab64_used[i]) { out->used_bytes += 64U; out->alloc_count++; }
         else                  { out->free_bytes += 64U; }
     }
     for (int i = 0; i < SLAB128_COUNT; i++) {
-        if (g_slab128[i].used) { out->used_bytes += 128U; out->alloc_count++; }
+        if (g_slab128_used[i]) { out->used_bytes += 128U; out->alloc_count++; }
         else                   { out->free_bytes += 128U; }
     }
     for (heap_blk_t *b = g_head; b; b = b->next) {

@@ -3,57 +3,8 @@
  */
 #include "kstring.h"
 
-/* kmemcpy / kmemmove / kmemset live in src/kernel/lib/asm_string.S */
-
-int kmemcmp(const void *a, const void *b, size_t n)
-{
-    const uint8_t *pa = (const uint8_t *)a;
-    const uint8_t *pb = (const uint8_t *)b;
-    while (n--) {
-        if (*pa != *pb)
-            return (int)*pa - (int)*pb;
-        pa++;
-        pb++;
-    }
-    return 0;
-}
-
-size_t kstrlen(const char *s)
-{
-    size_t n = 0;
-    while (*s++)
-        n++;
-    return n;
-}
-
-int kstrcmp(const char *a, const char *b)
-{
-    while (*a && *a == *b) {
-        a++;
-        b++;
-    }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-
-int kstrncmp(const char *a, const char *b, size_t n)
-{
-    while (n && *a && *a == *b) {
-        a++;
-        b++;
-        n--;
-    }
-    if (!n)
-        return 0;
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
-}
-
-char *kstrcpy(char *dst, const char *src)
-{
-    char *r = dst;
-    while ((*dst++ = *src++) != '\0')
-        ;
-    return r;
-}
+/* kmemcpy, kmemmove, kmemset, kmemcmp, kstrlen, kstrcmp, kstrncmp, kstrcpy,
+ * and kstrchr live in src/kernel/lib/asm_string.S */
 
 char *kstrncpy(char *dst, const char *src, size_t n)
 {
@@ -65,16 +16,6 @@ char *kstrncpy(char *dst, const char *src, size_t n)
     while (n--)
         *dst++ = '\0';
     return r;
-}
-
-char *kstrchr(const char *s, int c)
-{
-    char ch = (char)c;
-    for (; *s; s++) {
-        if (*s == ch)
-            return (char *)s;
-    }
-    return ch == '\0' ? (char *)s : NULL;
 }
 
 char *kstrrchr(const char *s, int c)

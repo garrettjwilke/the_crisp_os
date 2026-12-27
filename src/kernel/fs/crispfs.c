@@ -56,6 +56,8 @@ typedef struct {
     blk_dev_t  *dev;
     crisp_sb_t  sb;
     int         sb_dirty;
+    uint32_t    last_alloc_blk;
+    uint32_t    last_alloc_ino;
 } crisp_state_t;
 
 #define CRISPFS_MAX_MOUNTS  4
@@ -74,6 +76,10 @@ static uint32_t      g_bm_cache_blk;
 static int           g_bm_cache_valid;
 static int           g_bm_cache_dirty;
 static uint32_t      g_fresh_blk;
+static int           g_ind_defer;
+static blk_dev_t    *g_ind_cache_dev;
+static uint32_t      g_ind_cache_blk;
+static int           g_ind_cache_dirty;
 
 static int sb_sync(crisp_state_t *st)
 {
@@ -162,10 +168,16 @@ static int sb_flush(crisp_state_t *st)
     return sb_sync(st);
 }
 
-static uint32_t alloc_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t max_bits, uint32_t min_bit)
+static uint32_t alloc_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t max_bits, uint32_t min_bit, uint32_t *rover)
 {
     uint32_t bm_blks = (max_bits + 4095U) / 4096U;
-    for (uint32_t b = 0; b < bm_blks; b++) {
+    uint32_t start_bit = (rover && *rover >= min_bit && *rover < max_bits) ? *rover : min_bit;
+    uint32_t start_blk = start_bit / 4096U;
+
+    for (uint32_t pass = 0; pass < bm_blks; pass++) {
+        uint32_t b = start_blk + pass;
+        if (b >= bm_blks)
+            b -= bm_blks;
         uint32_t blk = bm_start + b;
         if (bm_cache_load(st, blk) != 0)
             return 0;
@@ -179,6 +191,8 @@ static uint32_t alloc_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t 
                 if (!(g_bm_cache[byte] & (1U << bit))) {
                     g_bm_cache[byte] |= (uint8_t)(1U << bit);
                     g_bm_cache_dirty = 1;
+                    if (rover)
+                        *rover = (idx + 1U < max_bits) ? (idx + 1U) : min_bit;
                     return idx;
                 }
             }
@@ -203,7 +217,8 @@ static void free_bitmap_bit(crisp_state_t *st, uint32_t bm_start, uint32_t idx)
 static uint32_t alloc_block(crisp_state_t *st)
 {
     uint32_t blk = alloc_bitmap_bit(st, st->sb.block_bitmap_blk,
-                                    st->sb.total_blocks, st->sb.data_start_blk);
+                                    st->sb.total_blocks, st->sb.data_start_blk,
+                                    &st->last_alloc_blk);
     if (blk) {
         if (st->sb.free_blocks > 0)
             st->sb.free_blocks--;
@@ -252,7 +267,7 @@ static void bulk_free_end(crisp_state_t *st)
 static uint32_t alloc_inode(crisp_state_t *st)
 {
     uint32_t idx = alloc_bitmap_bit(st, st->sb.inode_bitmap_blk,
-                                    st->sb.inode_count, 1);
+                                    st->sb.inode_count, 1, &st->last_alloc_ino);
     if (idx == 0)
         return 0;
     if (st->sb.free_inodes > 0)
@@ -337,6 +352,44 @@ static void dirent_write(uint8_t *blk, uint32_t off, uint16_t rec_len,
         kmemcpy(blk + off + CRISPFS_DIRENT_HDR, name, name_len);
 }
 
+static void ind_cache_flush(crisp_state_t *st)
+{
+    if (g_ind_cache_dirty && g_ind_cache_dev == st->dev && g_ind_cache_blk != 0) {
+        write_block(st, g_ind_cache_blk, g_ind_buf);
+        g_ind_cache_dirty = 0;
+    }
+}
+
+static int ind_cache_load(crisp_state_t *st, uint32_t blk)
+{
+    if (g_ind_defer && g_ind_cache_dev == st->dev && g_ind_cache_blk == blk)
+        return 0;
+    ind_cache_flush(st);
+    if (read_block_or_fresh(st, blk, g_ind_buf) != 0) {
+        g_ind_cache_dev = NULL;
+        g_ind_cache_blk = 0;
+        g_ind_cache_dirty = 0;
+        return -1;
+    }
+    if (g_ind_defer) {
+        g_ind_cache_dev = st->dev;
+        g_ind_cache_blk = blk;
+        g_ind_cache_dirty = 0;
+    }
+    return 0;
+}
+
+static void ind_cache_mark_or_write(crisp_state_t *st, uint32_t blk)
+{
+    if (g_ind_defer && g_ind_cache_dev == st->dev && g_ind_cache_blk == blk) {
+        g_ind_cache_dirty = 1;
+        if (blk == g_fresh_blk)
+            g_fresh_blk = 0;
+    } else {
+        write_block(st, blk, g_ind_buf);
+    }
+}
+
 static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t lblk, bool allocate)
 {
     if (lblk < CRISPFS_DIRECT) {
@@ -355,7 +408,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
                 return 0;
         }
 
-        if (read_block_or_fresh(st, in->indirect, g_ind_buf) != 0)
+        if (ind_cache_load(st, in->indirect) != 0)
             return 0;
         uint32_t *ptrs = (uint32_t *)g_ind_buf;
         if (ptrs[lblk] == 0 && allocate) {
@@ -363,7 +416,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
             if (nb == 0)
                 return 0;
             ptrs[lblk] = nb;
-            write_block(st, in->indirect, g_ind_buf);
+            ind_cache_mark_or_write(st, in->indirect);
         }
         return ptrs[lblk];
     }
@@ -393,7 +446,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
             write_block(st, in->dindirect, g_dind_buf);
         }
 
-        if (read_block_or_fresh(st, dptrs[i1], g_ind_buf) != 0)
+        if (ind_cache_load(st, dptrs[i1]) != 0)
             return 0;
         uint32_t *ptrs = (uint32_t *)g_ind_buf;
         if (ptrs[i2] == 0 && allocate) {
@@ -401,7 +454,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
             if (nb == 0)
                 return 0;
             ptrs[i2] = nb;
-            write_block(st, dptrs[i1], g_ind_buf);
+            ind_cache_mark_or_write(st, dptrs[i1]);
         }
         return ptrs[i2];
     }
@@ -448,7 +501,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
         write_block(st, tptrs[i0], g_dind_buf);
     }
 
-    if (read_block_or_fresh(st, dptrs[i1], g_ind_buf) != 0)
+    if (ind_cache_load(st, dptrs[i1]) != 0)
         return 0;
     uint32_t *ptrs = (uint32_t *)g_ind_buf;
     if (ptrs[i2] == 0 && allocate) {
@@ -456,7 +509,7 @@ static uint32_t inode_get_block(crisp_state_t *st, crisp_inode_t *in, uint32_t l
         if (nb == 0)
             return 0;
         ptrs[i2] = nb;
-        write_block(st, dptrs[i1], g_ind_buf);
+        ind_cache_mark_or_write(st, dptrs[i1]);
     }
     return ptrs[i2];
 }
@@ -1055,6 +1108,10 @@ static int crispfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const 
 
     const uint8_t *src = (const uint8_t *)buf;
     uint32_t done = 0;
+    g_ind_defer = 1;
+    g_ind_cache_dev = NULL;
+    g_ind_cache_blk = 0;
+    g_ind_cache_dirty = 0;
     while (done < len) {
         uint32_t pos = offset + done;
         uint32_t lblk = pos >> 9;
@@ -1101,6 +1158,11 @@ static int crispfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const 
             done += chunk;
         }
     }
+
+    ind_cache_flush(st);
+    g_ind_defer = 0;
+    g_ind_cache_dev = NULL;
+    g_ind_cache_blk = 0;
 
     if (offset + done > in.size)
         in.size = offset + done;

@@ -29,6 +29,7 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 extern int32_t sys_call2(uint32_t num, uint32_t a1, uint32_t a2);
 extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
 extern int32_t sys_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+extern int crisp_u32_to_dec_asm(uint32_t u, char *buf_rev);
 
 int errno = 0;
 static int g_stdio_raw;
@@ -36,31 +37,8 @@ static int g_stdio_raw;
 /* =========================================================================
  * <string.h>
  * ========================================================================= */
-/* memcpy, memset, and memmove are implemented in src/api/asm_mem.S */
-
-int memcmp(const void *a, const void *b, size_t n)
-{
-    const uint8_t *pa = (const uint8_t *)a, *pb = (const uint8_t *)b;
-    while (n--) {
-        if (*pa != *pb) return (int)*pa - (int)*pb;
-        pa++; pb++;
-    }
-    return 0;
-}
-
-/* strlen & strcmp are implemented in hand-tuned 68000 ASM (src/api/asm_str.S) */
-int strncmp(const char *a, const char *b, size_t n)
-{
-    while (n && *a && *a == *b) { a++; b++; n--; }
-    return n ? ((int)(unsigned char)*a - (int)(unsigned char)*b) : 0;
-}
-
-char *strcpy(char *dst, const char *src)
-{
-    char *r = dst;
-    while ((*dst++ = *src++) != '\0') ;
-    return r;
-}
+/* memcpy, memset, memmove live in src/api/asm_mem.S
+ * strlen, strcmp, strncmp, strcpy, strchr, memcmp, memchr live in src/api/asm_str.S */
 
 char *strncpy(char *dst, const char *src, size_t n)
 {
@@ -74,27 +52,6 @@ char *strcat(char *dst, const char *src)
 {
     strcpy(dst + strlen(dst), src);
     return dst;
-}
-
-void *memchr(const void *s, int c, size_t n)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned char ch = (unsigned char)c;
-    while (n--) {
-        if (*p == ch)
-            return (void *)p;
-        p++;
-    }
-    return NULL;
-}
-
-char *strchr(const char *s, int c)
-{
-    char ch = (char)c;
-    for (; *s; s++) {
-        if (*s == ch) return (char *)s;
-    }
-    return ch == '\0' ? (char *)s : NULL;
 }
 
 char *strrchr(const char *s, int c)
@@ -706,23 +663,28 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         case 'i': {
             int32_t v = va_arg(ap, int32_t);
             uint32_t u = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
-            char tmp[16]; int n = 0;
-            if (u == 0) tmp[n++] = '0';
-            else while (u) { tmp[n++] = (char)('0' + (u % 10U)); u /= 10U; }
+            char tmp[16];
+            int n = crisp_u32_to_dec_asm(u, tmp);
             if (v < 0) tmp[n++] = '-';
             while (n < width) tmp[n++] = pad;
             while (n > 0) EMIT(tmp[--n]);
             break;
         }
-        case 'u':
+        case 'u': {
+            uint32_t u = va_arg(ap, uint32_t);
+            char tmp[16];
+            int n = crisp_u32_to_dec_asm(u, tmp);
+            while (n < width) tmp[n++] = pad;
+            while (n > 0) EMIT(tmp[--n]);
+            break;
+        }
         case 'x':
         case 'X': {
             uint32_t u = va_arg(ap, uint32_t);
-            uint32_t base = (*fmt == 'u') ? 10U : 16U;
             const char *digs = (*fmt == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
             char tmp[16]; int n = 0;
             if (u == 0) tmp[n++] = '0';
-            else while (u) { tmp[n++] = digs[u % base]; u /= base; }
+            else while (u) { tmp[n++] = digs[u & 15U]; u >>= 4; }
             while (n < width) tmp[n++] = pad;
             while (n > 0) EMIT(tmp[--n]);
             break;

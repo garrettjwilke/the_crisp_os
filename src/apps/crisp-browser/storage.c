@@ -19,56 +19,15 @@
 #define APP_CFG_NAME "crisp-browser"
 #define LIVE_DIR     "/tmp/cb-live"
 
-/* ---- Case-insensitive string helpers ---- */
-
-int strcasecmp(const char *a, const char *b)
-{
-    unsigned char ca, cb;
-    for (;;) {
-        ca = (unsigned char)tolower((unsigned char)*a++);
-        cb = (unsigned char)tolower((unsigned char)*b++);
-        if (ca != cb || ca == 0)
-            return (int)ca - (int)cb;
-    }
-}
-
-int strncasecmp(const char *a, const char *b, size_t n)
-{
-    unsigned char ca, cb;
-    while (n--) {
-        ca = (unsigned char)tolower((unsigned char)*a++);
-        cb = (unsigned char)tolower((unsigned char)*b++);
-        if (ca != cb || ca == 0)
-            return (int)ca - (int)cb;
-    }
-    return 0;
-}
-
-char *strpbrk(const char *s, const char *accept)
-{
-    for (; *s; s++) {
-        const char *a;
-        for (a = accept; *a; a++) {
-            if (*s == *a)
-                return (char *)s;
-        }
-    }
-    return NULL;
-}
+/* ---- Case-insensitive substring helper (strcasecmp/strncasecmp/strpbrk live in libcrisp.a) ---- */
 
 static int str_contains_ci(const char *hay, const char *needle)
 {
-    size_t nlen;
     if (!needle || !needle[0])
         return 1;
     if (!hay || !hay[0])
         return 0;
-    nlen = strlen(needle);
-    for (; *hay; hay++) {
-        if (strncasecmp(hay, needle, nlen) == 0)
-            return 1;
-    }
-    return 0;
+    return strcasestr(hay, needle) != NULL;
 }
 
 /* ---- Path helpers ---- */

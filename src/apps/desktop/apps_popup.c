@@ -94,37 +94,23 @@ void apps_popup_close(void)
 
 static void prepare_label(popup_item_t *it)
 {
-    int len, tw;
-    strncpy(it->label, it->name, sizeof(it->label) - 1);
-    it->label[sizeof(it->label) - 1] = '\0';
-    len = (int)strlen(it->label);
-    tw = gfx_measure_text(it->label);
-    while (tw > APPS_CELL_W - 4 && len > 2) {
-        it->label[--len] = '\0';
-        tw = gfx_measure_text(it->label);
-    }
-    it->label_w = (int16_t)tw;
+    it->label_w = (int16_t)gfx_truncate_text(it->name, it->label,
+                                             (int)sizeof(it->label),
+                                             APPS_CELL_W - 4, NULL);
 }
 
 static uint8_t file_icon_kind(const char *name)
 {
-    const char *dot = strrchr(name, '.');
-    if (dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".md") ||
-                !strcmp(dot, ".log") || !strcmp(dot, ".c") ||
-                !strcmp(dot, ".h") || !strcmp(dot, ".sh") ||
-                !strcmp(dot, ".conf") || !strcmp(dot, ".pat") ||
-                !strcmp(dot, ".thm") || !strcmp(dot, ".json")))
-        return IK_TXT;
-    return IK_BIN;
+    return (ui_file_icon(name, 0) == ui_app_icon("file_txt")) ? IK_TXT : IK_BIN;
 }
 
 static const gfx_icon_set_t *item_icon(const popup_item_t *it)
 {
-    if (it->icon_kind == IK_FOLDER) return &g_icon_folder;
-    if (it->icon_kind == IK_UP)     return &g_icon_up;
-    if (it->icon_kind == IK_TXT)    return &g_icon_file_txt;
-    if (it->icon_kind == IK_BIN)    return &g_icon_file_bin;
-    if (it->icon_kind == IK_FILES)  return &g_icon_files;
+    if (it->icon_kind == IK_FOLDER) return ui_app_icon("folder");
+    if (it->icon_kind == IK_UP)     return ui_app_icon("up");
+    if (it->icon_kind == IK_TXT)    return ui_app_icon("file_txt");
+    if (it->icon_kind == IK_BIN)    return ui_app_icon("file_bin");
+    if (it->icon_kind == IK_FILES)  return ui_app_icon("files");
     return crisp_app_icon(it->name);
 }
 

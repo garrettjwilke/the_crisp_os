@@ -164,11 +164,7 @@ static void draw(void);
 
 static int resolve_font_id(const char *name, int fallback)
 {
-    int id;
-    if (!name || !name[0])
-        return fallback;
-    id = gfx_font_find(name);
-    return id >= 0 ? id : fallback;
+    return gfx_font_resolve(name, fallback);
 }
 
 static void sync_fonts(void)

@@ -309,6 +309,45 @@ void gfx_queue_present(int x, int y, int w, int h)
         return;
     }
 
+    /* Deduplicate / merge with existing queued rects before appending */
+    {
+        int i;
+        int nx1 = x + w, ny1 = y + h;
+        for (i = 0; i < g_pq_n; i++) {
+            int ex0 = g_pq[i].x;
+            int ey0 = g_pq[i].y;
+            int ex1 = ex0 + g_pq[i].w;
+            int ey1 = ey0 + g_pq[i].h;
+            /* New rect already covered by existing rect */
+            if (x >= ex0 && y >= ey0 && nx1 <= ex1 && ny1 <= ey1)
+                return;
+            /* Existing rect covered by new rect: replace in place */
+            if (ex0 >= x && ey0 >= y && ex1 <= nx1 && ey1 <= ny1) {
+                g_pq[i].x = (int16_t)x;
+                g_pq[i].y = (int16_t)y;
+                g_pq[i].w = (int16_t)w;
+                g_pq[i].h = (int16_t)h;
+                return;
+            }
+            /* Merge vertically adjacent rects with identical x-span */
+            if (x == ex0 && nx1 == ex1 && y <= ey1 && ny1 >= ey0) {
+                int uy0 = (y < ey0) ? y : ey0;
+                int uy1 = (ny1 > ey1) ? ny1 : ey1;
+                g_pq[i].y = (int16_t)uy0;
+                g_pq[i].h = (int16_t)(uy1 - uy0);
+                return;
+            }
+            /* Merge horizontally adjacent rects with identical y-span */
+            if (y == ey0 && ny1 == ey1 && x <= ex1 && nx1 >= ex0) {
+                int ux0 = (x < ex0) ? x : ex0;
+                int ux1 = (nx1 > ex1) ? nx1 : ex1;
+                g_pq[i].x = (int16_t)ux0;
+                g_pq[i].w = (int16_t)(ux1 - ux0);
+                return;
+            }
+        }
+    }
+
     if (g_pq_n < GFX_PRESENT_MAX) {
         g_pq[g_pq_n].x = (int16_t)x;
         g_pq[g_pq_n].y = (int16_t)y;
@@ -1429,138 +1468,165 @@ int gfx_draw_text_ex_w(const gfx_text_req_t *req)
     bold_extra = (style & GFX_TEXT_BOLD) ? 1 : 0;
     x0 = (int)req->x + g_ox;
     y = (int)req->y + g_oy;
-    tw = gfx_measure_text_ex(req);
     th = (int)f->height;
     if (th > 32)
         th = 32;
-    extent_touch((int)req->x, (int)req->y, tw, th);
 
-    if (x0 + tw <= g_clip.x || x0 >= g_clip.x + g_clip.w ||
-        y + th <= g_clip.y || y >= g_clip.y + g_clip.h)
+    /* Fast reject if completely outside clip vertically or to the right.
+     * Still compute tw for extent tracking & caller return value. */
+    if (x0 >= g_clip.x + g_clip.w || y + th <= g_clip.y || y >= g_clip.y + g_clip.h) {
+        tw = 0;
+        for (i = 0; i < len; i++) {
+            int idx = font_glyph_index(f, (unsigned char)req->text[i]);
+            tw += font_glyph_advance(f, idx, bold_extra);
+        }
+        extent_touch((int)req->x, (int)req->y, tw, th);
         return tw;
-
-    {
-        int tx = x0, ty = y, ttw = tw, tth = th;
-        if (clip_span(&tx, &ty, &ttw, &tth))
-            dirty_touch(tx, ty, ttw, tth);
     }
 
-    if (!g_back)
+    if (!g_back) {
+        tw = 0;
+        for (i = 0; i < len; i++) {
+            int idx = font_glyph_index(f, (unsigned char)req->text[i]);
+            tw += font_glyph_advance(f, idx, bold_extra);
+        }
+        extent_touch((int)req->x, (int)req->y, tw, th);
+        if (x0 + tw <= g_clip.x)
+            return tw;
         sh = cursor_shield_rect(x0, y, tw, th);
+    }
 
     mode = (style & GFX_TEXT_INVERT) ? 1U : ((style & GFX_TEXT_OPAQUE) ? 2U : 0U);
     styled = (style & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC | GFX_TEXT_DIM)) != 0;
     x = x0;
 
-    for (i = 0; i < len; i++) {
-        int idx = font_glyph_index(f, (unsigned char)req->text[i]);
-        int adv = font_glyph_advance(f, idx, bold_extra);
-        int draw_w = adv;
-        const uint8_t *gsrc;
-        int bx;
-        int shift;
+    {
+        uint16_t glyph_bytes = (uint16_t)f->height * (uint16_t)f->row_bytes;
+        int clip_x0 = g_clip.x;
+        int clip_x1 = g_clip.x + g_clip.w;
+        int y_unclipped = (y >= g_clip.y && y + th <= g_clip.y + g_clip.h &&
+                           y >= 0 && y + th <= (int)g_fb.height);
+        uint8_t *row_base = y_unclipped ? (base + (uint32_t)(uint16_t)y * (uint16_t)g_fb.stride) : 0;
 
-        if (draw_w <= 0)
-            continue;
-        if (x >= g_clip.x + g_clip.w)
-            break;
-        if (x + draw_w <= g_clip.x) {
-            x += adv;
-            continue;
-        }
+        for (i = 0; i < len; i++) {
+            int idx = font_glyph_index(f, (unsigned char)req->text[i]);
+            int adv = font_glyph_advance(f, idx, bold_extra);
+            int draw_w = adv;
+            const uint8_t *gsrc;
+            int bx;
+            int shift;
 
-        gsrc = f->bitmap + (uint32_t)idx * (uint32_t)f->height * (uint32_t)f->row_bytes;
-        bx = x >> 3;
-        shift = x & 7;
-
-        /* Fast unclipped ASM paths */
-        if (x >= g_clip.x && y >= g_clip.y &&
-            x + draw_w <= g_clip.x + g_clip.w &&
-            y + th <= g_clip.y + g_clip.h &&
-            x >= 0 && y >= 0 &&
-            x + draw_w <= (int)g_fb.width &&
-            y + th <= (int)g_fb.height) {
-            if (!styled && f->row_bytes == 1 && draw_w == 8 && shift == 0) {
-                fb_blit_glyph8_aligned_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
-                                           gsrc, g_fb.stride, (uint32_t)th, mode);
+            if (draw_w <= 0)
+                continue;
+            if (x >= clip_x1) {
+                /* Finish width accumulation without drawing */
+                x += adv;
+                for (i++; i < len; i++) {
+                    int ridx = font_glyph_index(f, (unsigned char)req->text[i]);
+                    x += font_glyph_advance(f, ridx, bold_extra);
+                }
+                break;
+            }
+            if (x + draw_w <= clip_x0) {
                 x += adv;
                 continue;
             }
-            if (!styled && f->row_bytes == 1 && draw_w <= 8 &&
-                bx + 1 < (int)g_fb.stride) {
-                fb_blit_glyph8_shifted_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
-                                           g_fb.stride, gsrc, (uint32_t)th,
-                                           (uint32_t)draw_w, (uint32_t)shift, mode);
-                x += adv;
-                continue;
-            }
-            if (!styled && f->row_bytes == 2 && draw_w <= 16 &&
-                (((uintptr_t)gsrc & 1U) == 0) &&
-                bx + 2 < (int)g_fb.stride) {
-                fb_blit_glyph16_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
-                                    g_fb.stride, (const uint16_t *)gsrc, (uint32_t)th,
-                                    (uint32_t)draw_w, (uint32_t)shift, mode);
-                x += adv;
-                continue;
-            }
-            if (draw_w <= 24 && bx + 3 < (int)g_fb.stride) {
-                unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
-                fb_blit_glyph32_asm(base + (uint32_t)y * g_fb.stride + (uint32_t)bx,
-                                    g_fb.stride, row32, (uint32_t)th,
-                                    (uint32_t)draw_w, (uint32_t)shift, mode);
-                x += adv;
-                continue;
-            }
-        }
 
-        /* Clipped byte-span fallback: write dest bytes, never per-pixel stores. */
-        unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
-        {
-            int r;
-            int x0 = x;
-            int x1 = x + draw_w;
-            if (x0 < g_clip.x) x0 = g_clip.x;
-            if (x1 > g_clip.x + g_clip.w) x1 = g_clip.x + g_clip.w;
-            if (x0 < 0) x0 = 0;
-            if (x1 > (int)g_fb.width) x1 = (int)g_fb.width;
-            for (r = 0; r < th; r++) {
-                int py = y + r;
-                uint32_t bits;
-                int px;
-                if (py < g_clip.y || py >= g_clip.y + g_clip.h)
+            gsrc = f->bitmap + (uint32_t)(uint16_t)idx * glyph_bytes;
+            bx = x >> 3;
+            shift = x & 7;
+
+            /* Fast unclipped ASM paths */
+            if (y_unclipped && x >= clip_x0 && x + draw_w <= clip_x1 &&
+                x >= 0 && x + draw_w <= (int)g_fb.width) {
+                uint8_t *dst = row_base + bx;
+                if (!styled && f->row_bytes == 1 && draw_w == 8 && shift == 0) {
+                    fb_blit_glyph8_aligned_asm(dst, gsrc, g_fb.stride, (uint32_t)th, mode);
+                    x += adv;
                     continue;
-                if (py < 0 || py >= (int)g_fb.height)
+                }
+                if (!styled && f->row_bytes == 1 && draw_w <= 8 &&
+                    bx + 1 < (int)g_fb.stride) {
+                    fb_blit_glyph8_shifted_asm(dst, g_fb.stride, gsrc, (uint32_t)th,
+                                               (uint32_t)draw_w, (uint32_t)shift, mode);
+                    x += adv;
                     continue;
-                bits = row32[r];
-                px = x0;
-                while (px < x1) {
-                    uint8_t *dst = base + (uint32_t)py * g_fb.stride + ((uint32_t)px >> 3);
-                    uint8_t mask = 0;
-                    uint8_t srcb = 0;
-                    int bit = px & 7;
-                    while (px < x1 && (px & 7) == bit) {
-                        uint8_t m = (uint8_t)(0x80U >> bit);
-                        int ink = (bits & (0x80000000UL >> (px - x))) ? 1 : 0;
-                        mask |= m;
-                        if (ink)
-                            srcb |= m;
-                        px++;
-                        bit++;
-                        if (bit == 8)
-                            break;
-                    }
-                    if (mode == 0) {
-                        *dst |= (uint8_t)(srcb & mask);
-                    } else if (mode == 1) {
-                        uint8_t inv = (uint8_t)((uint8_t)~srcb & mask);
-                        *dst = (uint8_t)((*dst & (uint8_t)~mask) | inv);
-                    } else {
-                        *dst = (uint8_t)((*dst & (uint8_t)~mask) | (srcb & mask));
+                }
+                if (!styled && f->row_bytes == 2 && draw_w <= 16 &&
+                    (((uintptr_t)gsrc & 1U) == 0) &&
+                    bx + 2 < (int)g_fb.stride) {
+                    fb_blit_glyph16_asm(dst, g_fb.stride, (const uint16_t *)gsrc, (uint32_t)th,
+                                        (uint32_t)draw_w, (uint32_t)shift, mode);
+                    x += adv;
+                    continue;
+                }
+                if (draw_w <= 24 && bx + 3 < (int)g_fb.stride) {
+                    unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
+                    fb_blit_glyph32_asm(dst, g_fb.stride, row32, (uint32_t)th,
+                                        (uint32_t)draw_w, (uint32_t)shift, mode);
+                    x += adv;
+                    continue;
+                }
+            }
+
+            /* Clipped byte-span fallback: write dest bytes, never per-pixel stores. */
+            unpack_glyph_row32(gsrc, (int)f->row_bytes, th, row32, style, y);
+            {
+                int r;
+                int cx0 = x;
+                int cx1 = x + draw_w;
+                if (cx0 < clip_x0) cx0 = clip_x0;
+                if (cx1 > clip_x1) cx1 = clip_x1;
+                if (cx0 < 0) cx0 = 0;
+                if (cx1 > (int)g_fb.width) cx1 = (int)g_fb.width;
+                for (r = 0; r < th; r++) {
+                    int py = y + r;
+                    uint32_t bits;
+                    int px;
+                    if (py < g_clip.y || py >= g_clip.y + g_clip.h)
+                        continue;
+                    if (py < 0 || py >= (int)g_fb.height)
+                        continue;
+                    bits = row32[r];
+                    px = cx0;
+                    while (px < cx1) {
+                        uint8_t *dst = base + (uint32_t)(uint16_t)py * (uint16_t)g_fb.stride + ((uint32_t)px >> 3);
+                        uint8_t mask = 0;
+                        uint8_t srcb = 0;
+                        int bit = px & 7;
+                        while (px < cx1 && (px & 7) == bit) {
+                            uint8_t m = (uint8_t)(0x80U >> bit);
+                            int ink = (bits & (0x80000000UL >> (px - x))) ? 1 : 0;
+                            mask |= m;
+                            if (ink)
+                                srcb |= m;
+                            px++;
+                            bit++;
+                            if (bit == 8)
+                                break;
+                        }
+                        if (mode == 0) {
+                            *dst |= (uint8_t)(srcb & mask);
+                        } else if (mode == 1) {
+                            uint8_t inv = (uint8_t)((uint8_t)~srcb & mask);
+                            *dst = (uint8_t)((*dst & (uint8_t)~mask) | inv);
+                        } else {
+                            *dst = (uint8_t)((*dst & (uint8_t)~mask) | (srcb & mask));
+                        }
                     }
                 }
             }
+            x += adv;
         }
-        x += adv;
+    }
+
+    tw = x - x0;
+    if (g_back)
+        extent_touch((int)req->x, (int)req->y, tw, th);
+    {
+        int tx = x0, ty = y, ttw = tw, tth = th;
+        if (clip_span(&tx, &ty, &ttw, &tth))
+            dirty_touch(tx, ty, ttw, tth);
     }
 
     /* Underline and strikethrough decorations */
@@ -1602,4 +1668,74 @@ void gfx_draw_text(int x, int y, const char *s, int invert)
     req.style = invert ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
     req.text = s;
     gfx_draw_text_ex(&req);
+}
+
+int gfx_truncate_text(const gfx_trunc_req_t *req)
+{
+    const crisp_font_t *f;
+    const char *src;
+    const char *ell;
+    char *dst;
+    int cap, max_w, ell_w = 0, ell_len = 0;
+    int total_w = 0, src_len = 0, fit_len = 0, fit_w = 0, i;
+
+    if (!req || !req->dst || req->cap <= 0)
+        return 0;
+    dst = req->dst;
+    cap = req->cap;
+    dst[0] = '\0';
+    src = req->src;
+    if (!src || !src[0] || req->max_w <= 0)
+        return 0;
+
+    f = font_acquire(req->font_id, gfx_get_font());
+    if (!f)
+        return 0;
+    max_w = req->max_w;
+    ell = req->ellipsis;
+    if (ell && ell[0]) {
+        for (i = 0; ell[i]; i++) {
+            int idx = font_glyph_index(f, (unsigned char)ell[i]);
+            ell_w += font_glyph_advance(f, idx, 0);
+        }
+        ell_len = i;
+    }
+
+    /* Single pass: compute full width and last prefix that fits with ellipsis */
+    for (src_len = 0; src[src_len]; src_len++) {
+        int idx = font_glyph_index(f, (unsigned char)src[src_len]);
+        int adv = font_glyph_advance(f, idx, 0);
+        if (total_w + adv <= max_w - ell_w && src_len + 1 + ell_len < cap) {
+            fit_len = src_len + 1;
+            fit_w = total_w + adv;
+        }
+        total_w += adv;
+    }
+
+    if (total_w <= max_w && src_len < cap) {
+        kmemcpy(dst, src, (size_t)src_len);
+        dst[src_len] = '\0';
+        return total_w;
+    }
+
+    if (ell_len > 0 && ell_w <= max_w && ell_len < cap) {
+        if (fit_len > 0)
+            kmemcpy(dst, src, (size_t)fit_len);
+        kmemcpy(dst + fit_len, ell, (size_t)ell_len);
+        dst[fit_len + ell_len] = '\0';
+        return fit_w + ell_w;
+    }
+
+    /* Hard truncate without ellipsis */
+    fit_w = 0;
+    for (i = 0; i < src_len && i + 1 < cap; i++) {
+        int idx = font_glyph_index(f, (unsigned char)src[i]);
+        int adv = font_glyph_advance(f, idx, 0);
+        if (fit_w + adv > max_w)
+            break;
+        dst[i] = src[i];
+        fit_w += adv;
+    }
+    dst[i] = '\0';
+    return fit_w;
 }

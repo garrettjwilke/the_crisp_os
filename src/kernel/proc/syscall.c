@@ -231,7 +231,6 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         return 0;
 
     case SYS_TICKS:
-        net_poll();
         return (int32_t)via_get_ticks();
 
     case SYS_MALLOC: {

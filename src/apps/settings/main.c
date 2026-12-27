@@ -141,15 +141,8 @@ static void draw_pat_swatch_ref(const gfx_rect_t *r, const char *ref, int select
 
 static const char *font_display_name(const char *stored, int fallback_id, char *tmp, size_t cap)
 {
-    gfx_font_info_t fi;
-    if (stored && stored[0])
-        return stored;
-    if (gfx_font_info(fallback_id, &fi) == 0 && fi.name[0]) {
-        strncpy(tmp, fi.name, cap - 1);
-        tmp[cap - 1] = '\0';
-        return tmp;
-    }
-    return "Default";
+    const char *r = gfx_font_display_name(stored, fallback_id, tmp, (int)cap);
+    return (r && r[0]) ? r : "Default";
 }
 
 static void fp_redraw_cb(void *ctx)

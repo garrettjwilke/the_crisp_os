@@ -466,6 +466,20 @@ void     ui_tooltip_hover(ui_tooltip_t *tt, int target_id,
 void     ui_tooltip_hide(ui_tooltip_t *tt);
 int      ui_tooltip_handle_event(ui_tooltip_t *tt, const ui_event_t *ev);
 
+/* Resident icon & text truncation helpers */
+const gfx_icon_set_t *ui_app_icon(const char *name);
+const gfx_icon_set_t *ui_file_icon(const char *name, uint16_t mode);
+int      gfx_truncate_text(const char *src, char *dst, int cap, int max_w,
+                           const char *ellipsis);
+
+/* Shared font & geometry convenience helpers */
+int      gfx_font_resolve(const char *name, int fallback_id);
+const char *gfx_font_display_name(const char *stored, int fallback_id,
+                                  char *buf, int cap);
+gfx_rect_t gfx_rect_from_drag(const gfx_rect_t *bounds,
+                              int x0, int y0, int x1, int y1);
+void     ui_win_center(ui_win_desc_t *d, int w, int h);
+
 /* Fast 68k ASM helpers (asm_fast.S) */
 int      crisp_find_fmt_run(const uint8_t *fmt, int len, uint8_t val);
 uint32_t crisp_scan_wiki_plain(const char *p, uint32_t n);
