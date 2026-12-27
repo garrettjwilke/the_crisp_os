@@ -485,18 +485,35 @@ static int scsi_pdma_in_var(uint8_t *buf, uint32_t cap, uint32_t *n_io)
     for (;;) {
         uint8_t bsr = *bsr_r;
         if (bsr & BSR_DRQ) {
-            uint8_t b = *dack_r;
-            if (buf && n < cap)
-                buf[n++] = b;
-            else
-                n++;
-            /* Tight inner drain while DRQ stays asserted */
-            while ((*bsr_r & BSR_DRQ)) {
-                b = *dack_r;
-                if (buf && n < cap)
-                    buf[n++] = b;
-                else
+            if (buf && n < cap) {
+                uint32_t rem = cap - n;
+                if (rem > 65536U)
+                    rem = 65536U;
+                uint32_t rem_m1 = rem - 1U;
+                uint8_t *dst = buf + n;
+                uint32_t left = 0;
+                __asm__ __volatile__(
+                    "1:\n\t"
+                    "btst   #6,(%2)\n\t"
+                    "beq.s  2f\n\t"
+                    "move.b (%3),(%0)+\n\t"
+                    "dbra   %1,1b\n\t"
+                    "moveq  #0,%4\n\t"
+                    "bra.s  3f\n"
+                    "2:\n\t"
+                    "addq.w #1,%1\n\t"
+                    "moveq  #0,%4\n\t"
+                    "move.w %1,%4\n"
+                    "3:\n\t"
+                    : "+a"(dst), "+d"(rem_m1), "+a"(bsr_r), "+a"(dack_r), "=d"(left)
+                    :
+                    : "memory", "cc");
+                n += (rem - left);
+            } else {
+                while (*bsr_r & BSR_DRQ) {
+                    (void)*dack_r;
                     n++;
+                }
             }
             continue;
         }

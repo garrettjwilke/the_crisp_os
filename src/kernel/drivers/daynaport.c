@@ -29,8 +29,8 @@
 
 static netif_hw_t *g_hw;
 static uint8_t     g_rx[DP_RX_CAP];
-static uint8_t     g_pktq[4][NETIF_FRAME_MAX];
-static uint16_t    g_pktlen[4];
+static uint16_t    g_pq_off[4];
+static uint16_t    g_pq_len[4];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
 static uint8_t     g_dp_more;
 
@@ -91,7 +91,7 @@ static int dp_tx(const uint8_t *frame, uint32_t len)
     return -1;
 }
 
-static void pq_push(const uint8_t *frame, uint32_t len)
+static void pq_push(uint16_t off, uint32_t len)
 {
     if (len == 0 || len > NETIF_FRAME_MAX) {
         g_net_stats.dp_rx_malformed++;
@@ -103,26 +103,23 @@ static void pq_push(const uint8_t *frame, uint32_t len)
         net_dbg_event(NET_EV_DP_RX_DROP, g_pq_n, (uint16_t)len);
         return;
     }
-    kmemcpy(g_pktq[g_pq_w], frame, len);
-    g_pktlen[g_pq_w] = (uint16_t)len;
+    g_pq_off[g_pq_w] = off;
+    g_pq_len[g_pq_w] = (uint16_t)len;
     g_pq_w = (uint8_t)((g_pq_w + 1) & 3);
     g_pq_n++;
     g_net_stats.dp_rx_frames++;
     g_net_stats.dp_rx_bytes += len;
 }
 
-static int pq_pop(uint8_t *frame, uint32_t cap, uint32_t *out_len)
+static int pq_pop(const uint8_t **frame_out, uint32_t *out_len)
 {
     if (g_pq_n == 0)
         return 0;
-    uint32_t n = g_pktlen[g_pq_r];
-    if (n > cap)
-        n = cap;
-    kmemcpy(frame, g_pktq[g_pq_r], n);
+    *frame_out = g_rx + g_pq_off[g_pq_r];
+    if (out_len)
+        *out_len = g_pq_len[g_pq_r];
     g_pq_r = (uint8_t)((g_pq_r + 1) & 3);
     g_pq_n--;
-    if (out_len)
-        *out_len = n;
     return 1;
 }
 
@@ -160,7 +157,7 @@ static int dp_fill_queue(void)
         /* plen includes 4-byte FCS */
         uint32_t flen = (plen >= 4) ? (uint32_t)(plen - 4) : 0;
         if (flen >= 14 && flen <= NETIF_FRAME_MAX) {
-            pq_push(g_rx + off + 6, flen);
+            pq_push((uint16_t)(off + 6U), flen);
             pushed++;
         } else {
             g_net_stats.dp_rx_malformed++;
@@ -179,13 +176,13 @@ static int dp_fill_queue(void)
     return (int)g_pq_n;
 }
 
-static int dp_rx(uint8_t *frame, uint32_t cap, uint32_t *out_len)
+static int dp_rx(const uint8_t **frame_out, uint32_t *out_len)
 {
     if (g_pq_n == 0) {
         if (dp_fill_queue() < 0)
             return -1;
     }
-    if (!pq_pop(frame, cap, out_len))
+    if (!pq_pop(frame_out, out_len))
         return 0;
     /* Return 2 when this was the last frame and BlueSCSI's queue is now empty */
     return (g_pq_n == 0 && !g_dp_more) ? 2 : 1;

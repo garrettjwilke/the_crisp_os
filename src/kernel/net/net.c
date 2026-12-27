@@ -56,21 +56,23 @@ netif_hw_t *netif_hw_get(void)
 }
 
 static uint8_t          g_tx_frame[NETIF_FRAME_MAX];
-static uint8_t          g_rx_frame[NETIF_FRAME_MAX];
 static volatile uint8_t g_in_net_poll;
 
 static err_t crisp_linkoutput(struct netif *nif, struct pbuf *p)
 {
-    uint32_t len = 0;
     (void)nif;
+    if (!g_hw.present || !g_hw.tx_packet)
+        return ERR_IF;
+    /* Zero-copy fast path for single-pbuf frames */
+    if (!p->next && p->len <= NETIF_FRAME_MAX)
+        return g_hw.tx_packet((const uint8_t *)p->payload, p->len) == 0 ? ERR_OK : ERR_IF;
+    uint32_t len = 0;
     for (struct pbuf *q = p; q; q = q->next) {
         if (len + q->len > sizeof(g_tx_frame))
             return ERR_BUF;
         kmemcpy(g_tx_frame + len, q->payload, q->len);
         len += q->len;
     }
-    if (!g_hw.present || !g_hw.tx_packet)
-        return ERR_IF;
     return g_hw.tx_packet(g_tx_frame, len) == 0 ? ERR_OK : ERR_IF;
 }
 
@@ -95,8 +97,9 @@ void net_poll(void)
     g_in_net_poll = 1;
     g_net_stats.net_poll_calls++;
     for (int i = 0; i < 8; i++) {
+        const uint8_t *frame = NULL;
         uint32_t n = 0;
-        int r = g_hw.rx_poll(g_rx_frame, sizeof(g_rx_frame), &n);
+        int r = g_hw.rx_poll(&frame, &n);
         if (r <= 0)
             break;
         struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
@@ -105,7 +108,7 @@ void net_poll(void)
             net_dbg_event(NET_EV_LWIP_PBUF_FAIL, 0, (uint16_t)n);
             break;
         }
-        pbuf_take(p, g_rx_frame, (u16_t)n);
+        pbuf_take(p, frame, (u16_t)n);
         if (g_lwip_if.input(p, &g_lwip_if) != ERR_OK) {
             g_net_stats.net_input_drops++;
             pbuf_free(p);
