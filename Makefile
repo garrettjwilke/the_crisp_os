@@ -234,7 +234,7 @@ $(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
                   $(patsubst %,$(BUILD)/obj_68000/bin/%,$(BASE_NAMES)) | $(BUILD)
 	python3 scripts/mkcrispfs.py \
 		--out $(FLOPPY_ROOTFS) \
-		--blocks 1024 \
+		--blocks 1280 \
 		--inodes 128 \
 		--bin-dir $(BUILD)/obj_68000/bin \
 		--include-bins "$(FLOPPY_BINS)" \
