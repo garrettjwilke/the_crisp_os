@@ -11,6 +11,7 @@
 #include "kstring.h"
 #include "net.h"
 #include "netif.h"
+#include "rand.h"
 #include "pty.h"
 
 /* Transitional hooks used by the in-kernel shell until /bin/sh takes over. */
@@ -321,6 +322,12 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     case SYS_POWEROFF:
         mach_poweroff();
         return 0;
+
+    case SYS_GETRANDOM:
+        if (!a1 || a2 == 0)
+            return -1;
+        krand_bytes((void *)(uintptr_t)a1, (size_t)a2);
+        return (int32_t)a2;
 
     case SYS_PIPE:
         return pipe_create_fds((int *)(uintptr_t)a1);

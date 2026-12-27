@@ -289,11 +289,23 @@ int main(int argc, char **argv)
                 ui_win_invalidate(g_win, &page);
                 continue;
             }
-            if (ui_w_button_event(&killb, &g_kill, &ev) == 2) {
-                if (g_table.selected >= 0 && g_table.selected < g_nproc)
-                    kill((int)g_procs[g_table.selected].pid, SIGTERM);
-                refresh();
-                ui_win_invalidate(g_win, 0);
+            {
+                int br = ui_w_button_event(&killb, &g_kill, &ev);
+                if (br == 1) {
+                    ui_win_invalidate(g_win, &killb);
+                } else if (br == 2) {
+                    if (g_table.selected >= 0 && g_table.selected < g_nproc) {
+                        uint16_t pid = g_procs[g_table.selected].pid;
+                        if (pid > 1 && pid != (uint16_t)getpid()) {
+                            kill((int)pid, SIGTERM);
+                            usleep(50000);
+                            kill((int)pid, SIGKILL);
+                            usleep(20000);
+                        }
+                    }
+                    refresh();
+                    ui_win_invalidate(g_win, 0);
+                }
             }
         }
     }

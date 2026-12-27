@@ -499,6 +499,102 @@ static void desk_net_start(void)
     ui_timer_set(g_desk, DESK_TIMER_NETPOLL, 250);
 }
 
+#include <dirent.h>
+#include <signal.h>
+#include <crisp_xdg.h>
+#include <crisp_config.h>
+
+static int g_svcs_started;
+
+static void trim_nl(char *s)
+{
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' '))
+        s[--n] = '\0';
+}
+
+static int proc_is_running(const char *name)
+{
+    sys_procinfo_t procs[16];
+    int n, i;
+    if (!name || !name[0])
+        return 0;
+    n = crisp_proc_list(procs, 16);
+    for (i = 0; i < n; i++) {
+        if (strcmp(procs[i].name, name) == 0 && procs[i].state != 4)
+            return 1;
+    }
+    return 0;
+}
+
+static void autostart_dir(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    struct dirent *de;
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        size_t nlen = strlen(de->d_name);
+        char full[256], line[160];
+        char binary[96], cfg_rel[64], svc[24], id[24];
+        int def_auto = 1, want_auto;
+        FILE *fp;
+        struct stat st;
+
+        if (nlen < 6 || strcmp(de->d_name + nlen - 5, ".conf") != 0)
+            continue;
+        snprintf(full, sizeof(full), "%s/%s", dir_path, de->d_name);
+        fp = fopen(full, "r");
+        if (!fp)
+            continue;
+        binary[0] = cfg_rel[0] = svc[0] = id[0] = '\0';
+        while (fgets(line, (int)sizeof(line), fp)) {
+            char *eq;
+            trim_nl(line);
+            if (!line[0] || line[0] == '#')
+                continue;
+            eq = strchr(line, '=');
+            if (!eq)
+                continue;
+            *eq++ = '\0';
+            if (strcmp(line, "id") == 0) strncpy(id, eq, sizeof(id) - 1);
+            else if (strcmp(line, "binary") == 0) strncpy(binary, eq, sizeof(binary) - 1);
+            else if (strcmp(line, "config") == 0) strncpy(cfg_rel, eq, sizeof(cfg_rel) - 1);
+            else if (strcmp(line, "service") == 0) strncpy(svc, eq, sizeof(svc) - 1);
+            else if (strcmp(line, "default_autostart") == 0) def_auto = atoi(eq) ? 1 : 0;
+        }
+        fclose(fp);
+        if (!binary[0] || stat(binary, &st) != 0)
+            continue;
+        if (!svc[0]) {
+            const char *bn = strrchr(binary, '/');
+            strncpy(svc, bn ? (bn + 1) : binary, sizeof(svc) - 1);
+        }
+        want_auto = def_auto;
+        {
+            char base[128], cpath[256], val[16];
+            crisp_xdg_config(base, sizeof(base));
+            snprintf(cpath, sizeof(cpath), "%s/%s", base, cfg_rel[0] ? cfg_rel : id);
+            if (crisp_config_get(cpath, "autostart", val, sizeof(val)) == 0)
+                want_auto = atoi(val) ? 1 : 0;
+        }
+        if (want_auto && !proc_is_running(svc)) {
+            char *sargv[2] = { svc, 0 };
+            crisp_spawnp(svc, 1, sargv, 0);
+        }
+    }
+    closedir(d);
+}
+
+static void desk_autostart_services(void)
+{
+    if (g_svcs_started)
+        return;
+    g_svcs_started = 1;
+    autostart_dir("/apps/etc/settings");
+    autostart_dir("/etc/settings");
+}
+
 static void desk_net_poll(void)
 {
     int status = 0;
@@ -593,6 +689,7 @@ int main(int argc, char **argv)
                 ui_timer_set(g_desk, DESK_TIMER_CORNER, 120);
             } else if (ev.key == DESK_TIMER_NETSTART) {
                 desk_net_start();
+                desk_autostart_services();
             } else if (ev.key == DESK_TIMER_NETPOLL) {
                 desk_net_poll();
             }
@@ -638,6 +735,17 @@ int main(int argc, char **argv)
     ui_float_label_hide();
     panel_close();
     launch_close();
+    /* Intentional Cmd-Q: close open GUI apps so none remain orphaned on console */
+    {
+        ui_win_info_t wins[16];
+        int nw = ui_session_list(wins, 16);
+        uint16_t self = (uint16_t)getpid();
+        int i;
+        for (i = 0; i < nw; i++) {
+            if (wins[i].pid > 1 && wins[i].pid != self)
+                kill((int)wins[i].pid, SIGTERM);
+        }
+    }
     ui_shutdown();
     return 0;
 }

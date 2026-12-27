@@ -748,6 +748,11 @@ uint32_t get_ticks(void) { return (uint32_t)sys_call0(SYS_TICKS); }
 int meminfo(sys_meminfo_t *out) { return sys_call1(SYS_MEMINFO, (uint32_t)(uintptr_t)out); }
 void crisp_reboot(void) { sys_call0(SYS_REBOOT); }
 void crisp_poweroff(void) { sys_call0(SYS_POWEROFF); }
+ssize_t getrandom(void *buf, size_t len, unsigned int flags)
+{
+    (void)flags;
+    return (ssize_t)sys_call2(SYS_GETRANDOM, (uint32_t)(uintptr_t)buf, (uint32_t)len);
+}
 
 /* =========================================================================
  * <crisp_tty.h> — Shared consistent CLI line editor

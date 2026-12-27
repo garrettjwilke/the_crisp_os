@@ -83,6 +83,7 @@ KERNEL_C_SRCS := \
 	src/kernel/main.c \
 	src/kernel/kprintf.c \
 	src/kernel/lib/kstring.c \
+	src/kernel/lib/rand.c \
 	src/kernel/mm/kalloc.c \
 	src/kernel/proc/proc.c \
 	src/kernel/proc/env.c \
@@ -521,6 +522,26 @@ ifneq ($(DEBUG),1)
 endif
 	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
 
+$(OBJROOT)/apps_bin/crisp-ssh: $(wildcard src/apps/crisp-ssh/*.c) $(wildcard src/apps/crisp-ssh/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-ssh
+	@set -e; \
+	objs=""; \
+	for s in src/apps/crisp-ssh/*.c; do \
+		o=$(OBJROOT)/src/apps/crisp-ssh/$$(basename $$s .c).o; \
+		$(CC) $(APP_CFLAGS) -Wno-error -c $$s -o $$o; \
+		objs="$$objs $$o"; \
+	done; \
+	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
+		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
+		-o $(OBJROOT)/src/apps/crisp-ssh/crisp-ssh.elf
+ifneq ($(DEBUG),1)
+	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-ssh/crisp-ssh.elf
+endif
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-ssh/crisp-ssh.elf $@ --flags 0 --stack 32768
+	cp $@ $(OBJROOT)/apps_bin/ssh
+	cp $@ $(OBJROOT)/apps_bin/sshd
+	cp $@ $(OBJROOT)/apps_bin/ssh-keygen
+
 $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildcard src/apps/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/$*
 	@set -e; \
@@ -654,7 +675,7 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
                    $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
 	@rm -rf $(TCC_SDK_ROOT)
-	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib $(TCC_SDK_ROOT)/help
+	@mkdir -p $(TCC_SDK_ROOT)/usr/include $(TCC_SDK_ROOT)/usr/lib $(TCC_SDK_ROOT)/help $(TCC_SDK_ROOT)/settings
 	@cp -R src/api/include/. $(TCC_SDK_ROOT)/usr/include/
 	@cp ports/tcc/include/*.h $(TCC_SDK_ROOT)/usr/include/
 	@cp src/api/crisp_user.h src/kernel/include/crisp_api.h src/kernel/include/syscall.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(TCC_SDK_ROOT)/usr/include/
@@ -662,6 +683,7 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
 	@cp "$$($(CC) -m68000 -print-libgcc-file-name)" $(TCC_SDK_ROOT)/usr/lib/libgcc.a
 	@for n in $(APP_NAMES); do \
 		[ -f "src/apps/$$n/help.md" ] && cp "src/apps/$$n/help.md" "$(TCC_SDK_ROOT)/help/$$n.md" || true; \
+		[ -d "src/apps/$$n/settings" ] && cp src/apps/$$n/settings/*.conf "$(TCC_SDK_ROOT)/settings/" 2>/dev/null || true; \
 	done
 	@for n in $(PORT_NAMES); do \
 		[ -f "ports/$$n/help.md" ] && cp "ports/$$n/help.md" "$(TCC_SDK_ROOT)/help/$$n.md" || true; \
@@ -673,6 +695,7 @@ install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
 		--put-dir $(VARIANT_DIR)/obj_68000/apps_bin:/bin \
 		--put-dir $(VARIANT_DIR)/obj_68020/apps_bin:/bin020 \
 		--put-dir $(TCC_SDK_ROOT)/help:/etc/help \
+		--put-dir $(TCC_SDK_ROOT)/settings:/etc/settings \
 		--put-dir $(TCC_SDK_ROOT)/usr:/usr
 
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.

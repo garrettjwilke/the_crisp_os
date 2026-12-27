@@ -498,6 +498,17 @@ def collect_apps_files():
     files.extend(walk_local_files(
         os.path.join(REPO_ROOT, "build", "obj_68020", "apps_bin"), "/apps/bin020", True))
 
+    src_apps = os.path.join(REPO_ROOT, "src", "apps")
+    if os.path.isdir(src_apps):
+        for name in sorted(os.listdir(src_apps)):
+            sdir = os.path.join(src_apps, name, "settings")
+            if os.path.isdir(sdir):
+                for fn in sorted(os.listdir(sdir)):
+                    if fn.endswith(".conf"):
+                        full = os.path.join(sdir, fn)
+                        if os.path.isfile(full):
+                            files.append((f"/apps/etc/settings/{fn}", full, None))
+
     seen_help = set()
     for help_root in (
         os.path.join(REPO_ROOT, "src", "apps"),

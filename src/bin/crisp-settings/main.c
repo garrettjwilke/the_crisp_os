@@ -3,6 +3,7 @@
  */
 #include "pat_editor.h"
 #include "net_page.h"
+#include "ext_page.h"
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
@@ -41,6 +42,9 @@ static const ui_sidebar_item_t g_items[] = {
     { "Display", 0, 0 },
     { "Network", 0, 0 }
 };
+
+static ui_sidebar_item_t g_all_items[PG_COUNT + EXT_PAGE_MAX];
+static int g_total_pages;
 
 static const char *const g_corner_names[] = {
     "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right", "Disabled"
@@ -507,8 +511,12 @@ static void draw_page(const gfx_rect_t *page)
         gfx_draw_text(page->x, page->y + y, line);
         break;
     }
-    default:
+    case PG_NET:
         settings_net_draw(page);
+        break;
+    default:
+        if (g_sb.selected >= PG_COUNT)
+            ext_page_draw(g_sb.selected - PG_COUNT, page);
         break;
     }
 }
@@ -815,6 +823,8 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         (void)y;
         return 0;
     default:
+        if (g_sb.selected >= PG_COUNT)
+            return ext_page_click(g_sb.selected - PG_COUNT, page, x, y);
         return 0;
     }
 }
@@ -862,6 +872,11 @@ static void select_page_by_name(const char *name)
         g_sb.selected = PG_SOUND;
     else if (strcmp(name, "display") == 0)
         g_sb.selected = PG_DISPLAY;
+    else {
+        int ei = ext_page_find_by_id(name);
+        if (ei >= 0)
+            g_sb.selected = (int16_t)(PG_COUNT + ei);
+    }
 }
 
 int main(int argc, char **argv)
@@ -885,13 +900,25 @@ int main(int argc, char **argv)
         g_npanel_pins = 0;
     load_user();
     settings_net_init();
+    ext_pages_init();
     now = time(NULL);
     if (localtime(&now))
         g_tm = *localtime(&now);
 
+    {
+        int pi;
+        for (pi = 0; pi < PG_COUNT; pi++)
+            g_all_items[pi] = g_items[pi];
+        for (pi = 0; pi < ext_pages_count(); pi++) {
+            memset(&g_all_items[PG_COUNT + pi], 0, sizeof(g_all_items[0]));
+            g_all_items[PG_COUNT + pi].label = ext_page_title(pi);
+        }
+        g_total_pages = PG_COUNT + ext_pages_count();
+    }
+
     memset(&g_sb, 0, sizeof(g_sb));
-    g_sb.items = g_items;
-    g_sb.count = PG_COUNT;
+    g_sb.items = g_all_items;
+    g_sb.count = (int16_t)g_total_pages;
     g_sb.selected = 0;
     if (argc > 1 && argv[1])
         select_page_by_name(argv[1]);

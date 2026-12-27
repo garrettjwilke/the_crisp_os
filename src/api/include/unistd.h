@@ -38,6 +38,7 @@ int      symlink(const char *target, const char *linkpath);
 int      readlink(const char *path, char *buf, size_t cap);
 int      rename(const char *oldpath, const char *newpath);
 int      ftruncate(int fd, off_t length);
+ssize_t  getrandom(void *buf, size_t len, unsigned int flags);
 
 /* the crisp spawn helpers (no-MMU POSIX replacement for fork+exec) */
 int      crisp_spawn(const char *path, int argc, char **argv, int wait);

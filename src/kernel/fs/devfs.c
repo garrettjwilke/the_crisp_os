@@ -10,6 +10,7 @@
 #include "floppy.h"
 #include "gui.h"
 #include "pty.h"
+#include "rand.h"
 
 enum {
     DEV_INO_ROOT = 1,
@@ -22,6 +23,7 @@ enum {
     DEV_INO_DSP = 8,
     DEV_INO_PTMX = 9,
     DEV_INO_PTS_DIR = 10,
+    DEV_INO_URANDOM = 11,
     DEV_INO_PTS_BASE = 32,
     DEV_INO_BLK_BASE = 16
 };
@@ -79,6 +81,12 @@ static int devfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
     if (kstrcmp(rel, "ptmx") == 0) {
         st->ino = DEV_INO_PTMX;
         st->mode = S_IFCHR | 0666U;
+        st->links = 1;
+        return 0;
+    }
+    if (kstrcmp(rel, "urandom") == 0) {
+        st->ino = DEV_INO_URANDOM;
+        st->mode = S_IFCHR | 0444U;
         st->links = 1;
         return 0;
     }
@@ -156,11 +164,12 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         { "fd0",   DEV_INO_FD0,   S_IFBLK | 0660U },
         { "fd1",   DEV_INO_FD1,   S_IFBLK | 0660U },
         { "dsp",   DEV_INO_DSP,   S_IFCHR | 0666U },
-        { "ptmx",  DEV_INO_PTMX,  S_IFCHR | 0666U },
-        { "pts",   DEV_INO_PTS_DIR, S_IFDIR | 0755U },
+        { "ptmx",    DEV_INO_PTMX,    S_IFCHR | 0666U },
+        { "pts",     DEV_INO_PTS_DIR, S_IFDIR | 0755U },
+        { "urandom", DEV_INO_URANDOM, S_IFCHR | 0444U },
     };
 
-    if (index < 9) {
+    if (index < 10) {
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
         out->size = 0;
@@ -169,7 +178,7 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         return 0;
     }
 
-    int bi = (int)(index - 9);
+    int bi = (int)(index - 10);
     blk_dev_t *b = blk_get(bi);
     if (!b)
         return -1;
@@ -200,6 +209,10 @@ static int devfs_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf
     }
     if (ino == DEV_INO_DSP)
         return 0;
+    if (ino == DEV_INO_URANDOM) {
+        krand_bytes(buf, len);
+        return (int)len;
+    }
     if (ino == DEV_INO_TTYS0) {
         int c = scc_getc_poll();
         if (c < 0)

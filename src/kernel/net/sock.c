@@ -601,7 +601,7 @@ int32_t sys_pollsock(uint32_t fd, uint32_t events, uint32_t timeout_ticks)
     uint32_t t0 = via_get_ticks();
     for (;;) {
         net_poll();
-        if (s->rx_len || s->eof || s->err || s->connected || s->accept_fd >= 0)
+        if (s->rx_len || s->eof || s->err || s->accept_fd >= 0)
             return 1;
         if ((via_get_ticks() - t0) >= timeout_ticks)
             return 0;

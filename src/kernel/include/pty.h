@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-#define PTY_MAX 4
+#define PTY_MAX 8
 
 void pty_init(void);
 int  pty_open_master(void);          /* returns pty index, or -1 */

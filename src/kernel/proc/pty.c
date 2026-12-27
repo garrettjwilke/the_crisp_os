@@ -289,6 +289,38 @@ int pty_slave_read(int idx, void *buf, uint32_t len)
     if (!p || !buf || len == 0)
         return -1;
     pty_note_slave(p);
+
+    if (p->raw) {
+        uint8_t vmin = p->termios.c_cc[6];
+        uint8_t vtime = p->termios.c_cc[5];
+        uint32_t limit = (uint32_t)vtime * 6U; /* tenths of a second -> 60Hz ticks */
+        uint32_t t0 = via_get_ticks();
+        if (vmin == 0 && vtime == 0) {
+            while (got < len && p->in_n > 0) {
+                uint8_t c = 0;
+                ring_get(p->in_buf, &p->in_r, &p->in_n, &c);
+                dst[got++] = c;
+            }
+            return (int)got;
+        }
+        while (p->in_n == 0) {
+            if (p->master_refs == 0)
+                return 0;
+            net_poll();
+            if (vtime > 0 && (via_get_ticks() - t0) >= limit)
+                return 0;
+            proc_sleep_ticks(1);
+            if (!p->used)
+                return -1;
+        }
+        while (got < len && p->in_n > 0) {
+            uint8_t c = 0;
+            ring_get(p->in_buf, &p->in_r, &p->in_n, &c);
+            dst[got++] = c;
+        }
+        return (int)got;
+    }
+
     while (p->in_n == 0) {
         if (p->master_refs == 0)
             return 0;

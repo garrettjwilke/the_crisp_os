@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <dirent.h>
 #include <sys/stat.h>
 
 #define PANEL_W          264
@@ -58,6 +59,82 @@ static char g_disk_line[44];
 static ui_progress_t g_ram_bar;
 static uint32_t g_last_ticks;
 static uint32_t g_last_busy;
+
+/* Installed dynamic service status (e.g. SSH when /apps/bin/sshd exists) */
+static int  g_svc_installed;
+static int  g_svc_running;
+static char g_svc_id[24];
+static char g_svc_title[16];
+static char g_svc_line[40];
+
+static void refresh_installed_service(const sys_procinfo_t *procs, int nproc)
+{
+    static const char *const dirs[2] = { "/apps/etc/settings", "/etc/settings" };
+    int di, i;
+
+    g_svc_installed = 0;
+    g_svc_running = 0;
+    g_svc_id[0] = '\0';
+    g_svc_title[0] = '\0';
+    g_svc_line[0] = '\0';
+
+    for (di = 0; di < 2 && !g_svc_installed; di++) {
+        DIR *d = opendir(dirs[di]);
+        struct dirent *de;
+        if (!d)
+            continue;
+        while ((de = readdir(d)) != NULL && !g_svc_installed) {
+            size_t nlen = strlen(de->d_name);
+            char full[256], line[160];
+            char id[24], title[16], binary[96], svc[24];
+            FILE *fp;
+            struct stat st;
+
+            if (nlen < 6 || strcmp(de->d_name + nlen - 5, ".conf") != 0)
+                continue;
+            snprintf(full, sizeof(full), "%s/%s", dirs[di], de->d_name);
+            fp = fopen(full, "r");
+            if (!fp)
+                continue;
+            id[0] = title[0] = binary[0] = svc[0] = '\0';
+            while (fgets(line, (int)sizeof(line), fp)) {
+                size_t ln = strlen(line);
+                char *eq;
+                while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r' || line[ln - 1] == ' '))
+                    line[--ln] = '\0';
+                if (!line[0] || line[0] == '#')
+                    continue;
+                eq = strchr(line, '=');
+                if (!eq)
+                    continue;
+                *eq++ = '\0';
+                if (strcmp(line, "id") == 0) strncpy(id, eq, sizeof(id) - 1);
+                else if (strcmp(line, "title") == 0) strncpy(title, eq, sizeof(title) - 1);
+                else if (strcmp(line, "binary") == 0) strncpy(binary, eq, sizeof(binary) - 1);
+                else if (strcmp(line, "service") == 0) strncpy(svc, eq, sizeof(svc) - 1);
+            }
+            fclose(fp);
+            if (!id[0] || !title[0] || !binary[0] || stat(binary, &st) != 0)
+                continue;
+            if (!svc[0]) {
+                const char *bn = strrchr(binary, '/');
+                strncpy(svc, bn ? (bn + 1) : binary, sizeof(svc) - 1);
+            }
+            g_svc_installed = 1;
+            strncpy(g_svc_id, id, sizeof(g_svc_id) - 1);
+            strncpy(g_svc_title, title, sizeof(g_svc_title) - 1);
+            for (i = 0; i < nproc; i++) {
+                if (strcmp(procs[i].name, svc) == 0 && procs[i].state != 4) {
+                    g_svc_running = 1;
+                    break;
+                }
+            }
+            snprintf(g_svc_line, sizeof(g_svc_line), "%s: %s",
+                     g_svc_title, g_svc_running ? "Running" : "Stopped");
+        }
+        closedir(d);
+    }
+}
 
 static const char *const g_wall_short[] = {
     "White", "Black", "Gray", "LtGray", "DkGray",
@@ -281,6 +358,9 @@ void panel_refresh(void)
     } else {
         strcpy(g_disk_line, "Disk /: unavailable");
     }
+
+    /* Installed dynamic service status (e.g. SSH) */
+    refresh_installed_service(procs, nproc);
 
     /* Dynamic open-app panel options */
     refresh_app_panels();
@@ -663,6 +743,16 @@ static void draw_system_tab(const gfx_rect_t *c)
     gfx_draw_text(8, y, g_disk_line);
     y += 18;
     gfx_draw_text(8, y, g_net_line);
+    if (g_svc_installed) {
+        gfx_rect_t sbtn;
+        y += 18;
+        gfx_draw_text(8, y + 2, g_svc_line);
+        sbtn.w = 78;
+        sbtn.h = 16;
+        sbtn.x = (int16_t)(c->w - sbtn.w - 8);
+        sbtn.y = (int16_t)(y - 1);
+        ui_draw_button(&sbtn, "Settings", 0);
+    }
 
     btn.x = 8;
     btn.y = (int16_t)(c->h - 50);
@@ -743,6 +833,22 @@ void panel_draw(void)
         } else {
             gfx_frame_rect(&badge);
             gfx_draw_text(badge.x + 4, badge.y + 2, g_net_badge);
+        }
+
+        if (g_svc_installed) {
+            gfx_rect_t sb;
+            sb.w = 34;
+            sb.h = 14;
+            sb.x = (int16_t)(badge.x - sb.w - 4);
+            sb.y = 4;
+            if (g_svc_running) {
+                gfx_fill_rect(&sb, GFX_PAT_BLACK);
+                gfx_draw_text_ex(sb.x + 4, sb.y + 2, g_svc_title, -1,
+                                 UI_FONT_BODY, GFX_TEXT_INVERT);
+            } else {
+                gfx_frame_rect(&sb);
+                gfx_draw_text(sb.x + 4, sb.y + 2, g_svc_title);
+            }
         }
 
         ui_draw_button(&cfg_r, "Cfg", 0);
@@ -826,6 +932,12 @@ static void click_quick_tab(const gfx_rect_t *c, int x, int y)
 static void click_system_tab(const gfx_rect_t *c, int x, int y)
 {
     gfx_rect_t btn = { 8, (int16_t)(c->h - 50), 104, 18 };
+    if (g_svc_installed && y >= 152 && y < 174 && x >= 6 && x < c->w - 6) {
+        panel_close();
+        ui_app_launch_arg("/bin/crisp-settings", g_svc_id);
+        dock_rebuild();
+        return;
+    }
     if (gfx_rect_contains(&btn, x, y)) {
         panel_close();
         desk_launch_path("/bin/crisp-monitor", "crisp-monitor");
@@ -903,6 +1015,19 @@ void panel_event(const ui_event_t *ev)
             desk_launch_path("/bin/crisp-settings", "crisp-settings");
             dock_rebuild();
             return;
+        }
+        if (g_svc_installed) {
+            gfx_rect_t sb;
+            sb.w = 34;
+            sb.h = 14;
+            sb.x = (int16_t)(cfg_r.x - 46 - 4 - sb.w - 4);
+            sb.y = 4;
+            if (gfx_rect_contains(&sb, ev->x, ev->y)) {
+                panel_close();
+                ui_app_launch_arg("/bin/crisp-settings", g_svc_id);
+                dock_rebuild();
+                return;
+            }
         }
         footer_rects(&c, &reboot_r, &power_r);
         if (gfx_rect_contains(&reboot_r, ev->x, ev->y)) {

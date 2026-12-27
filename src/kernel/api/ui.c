@@ -2174,7 +2174,42 @@ int ui_init(void)
     }
     ui_raise_gui_prio(cur->pid);
     kmemset(g_timers, 0, sizeof(g_timers));
+    g_order_n = 0;
     g_active_win = 0;
+    {
+        int wi, pi;
+        for (wi = 0; wi < UI_WIN_MAX; wi++) {
+            uint16_t wpid;
+            int alive = 0;
+            if (!g_wins[wi].used)
+                continue;
+            wpid = g_wins[wi].pid;
+            for (pi = 0; pi < PROC_MAX; pi++) {
+                proc_t *p = proc_get(pi);
+                if (p && p->pid == wpid &&
+                    p->state != PROC_UNUSED && p->state != PROC_ZOMBIE) {
+                    alive = 1;
+                    break;
+                }
+            }
+            if (!alive) {
+                menu_free_win(wi + 1);
+                g_wins[wi].used = false;
+                continue;
+            }
+            {
+                ui_client_t *wc = ui_client_pid(wpid);
+                if (wc) {
+                    wc->attached = 1;
+                    wc->pid = wpid;
+                }
+            }
+            if (!g_wins[wi].minimized)
+                order_insert_layer(wi);
+            if (g_wins[wi].type == UI_WIN_DOCUMENT || g_wins[wi].type == UI_WIN_SETTINGS)
+                g_active_win = wi + 1;
+        }
+    }
     g_capture_win = 0;
     g_implicit_cap = 0;
     g_drag_win = 0;
@@ -2565,7 +2600,7 @@ int ui_win_destroy(int win)
     int was_vis;
     int was_sys;
     uint16_t parent_id;
-    if (!w || !cur || w->pid != cur->pid)
+    if (!w || !cur || (w->pid != cur->pid && win != g_toast_win))
         return -1;
     ui_gui_lock();
     if (g_drag_win == win || g_resize_win == win) {
@@ -5927,8 +5962,8 @@ static void ui_pump_timers(void)
     }
     if (g_toast_win > 0 && g_toast_until && (int32_t)(now - g_toast_until) >= 0) {
         int tw = g_toast_win;
-        g_toast_until = 0;
-        ui_win_destroy(tw);
+        if (ui_win_destroy(tw) == 0)
+            g_toast_until = 0;
     }
     for (i = 0; i < UI_TIMER_MAX; i++) {
         if (g_timers[i].used && (int32_t)(now - g_timers[i].fire_tick) >= 0) {
