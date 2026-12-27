@@ -49,8 +49,6 @@ static uint32_t g_exec_len;
 static int32_t  g_exec_rc;
 
 static uint8_t  g_tx_pkt[1400];
-static uint8_t  g_rx_stream[RX_BUF_CAP];
-static uint32_t g_rx_stream_len;
 
 /* Active UDP RX benchmark state */
 static uint32_t g_ub_rx_cnt;
@@ -465,49 +463,27 @@ static void dispatch_udp_packet(int ufd, const struct sockaddr_in *peer,
 
 static void poll_udp(int ufd)
 {
-    if (sock_poll(ufd, 0) <= 0)
-        return;
+    static uint8_t pkt[1500];
+    for (int iter = 0; iter < 8; iter++) {
+        if (sock_poll(ufd, 0) <= 0)
+            return;
 
-    struct sockaddr_in peer;
-    memset(&peer, 0, sizeof(peer));
-    uint8_t tmp[1500];
-    int n = recvfrom(ufd, tmp, sizeof(tmp), 0, (struct sockaddr *)&peer, NULL);
-    if (n <= 0)
-        return;
-
-    if (g_rx_stream_len + (uint32_t)n > sizeof(g_rx_stream))
-        g_rx_stream_len = 0; /* resync on overflow */
-    memcpy(g_rx_stream + g_rx_stream_len, tmp, (uint32_t)n);
-    g_rx_stream_len += (uint32_t)n;
-
-    uint32_t pos = 0;
-    while (pos + CDBG_HDR_LEN <= g_rx_stream_len) {
-        if (g_rx_stream[pos] != 'C' || g_rx_stream[pos + 1] != 'D' ||
-            g_rx_stream[pos + 2] != 'B' || g_rx_stream[pos + 3] != 'G') {
-            pos++;
+        struct sockaddr_in peer;
+        memset(&peer, 0, sizeof(peer));
+        int n = recvfrom(ufd, pkt, sizeof(pkt), 0, (struct sockaddr *)&peer, NULL);
+        if (n < (int)CDBG_HDR_LEN)
             continue;
-        }
-        uint8_t  op    = g_rx_stream[pos + 4];
-        uint8_t  flags = g_rx_stream[pos + 5];
-        uint16_t seq   = get_be16(g_rx_stream + pos + 6);
-        uint32_t plen  = get_be32(g_rx_stream + pos + 8);
-        if (plen > 1400) {
-            pos += 4;
+        if (pkt[0] != 'C' || pkt[1] != 'D' || pkt[2] != 'B' || pkt[3] != 'G')
             continue;
-        }
-        if (pos + CDBG_HDR_LEN + plen > g_rx_stream_len)
-            break; /* wait for rest */
 
-        dispatch_udp_packet(ufd, &peer, op, flags, seq,
-                            g_rx_stream + pos + CDBG_HDR_LEN, plen);
-        pos += CDBG_HDR_LEN + plen;
-    }
+        uint8_t  op    = pkt[4];
+        uint8_t  flags = pkt[5];
+        uint16_t seq   = get_be16(pkt + 6);
+        uint32_t plen  = get_be32(pkt + 8);
+        if (plen > 1400 || CDBG_HDR_LEN + plen > (uint32_t)n)
+            continue;
 
-    if (pos > 0) {
-        uint32_t rem = g_rx_stream_len - pos;
-        if (rem)
-            memmove(g_rx_stream, g_rx_stream + pos, rem);
-        g_rx_stream_len = rem;
+        dispatch_udp_packet(ufd, &peer, op, flags, seq, pkt + CDBG_HDR_LEN, plen);
     }
 }
 

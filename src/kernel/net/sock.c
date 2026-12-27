@@ -49,8 +49,14 @@ typedef struct {
     struct udp_pcb *udp;
     struct tcp_pcb *tcp;
     struct raw_pcb *raw;
-    struct tcp_pcb *accept_pcb;
+    int16_t         accept_fd;
 } ksock_t;
+
+typedef struct {
+    uint16_t len;
+    uint16_t port;
+    uint32_t ip;
+} ksock_dgram_hdr_t;
 
 static ksock_t g_socks[SOCK_FD_COUNT];
 static uint8_t g_dgram_tmp[SOCK_DGRAM_TMP];
@@ -68,22 +74,34 @@ int sock_is_fd(int fd)
     return fd >= SOCK_FD_BASE && fd < SOCK_FD_BASE + SOCK_FD_COUNT;
 }
 
-static void sock_rx_push(ksock_t *s, const uint8_t *data, uint16_t len)
+static void sock_dgram_push(ksock_t *s, const uint8_t *data, uint16_t len,
+                            uint32_t ip, uint16_t port)
 {
-    if (!s || !data || len == 0)
+    if (!s || !data)
         return;
-    uint16_t space = (uint16_t)(SOCK_RX_MAX - s->rx_len);
-    if (len > space)
-        len = space;
-    /* compact if needed */
-    if (s->rx_off && s->rx_off + s->rx_len + len > SOCK_RX_MAX) {
+    uint32_t need = (uint32_t)sizeof(ksock_dgram_hdr_t) + (uint32_t)len;
+    if (need > (uint32_t)(SOCK_RX_MAX - s->rx_len)) {
+        /* Drop whole datagram cleanly rather than corrupting framing */
+        g_net_stats.net_input_drops++;
+        return;
+    }
+    if (s->rx_off && (uint32_t)s->rx_off + s->rx_len + need > SOCK_RX_MAX) {
         kmemmove(s->rx, s->rx + s->rx_off, s->rx_len);
         s->rx_off = 0;
     }
-    if (s->rx_off + s->rx_len + len > SOCK_RX_MAX)
+    if ((uint32_t)s->rx_off + s->rx_len + need > SOCK_RX_MAX) {
+        g_net_stats.net_input_drops++;
         return;
-    kmemcpy(s->rx + s->rx_off + s->rx_len, data, len);
-    s->rx_len = (uint16_t)(s->rx_len + len);
+    }
+    ksock_dgram_hdr_t hdr;
+    hdr.len  = len;
+    hdr.port = port;
+    hdr.ip   = ip;
+    uint8_t *dst = s->rx + s->rx_off + s->rx_len;
+    kmemcpy(dst, &hdr, sizeof(hdr));
+    if (len)
+        kmemcpy(dst + sizeof(hdr), data, len);
+    s->rx_len = (uint16_t)(s->rx_len + need);
 }
 
 static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
@@ -96,11 +114,8 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         return;
     }
     uint16_t n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), 0);
-    sock_rx_push(s, g_dgram_tmp, n);
-    if (addr) {
-        s->peer_ip = ip_addr_get_ip4_u32(addr);
-        s->peer_port = port;
-    }
+    uint32_t ip = addr ? ip_addr_get_ip4_u32(addr) : 0;
+    sock_dgram_push(s, g_dgram_tmp, n, ip, port);
     pbuf_free(p);
 }
 
@@ -121,9 +136,8 @@ static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p,
     uint16_t n = 0;
     if (p->tot_len > off)
         n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), off);
-    sock_rx_push(s, g_dgram_tmp, n);
-    if (addr)
-        s->peer_ip = ip_addr_get_ip4_u32(addr);
+    uint32_t ip = addr ? ip_addr_get_ip4_u32(addr) : 0;
+    sock_dgram_push(s, g_dgram_tmp, n, ip, 0);
     pbuf_free(p);
     return 1;
 }
@@ -184,12 +198,47 @@ static void tcp_err_cb(void *arg, err_t err)
     }
 }
 
+static int sock_alloc_slot(uint16_t pid, uint8_t type, uint8_t proto)
+{
+    for (int i = 0; i < SOCK_FD_COUNT; i++) {
+        if (!g_socks[i].used) {
+            ksock_t *s = &g_socks[i];
+            kmemset(s, 0, sizeof(*s));
+            s->used = true;
+            s->refs = 1;
+            s->pid = pid;
+            s->type = type;
+            s->proto = proto;
+            s->accept_fd = -1;
+            return SOCK_FD_BASE + i;
+        }
+    }
+    return -1;
+}
+
 static err_t tcp_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
 {
     ksock_t *s = (ksock_t *)arg;
     if (!s || err != ERR_OK || !newpcb)
         return ERR_VAL;
-    s->accept_pcb = newpcb;
+    /* Pre-bind accepted ksock_t immediately so tcp_recv_cb is registered
+     * before any piggybacked/immediate PSH data segment arrives from peer. */
+    if (s->accept_fd >= 0) {
+        tcp_abort(newpcb);
+        return ERR_ABRT;
+    }
+    int nfd = sock_alloc_slot(s->pid, SOCK_STREAM, 0);
+    if (nfd < 0) {
+        tcp_abort(newpcb);
+        return ERR_ABRT;
+    }
+    ksock_t *ns = sock_get(nfd);
+    ns->tcp = newpcb;
+    ns->connected = 1;
+    tcp_arg(newpcb, ns);
+    tcp_recv(newpcb, tcp_recv_cb);
+    tcp_err(newpcb, tcp_err_cb);
+    s->accept_fd = (int16_t)nfd;
     return ERR_OK;
 }
 
@@ -197,6 +246,13 @@ static void sock_free(ksock_t *s)
 {
     if (!s || !s->used)
         return;
+    if (s->accept_fd >= 0) {
+        int afd = s->accept_fd;
+        s->accept_fd = -1;
+        ksock_t *as = sock_get(afd);
+        if (as)
+            sock_free(as);
+    }
     if (s->udp) {
         udp_remove(s->udp);
         s->udp = NULL;
@@ -213,6 +269,7 @@ static void sock_free(ksock_t *s)
         s->raw = NULL;
     }
     kmemset(s, 0, sizeof(*s));
+    s->accept_fd = -1;
 }
 
 void sock_ref(int fd)
@@ -257,23 +314,11 @@ int32_t sys_socket(uint32_t domain, uint32_t type, uint32_t proto)
 {
     (void)domain;
     net_poll();
-    int slot = -1;
-    for (int i = 0; i < SOCK_FD_COUNT; i++) {
-        if (!g_socks[i].used) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0)
+    uint16_t pid = proc_current() ? proc_current()->pid : 0;
+    int fd = sock_alloc_slot(pid, (uint8_t)type, (uint8_t)proto);
+    if (fd < 0)
         return -1;
-
-    ksock_t *s = &g_socks[slot];
-    kmemset(s, 0, sizeof(*s));
-    s->used = true;
-    s->refs = 1;
-    s->pid = proc_current() ? proc_current()->pid : 0;
-    s->type = (uint8_t)type;
-    s->proto = (uint8_t)proto;
+    ksock_t *s = sock_get(fd);
 
     if (type == SOCK_DGRAM) {
         s->udp = udp_new();
@@ -302,7 +347,7 @@ int32_t sys_socket(uint32_t domain, uint32_t type, uint32_t proto)
         sock_free(s);
         return -1;
     }
-    return SOCK_FD_BASE + slot;
+    return fd;
 }
 
 int32_t sys_bind(uint32_t fd, uint32_t addr, uint32_t addrlen)
@@ -378,28 +423,20 @@ int32_t sys_accept(uint32_t fd, uint32_t addr, uint32_t addrlen_ptr)
     if (!s || !s->listening)
         return -1;
     uint32_t t0 = via_get_ticks();
-    while (!s->accept_pcb && (via_get_ticks() - t0) < 600) {
+    while (s->accept_fd < 0 && (via_get_ticks() - t0) < 600) {
         net_poll();
         proc_sleep_ticks(1);
     }
-    if (!s->accept_pcb)
+    if (s->accept_fd < 0)
         return -1;
 
-    int nfd = sys_socket(2, SOCK_STREAM, 0);
-    if (nfd < 0)
-        return -1;
+    int nfd = s->accept_fd;
+    s->accept_fd = -1;
     ksock_t *ns = sock_get(nfd);
-    if (ns->tcp) {
-        tcp_close(ns->tcp);
-        ns->tcp = NULL;
-    }
-    ns->tcp = s->accept_pcb;
-    s->accept_pcb = NULL;
-    ns->connected = 1;
-    tcp_arg(ns->tcp, ns);
-    tcp_recv(ns->tcp, tcp_recv_cb);
-    tcp_err(ns->tcp, tcp_err_cb);
-    if (addr) {
+    if (!ns)
+        return -1;
+    ns->pid = proc_current() ? proc_current()->pid : ns->pid;
+    if (addr && ns->tcp) {
         k_sockaddr_in_t *sa = (k_sockaddr_in_t *)(uintptr_t)addr;
         kmemset(sa, 0, sizeof(*sa));
         sa->family = 2;
@@ -416,7 +453,6 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
     k_sockaddr_in_t *sa = (k_sockaddr_in_t *)(uintptr_t)addr;
     if (!s || !p)
         return -1;
-    net_poll();
 
     if (s->udp) {
         struct pbuf *pb = pbuf_alloc(PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
@@ -432,7 +468,6 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             e = udp_send(s->udp, pb);
         }
         pbuf_free(pb);
-        net_poll();
         return e == ERR_OK ? (int32_t)len : -1;
     }
     if (s->raw) {
@@ -449,7 +484,6 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             e = raw_send(s->raw, pb);
         }
         pbuf_free(pb);
-        net_poll();
         return e == ERR_OK ? (int32_t)len : -1;
     }
     if (s->tcp && s->connected) {
@@ -494,6 +528,39 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
     if (s->rx_len == 0)
         return s->eof ? 0 : -1;
 
+    if (s->type == SOCK_DGRAM || s->type == SOCK_RAW) {
+        if (s->rx_len < sizeof(ksock_dgram_hdr_t)) {
+            s->rx_len = 0;
+            s->rx_off = 0;
+            return -1;
+        }
+        ksock_dgram_hdr_t hdr;
+        kmemcpy(&hdr, s->rx + s->rx_off, sizeof(hdr));
+        uint32_t total = (uint32_t)sizeof(hdr) + (uint32_t)hdr.len;
+        if (total > s->rx_len) {
+            s->rx_len = 0;
+            s->rx_off = 0;
+            return -1;
+        }
+        uint32_t n = hdr.len;
+        if (n > len)
+            n = len;
+        if (n)
+            kmemcpy(out, s->rx + s->rx_off + sizeof(hdr), n);
+        s->rx_off = (uint16_t)(s->rx_off + total);
+        s->rx_len = (uint16_t)(s->rx_len - total);
+        if (s->rx_len == 0)
+            s->rx_off = 0;
+        if (addr) {
+            k_sockaddr_in_t *sa = (k_sockaddr_in_t *)(uintptr_t)addr;
+            kmemset(sa, 0, sizeof(*sa));
+            sa->family = 2;
+            sa->port = hdr.port;
+            sa->addr = hdr.ip;
+        }
+        return (int32_t)n;
+    }
+
     uint32_t n = s->rx_len;
     if (n > len)
         n = len;
@@ -533,7 +600,7 @@ int32_t sys_pollsock(uint32_t fd, uint32_t events, uint32_t timeout_ticks)
     uint32_t t0 = via_get_ticks();
     for (;;) {
         net_poll();
-        if (s->rx_len || s->eof || s->err || s->connected || s->accept_pcb)
+        if (s->rx_len || s->eof || s->err || s->connected || s->accept_fd >= 0)
             return 1;
         if ((via_get_ticks() - t0) >= timeout_ticks)
             return 0;

@@ -308,21 +308,48 @@ class CrispDbgClient:
         return bytes(out)
 
 
+def _lan_probe_targets() -> list:
+    """Return broadcast + DaynaPORT ARP candidate IPs for reliable macOS discovery."""
+    targets = ["255.255.255.255"]
+    import subprocess, re
+    try:
+        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        for m in re.finditer(r"broadcast\s+(\d+\.\d+\.\d+\.\d+)", out):
+            ip = m.group(1)
+            if ip not in targets:
+                targets.append(ip)
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["arp", "-an"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-f:]+)", out, re.I):
+            ip, mac = m.group(1), m.group(2).lower()
+            parts = [p.zfill(2) for p in mac.split(":")]
+            if len(parts) == 6 and parts[0] == "00" and parts[1] == "80" and parts[2] == "19":
+                if ip not in targets:
+                    targets.append(ip)
+    except Exception:
+        pass
+    return targets
+
+
 def discover_lan(timeout: float = 2.0) -> list:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.25)
     pkt = pack_frame(OP_DISCOVER, 0, 1, b"")
+    targets = _lan_probe_targets()
     found = {}
     deadline = time.monotonic() + timeout
     next_send = 0.0
     while time.monotonic() < deadline:
         now = time.monotonic()
         if now >= next_send:
-            try:
-                sock.sendto(pkt, ("255.255.255.255", CDBG_UDP_PORT))
-            except OSError:
-                pass
+            for dst in targets:
+                try:
+                    sock.sendto(pkt, (dst, CDBG_UDP_PORT))
+                except OSError:
+                    pass
             next_send = now + 0.5
         try:
             data, addr = sock.recvfrom(2048)

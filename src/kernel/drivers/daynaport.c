@@ -32,6 +32,7 @@ static uint8_t     g_rx[DP_RX_CAP];
 static uint8_t     g_pktq[4][NETIF_FRAME_MAX];
 static uint16_t    g_pktlen[4];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
+static uint8_t     g_dp_more;
 
 static int dp_cmd(const uint8_t *cdb, int clen, void *buf, uint32_t len,
                   int out, uint32_t *got)
@@ -142,6 +143,7 @@ static int dp_fill_queue(void)
 
     uint32_t off = 0;
     int pushed = 0;
+    g_dp_more = 0;
     while (off + 6 <= got) {
         uint16_t plen = (uint16_t)(((uint16_t)g_rx[off] << 8) | g_rx[off + 1]);
         uint8_t flags = g_rx[off + 5];
@@ -165,8 +167,13 @@ static int dp_fill_queue(void)
             net_dbg_event(NET_EV_DP_TRUNC, 3, (uint16_t)flen);
         }
         off += 6U + plen;
-        if ((flags & DP_MORE) == 0)
+        if ((flags & DP_MORE) == 0) {
+            /* If BlueSCSI capped a multi-packet batch at 2 frames, more may remain */
+            if (pushed >= 2)
+                g_dp_more = 1;
             break;
+        }
+        g_dp_more = 1;
         g_net_stats.dp_read6_multi++;
     }
     return (int)g_pq_n;
@@ -178,7 +185,10 @@ static int dp_rx(uint8_t *frame, uint32_t cap, uint32_t *out_len)
         if (dp_fill_queue() < 0)
             return -1;
     }
-    return pq_pop(frame, cap, out_len);
+    if (!pq_pop(frame, cap, out_len))
+        return 0;
+    /* Return 2 when this was the last frame and BlueSCSI's queue is now empty */
+    return (g_pq_n == 0 && !g_dp_more) ? 2 : 1;
 }
 
 static int inq_is_dayna(const uint8_t *inq)

@@ -110,6 +110,8 @@ void net_poll(void)
             g_net_stats.net_input_drops++;
             pbuf_free(p);
         }
+        if (r == 2)
+            break; /* adapter signaled queue empty; avoid wasted trailing READ6 */
     }
     sys_check_timeouts();
     g_in_net_poll = 0;

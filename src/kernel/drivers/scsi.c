@@ -365,6 +365,183 @@ stop:
     return err;
 }
 
+/* Fast PIO DATA_IN loop: stay in tight register loop while phase == PH_DATA_IN */
+static int scsi_pio_in(uint8_t *buf, uint32_t len, uint32_t *n_io)
+{
+    volatile uint8_t *csb_r = &S_RD(R_CSB);
+    volatile uint8_t *csd_r = &S_RD(R_CSD);
+    volatile uint8_t *icr_w = &S_WR(W_ICR);
+    uint32_t n = *n_io;
+
+    for (;;) {
+        uint8_t csb = *csb_r;
+        if (!(csb & CSB_REQ)) {
+            uint32_t spins = 0;
+            uint32_t t0 = 0;
+            while (!((csb = *csb_r) & CSB_REQ)) {
+                if (!(csb & CSB_BSY)) {
+                    *n_io = n;
+                    return 0;
+                }
+                if ((++spins & 0x3FFU) == 0) {
+                    if (spins == 0x400U)
+                        t0 = via_get_ticks();
+                    else if ((via_get_ticks() - t0) >= 180U || spins >= 2000000U) {
+                        *n_io = n;
+                        return -1;
+                    }
+                }
+            }
+        }
+        if (((csb & CSB_PHASE) >> 2) != PH_DATA_IN) {
+            *n_io = n;
+            return 0;
+        }
+        uint8_t b = *csd_r;
+        *icr_w = ICR_ACK;
+        if (buf && n < len)
+            buf[n++] = b;
+        else
+            n++;
+        if (*csb_r & CSB_REQ) {
+            uint32_t w = 100000;
+            while ((*csb_r & CSB_REQ) && --w)
+                ;
+            if (!w) {
+                *icr_w = 0;
+                *n_io = n;
+                return -1;
+            }
+        }
+        *icr_w = 0;
+    }
+}
+
+/* Fast PIO DATA_OUT loop: stay in tight register loop while phase == PH_DATA_OUT */
+static int scsi_pio_out(const uint8_t *buf, uint32_t len, uint32_t *n_io)
+{
+    volatile uint8_t *csb_r = &S_RD(R_CSB);
+    volatile uint8_t *odr_w = &S_WR(W_ODR);
+    volatile uint8_t *icr_w = &S_WR(W_ICR);
+    uint32_t n = *n_io;
+
+    for (;;) {
+        uint8_t csb = *csb_r;
+        if (!(csb & CSB_REQ)) {
+            uint32_t spins = 0;
+            uint32_t t0 = 0;
+            while (!((csb = *csb_r) & CSB_REQ)) {
+                if (!(csb & CSB_BSY)) {
+                    *n_io = n;
+                    return 0;
+                }
+                if ((++spins & 0x3FFU) == 0) {
+                    if (spins == 0x400U)
+                        t0 = via_get_ticks();
+                    else if ((via_get_ticks() - t0) >= 180U || spins >= 2000000U) {
+                        *n_io = n;
+                        return -1;
+                    }
+                }
+            }
+        }
+        if (((csb & CSB_PHASE) >> 2) != PH_DATA_OUT) {
+            *n_io = n;
+            return 0;
+        }
+        *odr_w = (buf && n < len) ? buf[n] : 0;
+        n++;
+        *icr_w = ICR_DBUS;
+        *icr_w = ICR_DBUS | ICR_ACK;
+        if (*csb_r & CSB_REQ) {
+            uint32_t w = 100000;
+            while ((*csb_r & CSB_REQ) && --w)
+                ;
+            if (!w) {
+                *icr_w = 0;
+                *n_io = n;
+                return -1;
+            }
+        }
+        *icr_w = 0;
+    }
+}
+
+/* Variable-length pseudo-DMA DATA_IN (stops cleanly on phase mismatch / bus free) */
+static int scsi_pdma_in_var(uint8_t *buf, uint32_t cap, uint32_t *n_io)
+{
+    volatile uint8_t *bsr_r  = &S_RD(R_BSR);
+    volatile uint8_t *csb_r  = &S_RD(R_CSB);
+    volatile uint8_t *dack_r = &DACK_RD;
+    uint32_t n = *n_io;
+    int err = 0;
+
+    uint16_t sr = irq_save();
+    S_WR(W_TCR)  = PH_DATA_IN;
+    S_WR(W_MR)   = MR_DMA;
+    S_WR(W_SDIR) = 0;
+    irq_restore(sr);
+
+    for (;;) {
+        uint8_t bsr = *bsr_r;
+        if (bsr & BSR_DRQ) {
+            uint8_t b = *dack_r;
+            if (buf && n < cap)
+                buf[n++] = b;
+            else
+                n++;
+            /* Tight inner drain while DRQ stays asserted */
+            while ((*bsr_r & BSR_DRQ)) {
+                b = *dack_r;
+                if (buf && n < cap)
+                    buf[n++] = b;
+                else
+                    n++;
+            }
+            continue;
+        }
+        uint32_t spins = 0;
+        uint32_t t0 = 0;
+        for (;;) {
+            bsr = *bsr_r;
+            if (bsr & BSR_DRQ)
+                break;
+            uint8_t csb = *csb_r;
+            if (!(csb & CSB_BSY))
+                goto done;
+            if ((csb & CSB_REQ) && !(bsr & (BSR_PM | BSR_DRQ)))
+                goto done;
+            if ((++spins & 0x3FFU) == 0) {
+                if (spins == 0x400U)
+                    t0 = via_get_ticks();
+                else if ((via_get_ticks() - t0) >= 180U || spins >= 2000000U) {
+                    err = -1;
+                    goto done;
+                }
+            }
+        }
+    }
+
+done:
+    sr = irq_save();
+    S_WR(W_MR)  = 0;
+    S_WR(W_ICR) = 0;
+    irq_restore(sr);
+    *n_io = n;
+    return err;
+}
+
+/* Variable-length pseudo-DMA DATA_OUT for DaynaPORT TX frames */
+static int scsi_pdma_out_var(const uint8_t *buf, uint32_t len, uint32_t *n_io)
+{
+    uint32_t n = *n_io;
+    if (!buf || n >= len)
+        return scsi_pio_out(buf, len, n_io);
+    int r = scsi_pdma_sectors((uint8_t *)(buf + n), len - n, true);
+    *n_io = len;
+    return r;
+}
+
 static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
                        uint8_t *buf, uint32_t len, bool out, bool use_pdma,
                        uint32_t *got)
@@ -405,23 +582,15 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
                 r = scsi_pdma_sectors(buf, len, false);
                 n = len;
             } else {
-                r = scsi_byte_in(&b);
-                if (!out && buf && n < len)
-                    buf[n++] = b;
-                else if (!out)
-                    n++;
+                r = scsi_pio_in(out ? NULL : buf, out ? 0 : len, &n);
             }
             break;
         case PH_DATA_OUT:
             if (use_pdma && out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, true);
                 n = len;
-            } else if (out && buf && n < len) {
-                r = scsi_byte_out(buf[n++]);
             } else {
-                r = scsi_byte_out(0);
-                if (out)
-                    n++;
+                r = scsi_pio_out(out ? buf : NULL, out ? len : 0, &n);
             }
             break;
         case PH_STATUS:
