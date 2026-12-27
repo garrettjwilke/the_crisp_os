@@ -334,7 +334,7 @@ static void draw_page(const gfx_rect_t *page)
         /* UI Font selectors */
         fy = sy + 38;
         gfx_draw_text(page->x, fy + 2, "Body:");
-        snprintf(line, sizeof(line), "%s >",
+        snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.body_font, UI_FONT_BODY, ftmp, sizeof(ftmp)));
         r.x = (int16_t)(page->x + 56); r.y = (int16_t)fy;
         r.w = (int16_t)(page->w - 60); r.h = 16;
@@ -342,14 +342,14 @@ static void draw_page(const gfx_rect_t *page)
 
         fy += 19;
         gfx_draw_text(page->x, fy + 2, "Header:");
-        snprintf(line, sizeof(line), "%s >",
+        snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.header_font, UI_FONT_HEADER, ftmp, sizeof(ftmp)));
         r.y = (int16_t)fy;
         ui_draw_button(&r, line, 0);
 
         fy += 19;
         gfx_draw_text(page->x, fy + 2, "Title:");
-        snprintf(line, sizeof(line), "%s >",
+        snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.chrome_font, UI_FONT_CHROME, ftmp, sizeof(ftmp)));
         r.y = (int16_t)fy;
         ui_draw_button(&r, line, 0);
@@ -408,14 +408,18 @@ static void draw_page(const gfx_rect_t *page)
         gfx_draw_header(page->x, page->y + y, "Status Panel");
         y += g_m.header_font_h + 4;
 
-        gfx_draw_text(page->x, page->y + y + 2, "Corner:");
-        snprintf(line, sizeof(line), "%s >", g_corner_names[corner]);
-        r.x = (int16_t)(page->x + 68);
-        r.y = (int16_t)(page->y + y);
-        r.w = 112;
-        r.h = 16;
-        ui_draw_button(&r, line, 0);
-        y += 20;
+        gfx_draw_text(page->x, page->y + y, "Corner:");
+        y += 14;
+        {
+            int col2 = page->x + page->w / 2;
+            draw_radio(page->x, page->y + y, g_corner_names[0], 0, (int16_t)corner);
+            draw_radio(col2, page->y + y, g_corner_names[1], 1, (int16_t)corner);
+            y += 16;
+            draw_radio(page->x, page->y + y, g_corner_names[2], 2, (int16_t)corner);
+            draw_radio(col2, page->y + y, g_corner_names[3], 3, (int16_t)corner);
+            y += 16;
+        }
+        y += 4;
 
         gfx_draw_text(page->x, page->y + y + 2, "Shortcut:");
         format_hotkey(g_prefs.panel_hotkey, hk, sizeof(hk));
@@ -743,19 +747,26 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         int was_cap = g_capturing_key;
 
         g_capturing_key = 0;
+        py += 14;
+        {
+            int col2 = page->x + page->w / 2;
+            int row;
+            for (row = 0; row < 2; row++) {
+                int ry = py + row * 16;
+                if (y >= ry && y < ry + 14 && x >= page->x && x < page->x + page->w) {
+                    int want = (x >= col2) ? (row * 2 + 1) : (row * 2);
+                    if (g_prefs.panel_corner != want) {
+                        g_prefs.panel_corner = want;
+                        save_prefs();
+                    }
+                    return 1;
+                }
+            }
+        }
+        py += 2 * 16 + 4;
         br.x = (int16_t)(page->x + 68);
-        br.y = (int16_t)py;
         br.w = 112;
         br.h = 16;
-        if (gfx_rect_contains(&br, x, y)) {
-            int corner = g_prefs.panel_corner;
-            if (corner < CRISP_PANEL_TL || corner > CRISP_PANEL_BR)
-                corner = CRISP_PANEL_TL;
-            g_prefs.panel_corner = (corner + 1) % (CRISP_PANEL_BR + 1);
-            save_prefs();
-            return 1;
-        }
-        py += 20;
         br.y = (int16_t)py;
         if (gfx_rect_contains(&br, x, y)) {
             g_capturing_key = 1;

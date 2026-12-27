@@ -285,6 +285,11 @@ void ui_sys_progress_end(ui_sys_progress_t *p);
 int  ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
                     void (*redraw_parent)(void *ctx), void *ctx);
 
+/* Popup list for exclusive choices. anchor is optional screen-space placement.
+ * Returns the chosen index, or -1 if cancelled. */
+int  ui_choice_picker(const char *title, const char *const *items, int count,
+                      int selected, const gfx_rect_t *anchor);
+
 /* Reusable declarative multi-page Settings window (matches System Settings) */
 #define UI_SET_HEADER  0
 #define UI_SET_CHECK   1

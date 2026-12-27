@@ -37,7 +37,7 @@ static inline int crisp_dock_max_slots(int dock_icon)
 #define CRISP_FONT_NAME_MAX  20
 
 #define CRISP_POPT_TOGGLE  0
-#define CRISP_POPT_CYCLE   1
+#define CRISP_POPT_CHOICE  1
 #define CRISP_POPT_ACTION  2
 
 #define CRISP_IPC_PANEL_OPT 0x504E4C31UL /* 'PNL1' */

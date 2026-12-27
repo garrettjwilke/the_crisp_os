@@ -222,6 +222,177 @@ int ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
     return 0;
 }
 
+/* ---- Shared choice picker (popup list, never click-to-cycle) ---- */
+
+#define CHOICE_PICK_MAX     32
+#define CHOICE_PICK_VISIBLE 8
+#define CHOICE_ROW_H        14
+
+typedef struct {
+    ui_list_t list;
+} cp_state_t;
+
+static void cp_place(const gfx_rect_t *anchor, int count, int w, int *x, int *y, int *h)
+{
+    gfx_rect_t wa;
+    int vis = count > CHOICE_PICK_VISIBLE ? CHOICE_PICK_VISIBLE : count;
+
+    if (vis < 1)
+        vis = 1;
+    ui_get_work_area(&wa);
+    /* Border (2) + list inset (6) + list frame (4) so every visible row fits. */
+    *h = vis * CHOICE_ROW_H + 12;
+    if (*h < 28)
+        *h = 28;
+
+    if (anchor) {
+        *x = anchor->x;
+        *y = anchor->y + anchor->h;
+        if (*y + *h > wa.y + wa.h)
+            *y = anchor->y - *h;
+    } else {
+        *x = wa.x + (wa.w - w) / 2;
+        *y = wa.y + (wa.h - *h) / 3;
+    }
+    if (*x + w > wa.x + wa.w)
+        *x = wa.x + wa.w - w;
+    if (*y + *h > wa.y + wa.h)
+        *y = wa.y + wa.h - *h;
+    if (*x < wa.x)
+        *x = wa.x;
+    if (*y < wa.y)
+        *y = wa.y;
+}
+
+static void cp_draw(int win, cp_state_t *cp)
+{
+    gfx_rect_t c, list_r;
+
+    if (ui_win_begin_draw(win) != 0)
+        return;
+    if (ui_win_content(win, &c) != 0) {
+        ui_win_end_draw();
+        return;
+    }
+    do {
+        gfx_fill_rect(&c, GFX_PAT_WHITE);
+        list_r.x = 3;
+        list_r.y = 3;
+        list_r.w = (int16_t)(c.w - 6);
+        list_r.h = (int16_t)(c.h - 6);
+        ui_w_list_draw(&list_r, &cp->list);
+    } while (ui_win_more_draw(win));
+    ui_win_end_draw();
+}
+
+int ui_choice_picker(const char *title, const char *const *items, int count,
+                     int selected, const gfx_rect_t *anchor)
+{
+    cp_state_t cp;
+    ui_win_desc_t d;
+    ui_event_t ev;
+    gfx_rect_t c, list_r;
+    int win, x, y, w, h, i, chosen = -1;
+    int vis;
+
+    (void)title;
+    if (!items || count <= 0)
+        return -1;
+    if (count > CHOICE_PICK_MAX)
+        count = CHOICE_PICK_MAX;
+    if (selected < 0 || selected >= count)
+        selected = 0;
+
+    memset(&cp, 0, sizeof(cp));
+    cp.list.items = items;
+    cp.list.count = (int16_t)count;
+    cp.list.selected = (int16_t)selected;
+    cp.list.row_h = CHOICE_ROW_H;
+    cp.list.flags = UI_W_FOCUSED;
+    vis = count > CHOICE_PICK_VISIBLE ? CHOICE_PICK_VISIBLE : count;
+    cp.list.sb.step = 1;
+    cp.list.sb.viewport = vis;
+    cp.list.sb.content = count;
+    if (cp.list.selected >= vis)
+        cp.list.sb.pos = (int16_t)(cp.list.selected - vis + 1);
+
+    w = 140;
+    if (anchor && anchor->w + 8 > w)
+        w = anchor->w + 8;
+    for (i = 0; i < count; i++) {
+        int tw;
+        if (!items[i])
+            continue;
+        tw = gfx_measure_text(items[i]) + 28;
+        if (tw > w)
+            w = tw;
+    }
+    if (w > 220)
+        w = 220;
+    cp_place(anchor, count, w, &x, &y, &h);
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_POPUP;
+    /* Activate so arrow keys and Enter work; keep dismiss-on-outside-click. */
+    d.flags = UI_WF_CUSTOM | UI_WF_BORDER | UI_WF_SHADOW |
+              UI_WF_DISMISS_OUTSIDE | UI_WF_CONFINED | UI_WF_NO_MARGIN;
+    d.x = (int16_t)x;
+    d.y = (int16_t)y;
+    d.w = (int16_t)w;
+    d.h = (int16_t)h;
+    d.min_w = 64;
+    d.min_h = 20;
+    win = ui_win_create(&d);
+    if (win < 0)
+        return -1;
+    /* Popup windows default to WM overflow scrollbars, which shrink the
+     * content rect and can leave the list undrawn. The list owns scrolling. */
+    ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
+
+    for (;;) {
+        int lr;
+        if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
+            break;
+        if (ev.type == UI_EV_REDRAW) {
+            cp_draw(win, &cp);
+            continue;
+        }
+        if (ev.win != (uint16_t)win)
+            continue;
+        if (ui_win_content(win, &c) != 0)
+            continue;
+        list_r.x = 3;
+        list_r.y = 3;
+        list_r.w = (int16_t)(c.w - 6);
+        list_r.h = (int16_t)(c.h - 6);
+
+        if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ESC)
+            break;
+        if (ev.type == UI_EV_KEY &&
+            (ev.key == UI_KEY_ENTER || ev.key == '\n' || ev.key == ' ')) {
+            chosen = cp.list.selected;
+            break;
+        }
+        lr = ui_w_list_event(&list_r, &cp.list, &ev);
+        if (lr) {
+            if (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_DOUBLE_CLICK ||
+                (ev.type == UI_EV_KEY &&
+                 (ev.key == UI_KEY_ENTER || ev.key == '\n'))) {
+                chosen = cp.list.selected;
+                break;
+            }
+            ui_win_invalidate(win, 0);
+        }
+    }
+
+    ui_win_destroy(win);
+    if (chosen >= 0 && chosen < count)
+        return chosen;
+    return -1;
+}
+
 /* ---- Reusable Declarative Multi-Page Settings Window ---- */
 
 typedef struct {

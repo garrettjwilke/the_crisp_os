@@ -173,6 +173,11 @@ static ui_button_t g_dlg_open = { "Open", 0, 0, 0 };
 static ui_button_t g_dlg_save = { "Save", 0, 0, 0 };
 static ui_button_t g_dlg_prog = { "Progress", 0, 0, 0 };
 static ui_button_t g_dlg_prompt = { "Prompt", 0, 0, 0 };
+static ui_button_t g_dlg_choice = { "Choice", 0, 0, 0 };
+static int g_choice_sel = 1;
+static const char *const g_choice_items[] = {
+    "Slow", "Normal", "Fast", "Faster"
+};
 static ui_button_t g_dlg_busy   = { "Critical Wait (3s)", 0, 0, 0 };
 static ui_term_t g_lab_term;
 static int g_lab_term_ready;
@@ -1287,6 +1292,7 @@ static void draw_dialogs_window(void)
         r.y = 74; ui_w_button_draw(&r, &g_dlg_save);
         r.y = 96; ui_w_button_draw(&r, &g_dlg_prog);
         r.y = 118; ui_w_button_draw(&r, &g_dlg_prompt);
+        r.y = 140; ui_w_button_draw(&r, &g_dlg_choice);
         {
             gfx_rect_t br = { 108, 96, 136, 18 };
             ui_w_button_draw(&br, &g_dlg_busy);
@@ -1464,13 +1470,13 @@ static void draw_patterns_window(void)
     }
     do {
         b.x = 6; b.y = 6; b.w = 112; b.h = 18;
-        ui_draw_button(&b, "Cycle Win BG", 0);
+        ui_draw_button(&b, g_pat_labels[g_pat_bg_idx], 0);
         b.x = 126; b.w = 112;
-        ui_draw_button(&b, "Cycle Box Pat", 0);
+        ui_draw_button(&b, g_pat_labels[g_pat_box_idx], 0);
         b.x = 6; b.y = 28; b.w = 112;
-        ui_draw_button(&b, "Active Title", 0);
+        ui_draw_button(&b, g_pat_labels[g_pat_act_ti_idx], 0);
         b.x = 126; b.w = 112;
-        ui_draw_button(&b, "Inactive Title", 0);
+        ui_draw_button(&b, g_pat_labels[g_pat_inact_ti_idx], 0);
 
         box.x = 6; box.y = 54; box.w = (int16_t)(c.w - 12); box.h = (int16_t)(c.h - 60);
         if (box.w > 20 && box.h > 24) {
@@ -1645,7 +1651,7 @@ static void open_test_window(int wt)
         break;
     case WT_DIALOGS:
         d.type = UI_WIN_DOCUMENT;
-        d.x = 80; d.y = 40; d.w = 260; d.h = 180;
+        d.x = 80; d.y = 40; d.w = 260; d.h = 196;
         d.title = "Dialogs";
         break;
     case WT_CLIP:
@@ -2036,6 +2042,19 @@ int main(int argc, char **argv)
                 else
                     set_status("Prompt cancelled");
             }
+            r.y = 140;
+            if (ui_w_button_event(&r, &g_dlg_choice, &ev) == 2) {
+                int pick = ui_choice_picker("Mouse speed", g_choice_items, 4,
+                                            g_choice_sel, 0);
+                if (pick >= 0 && pick < 4) {
+                    char msg[40];
+                    g_choice_sel = pick;
+                    snprintf(msg, sizeof(msg), "Choice: %s", g_choice_items[pick]);
+                    set_status(msg);
+                } else {
+                    set_status("Choice cancelled");
+                }
+            }
             {
                 gfx_rect_t br = { 108, 96, 136, 18 };
                 if (ui_w_button_event(&br, &g_dlg_busy, &ev) == 2) {
@@ -2198,30 +2217,48 @@ int main(int argc, char **argv)
             }
         }
 
-        if (ev.win == (uint16_t)g_wins[WT_PATTERNS] && ev.type == UI_EV_MOUSE_DOWN) {
+        if (ev.win == (uint16_t)g_wins[WT_PATTERNS] && ev.type == UI_EV_MOUSE_UP) {
             ui_title_pats_t tp;
+            int pick = -1;
             if (ev.x >= 6 && ev.x < 118 && ev.y >= 6 && ev.y < 24) {
-                g_pat_bg_idx = (g_pat_bg_idx + 1) % PAT_CHOICE_N;
-                ui_win_set_bg_pat(g_wins[WT_PATTERNS], g_pat_choices[g_pat_bg_idx], 0);
+                pick = ui_choice_picker("Window background", g_pat_labels,
+                                        PAT_CHOICE_N, g_pat_bg_idx, 0);
+                if (pick >= 0 && pick < PAT_CHOICE_N) {
+                    g_pat_bg_idx = pick;
+                    ui_win_set_bg_pat(g_wins[WT_PATTERNS], g_pat_choices[g_pat_bg_idx], 0);
+                }
+                ui_win_raise(g_wins[WT_PATTERNS]);
                 ui_win_invalidate(g_wins[WT_PATTERNS], 0);
             } else if (ev.x >= 126 && ev.x < 238 && ev.y >= 6 && ev.y < 24) {
-                g_pat_box_idx = (g_pat_box_idx + 1) % PAT_CHOICE_N;
+                pick = ui_choice_picker("Box pattern", g_pat_labels,
+                                        PAT_CHOICE_N, g_pat_box_idx, 0);
+                if (pick >= 0 && pick < PAT_CHOICE_N)
+                    g_pat_box_idx = pick;
+                ui_win_raise(g_wins[WT_PATTERNS]);
                 ui_win_invalidate(g_wins[WT_PATTERNS], 0);
             } else if (ev.x >= 6 && ev.x < 118 && ev.y >= 28 && ev.y < 46) {
-                g_pat_act_ti_idx = (g_pat_act_ti_idx + 1) % PAT_CHOICE_N;
+                pick = ui_choice_picker("Active title", g_pat_labels,
+                                        PAT_CHOICE_N, g_pat_act_ti_idx, 0);
+                if (pick >= 0 && pick < PAT_CHOICE_N)
+                    g_pat_act_ti_idx = pick;
                 tp.active_pat = (int16_t)g_pat_choices[g_pat_act_ti_idx];
                 tp.inactive_pat = (int16_t)g_pat_choices[g_pat_inact_ti_idx];
                 tp.active_custom = 0;
                 tp.inactive_custom = 0;
                 ui_win_set_title_pat(g_wins[WT_PATTERNS], &tp);
+                ui_win_raise(g_wins[WT_PATTERNS]);
                 ui_win_invalidate(g_wins[WT_PATTERNS], 0);
             } else if (ev.x >= 126 && ev.x < 238 && ev.y >= 28 && ev.y < 46) {
-                g_pat_inact_ti_idx = (g_pat_inact_ti_idx + 1) % PAT_CHOICE_N;
+                pick = ui_choice_picker("Inactive title", g_pat_labels,
+                                        PAT_CHOICE_N, g_pat_inact_ti_idx, 0);
+                if (pick >= 0 && pick < PAT_CHOICE_N)
+                    g_pat_inact_ti_idx = pick;
                 tp.active_pat = (int16_t)g_pat_choices[g_pat_act_ti_idx];
                 tp.inactive_pat = (int16_t)g_pat_choices[g_pat_inact_ti_idx];
                 tp.active_custom = 0;
                 tp.inactive_custom = 0;
                 ui_win_set_title_pat(g_wins[WT_PATTERNS], &tp);
+                ui_win_raise(g_wins[WT_PATTERNS]);
                 ui_win_invalidate(g_wins[WT_PATTERNS], 0);
             }
             continue;

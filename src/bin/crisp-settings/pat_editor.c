@@ -627,11 +627,36 @@ int settings_pat_picker_run(const char *title, char *cur_ref, size_t cap,
             continue;
         }
         if (gfx_rect_contains(&rot_r, ev.x, ev.y)) {
-            ps.xf.rot = (uint8_t)((ps.xf.rot + 1) & 3);
-            pick_sync_ref(&ps);
-            changed = 1;
-            if (on_pick)
-                on_pick(ps.cur_ref, ctx);
+            static const char *const rot_opts[4] = {
+                "0 degrees", "90 degrees", "180 degrees", "270 degrees"
+            };
+            gfx_rect_t anchor;
+            ui_win_desc_t wd;
+            gfx_rect_t content;
+            int pick;
+            int dx, dy;
+
+            memset(&anchor, 0, sizeof(anchor));
+            if (ui_win_get(win, &wd) == 0 && ui_win_content(win, &content) == 0) {
+                dx = (wd.w - content.w) / 2;
+                dy = wd.h - content.h - dx;
+                if (dy < 0)
+                    dy = 0;
+                anchor.x = (int16_t)(wd.x + dx + rot_r.x);
+                anchor.y = (int16_t)(wd.y + dy + rot_r.y);
+                anchor.w = rot_r.w;
+                anchor.h = rot_r.h;
+            }
+            pick = ui_choice_picker("Rotation", rot_opts, 4, ps.xf.rot & 3,
+                                    anchor.w > 0 ? &anchor : 0);
+            if (pick >= 0 && pick < 4 && pick != (ps.xf.rot & 3)) {
+                ps.xf.rot = (uint8_t)pick;
+                pick_sync_ref(&ps);
+                changed = 1;
+                if (on_pick)
+                    on_pick(ps.cur_ref, ctx);
+            }
+            ui_win_raise(win);
             ui_win_invalidate(win, 0);
             continue;
         }

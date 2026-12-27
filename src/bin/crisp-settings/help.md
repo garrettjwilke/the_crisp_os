@@ -6,11 +6,11 @@
 
 - Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Sound, Display, Network. Display reports the current screen and work-area size.
 
-- Themes: pick a preset, or edit patterns and fonts. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
+- Themes: pick a preset, or edit patterns and fonts. Font buttons open the font picker. Pattern rotation opens a list of 0, 90, 180, and 270 degrees. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
 
 - Dock: Smart auto-hide hides the dock until the pointer reaches the bottom-center band. Hide dock when maximized does the same while any window is maximized. Fullscreen always autohides the dock, even when those options are off.
 
-- Status Panel: choose the screen corner where the panel card appears, and the shortcut. Open the panel from the small button above Edit on the dock, or with the shortcut. The panel footer has **TTY shell**, **Reboot**, and **Shut Down**.
+- Status Panel: choose the screen corner where the panel card appears with the Corner radio buttons, and set the shortcut. Pin Theme, Dock auto-hide, Title buttons right, Title double-click, or Test alert beep. Open the panel from the small button above Edit on the dock, or with the shortcut. The Quick tab also has Network On/Off and buttons for Settings, Network, and Display. The panel footer has **TTY shell**, **Reboot**, and **Shut Down**.
 
 - User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. Use **TTY shell** in the Status Panel to return to the shell.
 

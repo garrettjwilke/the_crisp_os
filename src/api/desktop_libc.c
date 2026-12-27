@@ -1007,15 +1007,25 @@ int crisp_launch_uses_bump(const char *name)
 }
 
 static const crisp_panel_setting_t g_panel_catalog[] = {
-    { "theme",         "Theme",               CRISP_POPT_CYCLE  },
+    { "theme",         "Theme",               CRISP_POPT_CHOICE },
     { "dock_autohide", "Dock auto-hide",      CRISP_POPT_TOGGLE },
-    { "wallpaper",     "Wallpaper",           CRISP_POPT_CYCLE  },
-    { "dock_icon",     "Compact dock (16px)", CRISP_POPT_TOGGLE },
-    { "mouse_speed",   "Mouse speed",         CRISP_POPT_CYCLE  },
     { "title_side",    "Title buttons right", CRISP_POPT_TOGGLE },
-    { "title_dbl",     "Title double-click",  CRISP_POPT_CYCLE  },
+    { "title_dbl",     "Title double-click",  CRISP_POPT_CHOICE },
     { "sound_beep",    "Test alert beep",     CRISP_POPT_ACTION }
 };
+
+static int panel_catalog_has(const char *id)
+{
+    int i;
+    int n = (int)(sizeof(g_panel_catalog) / sizeof(g_panel_catalog[0]));
+    if (!id || !id[0])
+        return 0;
+    for (i = 0; i < n; i++) {
+        if (strcmp(g_panel_catalog[i].id, id) == 0)
+            return 1;
+    }
+    return 0;
+}
 
 int crisp_panel_settings_catalog(const crisp_panel_setting_t **out)
 {
@@ -1027,12 +1037,13 @@ int crisp_panel_settings_catalog(const crisp_panel_setting_t **out)
 int crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max)
 {
     static const char *const defaults[] = {
-        "dock_autohide", "wallpaper", "dock_icon", "mouse_speed"
+        "dock_autohide", "theme"
     };
     char path[512];
     FILE *fp;
     char line[48];
     int n = 0;
+    int saw = 0;
 
     if (!ids || max <= 0)
         return -1;
@@ -1051,12 +1062,16 @@ int crisp_panel_pins_load(char ids[][CRISP_PANEL_ID_MAX], int max)
                     p[--len] = '\0';
                 if (!len)
                     continue;
+                saw = 1;
+                if (!panel_catalog_has(p))
+                    continue;
                 strncpy(ids[n], p, CRISP_PANEL_ID_MAX - 1);
                 ids[n][CRISP_PANEL_ID_MAX - 1] = '\0';
                 n++;
             }
             fclose(fp);
-            return n;
+            if (n > 0 || !saw)
+                return n;
         }
     }
     for (n = 0; n < (int)(sizeof(defaults) / sizeof(defaults[0])) && n < max; n++) {

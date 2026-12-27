@@ -10,6 +10,8 @@
 
 - Open the Status Panel by clicking the small 8x8 button above Edit on the dock, or with the configured `Cmd` shortcut (default `Cmd-/`). The panel card still appears in the screen corner chosen in Settings → Status Panel. When the dock is hidden, reveal it from the bottom-center band or use the shortcut.
 
+- The Status Panel Quick tab has a Network On/Off button, shortcuts to Settings, Network, and Display, and any pinned quick settings. Theme and Title double-click open a choice list. Click the value you want. Checkboxes still toggle in one click. Wallpaper, dock size, and mouse speed are in Settings. Apps open from the dock and launcher.
+
 - Open the app launcher:
 `Cmd-Space`
 

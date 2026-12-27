@@ -906,6 +906,18 @@ static int top_dismiss_win(void)
     return 0;
 }
 
+static int win_z_index(int win)
+{
+    int i;
+    if (win <= 0)
+        return -1;
+    for (i = 0; i < (int)g_order_n; i++) {
+        if ((int)g_order[i] + 1 == win)
+            return i;
+    }
+    return -1;
+}
+
 static int hit_win(int16_t x, int16_t y)
 {
     int i;
@@ -6235,16 +6247,22 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
             }
 
             pop = top_dismiss_win();
-            /* Click outside a popup/overlay dismisses it */
+            /* Click outside a popup/overlay dismisses it. A click on a window
+             * stacked above that layer (for example a choice picker) is not
+             * treated as an outside click, so the Status Panel can stay open. */
             if (pop && win != pop) {
-                kmemset(&ev, 0, sizeof(ev));
-                ev.type = UI_EV_CLOSE;
-                ev.win = (uint16_t)pop;
-                ev.x = x;
-                ev.y = y;
-                ev_push(&ev);
-                g_last_buttons = buttons;
-                return;
+                int zi_click = win_z_index(win);
+                int zi_pop = win_z_index(pop);
+                if (!(win && zi_click > zi_pop)) {
+                    kmemset(&ev, 0, sizeof(ev));
+                    ev.type = UI_EV_CLOSE;
+                    ev.win = (uint16_t)pop;
+                    ev.x = x;
+                    ev.y = y;
+                    ev_push(&ev);
+                    g_last_buttons = buttons;
+                    return;
+                }
             }
 
             /* Standalone (parentless) modal blocks clicks on lower layers */
