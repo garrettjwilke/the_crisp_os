@@ -86,6 +86,9 @@ typedef struct {
     int drag_idx;
     int16_t drag_x0;
     int16_t drag_y0;
+    int sb_drag;
+    int16_t sb_drag_x0;
+    int16_t sb_drag_y0;
     ui_scrollbar_t list_sb;
     ui_breadcrumb_t bc;
     const char *bc_parts[UI_CRUMB_MAX];
@@ -136,6 +139,9 @@ static uint8_t g_pref_col_mask = FCOL_MASK_ALL;
 #define g_drag_idx (W->drag_idx)
 #define g_drag_x0 (W->drag_x0)
 #define g_drag_y0 (W->drag_y0)
+#define g_sb_drag (W->sb_drag)
+#define g_sb_drag_x0 (W->sb_drag_x0)
+#define g_sb_drag_y0 (W->sb_drag_y0)
 #define g_list_sb (W->list_sb)
 #define g_bc (W->bc)
 #define g_bc_parts (W->bc_parts)
@@ -328,6 +334,7 @@ static void files_apply_prefs(files_win_t *fw)
     fw->col_mask = g_pref_col_mask;
     fw->last_table_w = 260;
     fw->drag_idx = -1;
+    fw->sb_drag = -1;
 }
 
 static void files_prefs_save(void)
@@ -650,6 +657,8 @@ static void files_rebuild_places(void)
     p++;
     n = vol_list(vols, 16);
     for (i = 0; i < n && p < PL_MAX - 1; i++) {
+        if (!vols[i].ejectable)
+            continue;
         if (!strcmp(vols[i].path, "/") || !strcmp(vols[i].path, "/dev") ||
             !strcmp(vols[i].path, "/home") || !strcmp(vols[i].path, home))
             continue;
@@ -1415,6 +1424,16 @@ static void files_begin_drag(int idx)
     ui_dnd_begin_ex("text/uri-list", dpath, (uint16_t)strlen(dpath));
 }
 
+static void files_begin_vol_drag(int idx)
+{
+    if (idx < 0 || idx >= g_place_n)
+        return;
+    if (!(g_places[idx].flags & UI_SB_EJECT))
+        return;
+    ui_dnd_begin_ex("text/uri-list", g_place_path[idx],
+                    (uint16_t)strlen(g_place_path[idx]));
+}
+
 static void write_origin(const char *name, const char *src)
 {
     char inf[PATH_MAX_F], path[PATH_MAX_F];
@@ -2023,6 +2042,7 @@ static int files_open_window(const char *path, int cascade)
     fw->sb.items = g_places;
     fw->sb.count = (int16_t)g_place_n;
     fw->drag_idx = -1;
+    fw->sb_drag = -1;
     files_apply_prefs(fw);
     W = fw;
 
@@ -2206,6 +2226,31 @@ int main(int argc, char **argv)
                 continue;
             }
         }
+        if (g_sb_drag >= 0 && ev.win == (uint16_t)g_win) {
+            if (ev.type == UI_EV_MOUSE_MOVE) {
+                if (!(ev.buttons & 1)) {
+                    g_sb_drag = -1;
+                    ui_capture_release();
+                } else {
+                    int dx = ev.x - g_sb_drag_x0;
+                    int dy = ev.y - g_sb_drag_y0;
+                    if (dx < 0) dx = -dx;
+                    if (dy < 0) dy = -dy;
+                    if (dx >= 4 || dy >= 4) {
+                        int idx = g_sb_drag;
+                        g_sb_drag = -1;
+                        ui_capture_release();
+                        files_begin_vol_drag(idx);
+                    }
+                }
+                continue;
+            }
+            if (ev.type == UI_EV_MOUSE_UP) {
+                g_sb_drag = -1;
+                ui_capture_release();
+                continue;
+            }
+        }
         if (g_marquee && ev.win == (uint16_t)g_win) {
             if (ev.type == UI_EV_MOUSE_MOVE) {
                 if (!(ev.buttons & 1)) {
@@ -2263,14 +2308,26 @@ int main(int argc, char **argv)
                 files_eject_selected_vol();
                 continue;
             }
-            if (sbev) {
+            if (sbev && ev.type == UI_EV_MOUSE_DOWN &&
+                ev.x < side.x + side.w - SB_W) {
+                if (g_drag_idx >= 0) {
+                    g_drag_idx = -1;
+                    ui_capture_release();
+                }
                 go_place(g_sb.selected);
                 if (g_sb.selected >= 0 && g_sb.selected < g_place_n &&
-                    (g_places[g_sb.selected].flags & UI_SB_EJECT))
-                    ui_dnd_begin_ex("text/uri-list", g_place_path[g_sb.selected],
-                                    (uint16_t)strlen(g_place_path[g_sb.selected]));
+                    (g_places[g_sb.selected].flags & UI_SB_EJECT)) {
+                    g_sb_drag = g_sb.selected;
+                    g_sb_drag_x0 = ev.x;
+                    g_sb_drag_y0 = ev.y;
+                    ui_capture_set(g_win);
+                }
                 refresh_menus();
                 ui_win_invalidate(g_win, 0);
+                continue;
+            }
+            if (sbev) {
+                refresh_menus();
                 continue;
             }
         }

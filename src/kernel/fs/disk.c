@@ -77,6 +77,46 @@ static int disk_fstypes(fs_type_info_t *out, int max)
     return n;
 }
 
+static int path_is_system(const char *path)
+{
+    if (!path || !path[0])
+        return 1;
+    return kstrcmp(path, "/") == 0 ||
+           kstrcmp(path, "/dev") == 0 ||
+           kstrcmp(path, "/home") == 0 ||
+           kstrcmp(path, "/apps") == 0 ||
+           kstrcmp(path, "/wiki") == 0;
+}
+
+static int dev_is_system(const blk_dev_t *dev)
+{
+    if (!dev || !dev->name[0])
+        return 0;
+    return kstrcmp(dev->name, "root") == 0 ||
+           kstrcmp(dev->name, "hdroot") == 0 ||
+           kstrcmp(dev->name, "boot") == 0 ||
+           kstrcmp(dev->name, "sd0") == 0;
+}
+
+static int vol_is_user(const vfs_mount_t *m)
+{
+    const blk_dev_t *dev;
+
+    if (!m || path_is_system(m->path))
+        return 0;
+    dev = m->dev;
+    if (dev_is_system(dev))
+        return 0;
+    if (dev && (dev->image ||
+                (dev->name[0] == 'f' && dev->name[1] == 'd')))
+        return 1;
+    if (kstrncmp(m->path, "/media/", 7) == 0)
+        return 1;
+    if (kstrcmp(m->path, "/mnt") == 0 || kstrncmp(m->path, "/mnt/", 5) == 0)
+        return 1;
+    return 0;
+}
+
 static int vol_list(vol_info_t *out, int max)
 {
     int n = 0, i;
@@ -94,8 +134,7 @@ static int vol_list(vol_info_t *out, int max)
                        (m->ops && m->ops->name) ? m->ops->name : "?");
         if (vfs_vol_label(m->path, out[n].label, sizeof(out[n].label)) != 0)
             disk_copy_name(out[n].label, sizeof(out[n].label), out[n].dev);
-        out[n].ejectable = (kstrcmp(m->path, "/") != 0 &&
-                            kstrcmp(m->path, "/dev") != 0) ? 1 : 0;
+        out[n].ejectable = vol_is_user(m) ? 1 : 0;
         out[n].removable = (m->dev && (m->dev->removable || m->dev->image ||
                             (m->dev->name[0] == 'f' && m->dev->name[1] == 'd'))) ? 1 : 0;
         n++;
@@ -192,7 +231,8 @@ int disk_automount_all(void)
             continue;
         if (kstrcmp(disks[i].name, "root") == 0 ||
             kstrcmp(disks[i].name, "hdroot") == 0 ||
-            kstrcmp(disks[i].name, "sd0") == 0)
+            kstrcmp(disks[i].name, "sd0") == 0 ||
+            kstrcmp(disks[i].name, "boot") == 0)
             continue;
         for (j = 0; j < VFS_MAX_MOUNTS; j++) {
             const vfs_mount_t *m = vfs_get_mount(j);
@@ -219,7 +259,7 @@ static int vol_eject(const char *path)
     if (!path)
         return -1;
     vfs_resolve_path(path, mp, sizeof(mp));
-    if (kstrcmp(mp, "/") == 0 || kstrcmp(mp, "/dev") == 0)
+    if (path_is_system(mp))
         return -1;
     if (vfs_mount_busy(mp))
         return -2;
@@ -229,6 +269,8 @@ static int vol_eject(const char *path)
             break;
         m = NULL;
     }
+    if (!m || !vol_is_user(m))
+        return -1;
     dev = m ? m->dev : NULL;
     if (vfs_umount(mp) != 0)
         return -1;

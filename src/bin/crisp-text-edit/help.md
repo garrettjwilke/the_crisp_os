@@ -7,7 +7,7 @@
 - Open a file:
 `editor ~/Documents/notes.txt`
 
-- File > Open and File > Save use the shared dialogs. `Cmd-S` saves. The title shows `*` while the buffer is dirty.
+- File > Open and File > Save use the shared dialogs. The sidebar lists Home, Root, and inserted or attached disks so a file can be saved to a floppy without walking up to `/media`. `Cmd-S` saves. In the Save dialog, Return saves the typed name. The title shows `*` while the buffer is dirty.
 
 - Edit Cut/Copy/Paste use the system clipboard. `/bin/edit` remains the console editor.
 

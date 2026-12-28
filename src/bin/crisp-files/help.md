@@ -19,7 +19,7 @@
 
 - Files can open up to four windows. File > New Window or `Cmd-N` opens another browser. Each window has its own folder, selection, and view. Copy in one window and paste in another, or drag a file onto a folder in the other window. Drop onto a folder moves the items; hold Option while dropping to copy. Closing the last window quits Files. If Files is already running, opening Home, Disk, Trash, or a folder from the desktop opens another window.
 
-- The sidebar lists Home, Root, each mounted volume, and Trash. Volume names come from the disk label when the filesystem provides one. An eject glyph on a removable volume unmounts it. Right-click a volume for Open, Eject, and Properties. Drag a volume onto Trash to eject it. A folder with more than 128 items shows an alert after the listing is truncated. Multi-item copy or move shows a progress dialog, and a failure shows an alert.
+- The sidebar lists Home, Root, inserted floppies, attached disk images, extra mounted disks, and Trash. System disks such as the OS, home, apps, and wiki volumes stay hidden. Volume names come from the disk label when the filesystem provides one. Click a place to open it. Click and drag a removable volume onto Trash to eject it. An eject glyph on a removable volume unmounts it. Right-click a volume for Open, Eject, and Properties. A folder with more than 128 items shows an alert after the listing is truncated. Multi-item copy or move shows a progress dialog, and a failure shows an alert.
 
 - Right-click a file for Open, Copy, Cut, Rename, Move to Trash, and Properties. Right-click empty folder space for New Folder, Paste, Select All, and Properties.
 

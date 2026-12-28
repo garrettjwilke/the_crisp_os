@@ -8,7 +8,7 @@
 
 - Date & Time: each hour, minute, second, year, month, and day field is labeled. Click a field and type the value, or use + and −. Up and Down also change the focused field, and Tab moves to the next one. **Set Time** applies the edit. The clock starts on 12-hour time. Choose a 12-hour or 24-hour display, and pick the date format from the Date drop-down. The Status Panel clock uses those choices. Click the clock in the panel to open this page.
 
-- Themes: pick a preset, or edit patterns and fonts. Font buttons open the font picker. Pattern rotation opens a list of 0, 90, 180, and 270 degrees. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
+- Themes: pick a preset, or edit patterns and fonts. Font buttons open the font picker. Pattern rotation opens a list of 0, 90, 180, and 270 degrees. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars. **Save Theme...** stores the current look; Return saves the typed name.
 
 - Dock: Smart auto-hide hides the dock until the pointer reaches the bottom-center band. Hide dock when maximized does the same while any window is maximized. Fullscreen always autohides the dock, even when those options are off.
 

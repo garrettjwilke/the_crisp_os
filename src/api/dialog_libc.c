@@ -10,9 +10,12 @@
 #include "crisp_gui.h"
 #include "crisp_config.h"
 #include "crisp_xdg.h"
+#include "crisp_disk.h"
 
 #define DLG_MAX_ENTS 64
 #define DLG_SB_W     14
+#define DLG_PLACES   16
+#define DLG_SIDE_W   88
 
 typedef struct {
     char        names[DLG_MAX_ENTS][256];
@@ -23,6 +26,11 @@ typedef struct {
 
 static int g_show_hidden = -1;
 static dlg_dir_buf_t *g_dlg_buf;
+static ui_sidebar_item_t g_dlg_places[DLG_PLACES];
+static char g_dlg_place_label[DLG_PLACES][32];
+static char g_dlg_place_path[DLG_PLACES][512];
+static int g_dlg_place_n;
+static ui_sidebar_t g_dlg_sb;
 
 #define dlg_names  (g_dlg_buf->names)
 #define dlg_labels (g_dlg_buf->labels)
@@ -33,6 +41,12 @@ int ui_name_is_hidden(const char *name)
 {
     return name && name[0] == '.' && name[1] != '\0' &&
            !(name[1] == '.' && name[2] == '\0');
+}
+
+/* GUI Return is delivered as '\n'; UI_KEY_ENTER is the CR form. */
+static int dlg_key_enter(uint16_t key)
+{
+    return key == UI_KEY_ENTER || key == '\n' || key == '\r';
 }
 
 static void hidden_load(void)
@@ -124,6 +138,75 @@ static void file_layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *tf_
     *hid_r = row;
     *tf_r = gfx_rect_split_bottom(&rem, 18, 6);
     *list_r = rem;
+}
+
+static void file_layout_places(const gfx_rect_t *c, gfx_rect_t *side_r,
+                               gfx_rect_t *list_r, gfx_rect_t *tf_r,
+                               gfx_rect_t *hid_r, gfx_rect_t *ok,
+                               gfx_rect_t *cancel)
+{
+    file_layout(c, list_r, tf_r, hid_r, ok, cancel);
+    *side_r = *list_r;
+    side_r->w = DLG_SIDE_W;
+    list_r->x = (int16_t)(list_r->x + DLG_SIDE_W + 2);
+    list_r->w = (int16_t)(list_r->w - DLG_SIDE_W - 2);
+    if (list_r->w < 0)
+        list_r->w = 0;
+}
+
+static void dlg_rebuild_places(void)
+{
+    vol_info_t vols[16];
+    char home[512];
+    int n, i, p = 0;
+
+    disk_automount();
+    crisp_xdg_home(home, sizeof(home));
+    strcpy(g_dlg_place_label[p], "Home");
+    strcpy(g_dlg_place_path[p], home);
+    g_dlg_places[p].label = g_dlg_place_label[p];
+    g_dlg_places[p].header = 0;
+    g_dlg_places[p].flags = 0;
+    p++;
+    strcpy(g_dlg_place_label[p], "Root");
+    strcpy(g_dlg_place_path[p], "/");
+    g_dlg_places[p].label = g_dlg_place_label[p];
+    g_dlg_places[p].header = 0;
+    g_dlg_places[p].flags = 0;
+    p++;
+    n = vol_list(vols, 16);
+    for (i = 0; i < n && p < DLG_PLACES; i++) {
+        if (!vols[i].ejectable)
+            continue;
+        strncpy(g_dlg_place_label[p], vols[i].label[0] ? vols[i].label : vols[i].dev,
+                sizeof(g_dlg_place_label[p]) - 1);
+        g_dlg_place_label[p][sizeof(g_dlg_place_label[p]) - 1] = '\0';
+        strncpy(g_dlg_place_path[p], vols[i].path, sizeof(g_dlg_place_path[p]) - 1);
+        g_dlg_place_path[p][sizeof(g_dlg_place_path[p]) - 1] = '\0';
+        g_dlg_places[p].label = g_dlg_place_label[p];
+        g_dlg_places[p].header = 0;
+        g_dlg_places[p].flags = 0;
+        p++;
+    }
+    g_dlg_place_n = p;
+    g_dlg_sb.items = g_dlg_places;
+    g_dlg_sb.count = (int16_t)g_dlg_place_n;
+}
+
+static void dlg_sync_sidebar(const char *dir)
+{
+    int i;
+
+    dlg_rebuild_places();
+    g_dlg_sb.selected = -1;
+    if (!dir)
+        return;
+    for (i = 0; i < g_dlg_place_n; i++) {
+        if (!strcmp(dir, g_dlg_place_path[i])) {
+            g_dlg_sb.selected = (int16_t)i;
+            break;
+        }
+    }
 }
 
 static int dlg_line_end(const char *s, int max_w)
@@ -564,6 +647,8 @@ static int file_dialog(char *path, int cap, int save)
     list.sb.step = 1;
     list.sb.viewport = 6;
     dlg_reset_list(&list, dlg_load_dir(dir));
+    memset(&g_dlg_sb, 0, sizeof(g_dlg_sb));
+    dlg_sync_sidebar(dir);
 
     memset(&tf, 0, sizeof(tf));
     tf.buf = path;
@@ -582,7 +667,7 @@ static int file_dialog(char *path, int cap, int save)
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_MODAL;
     d.title = save ? "Save File" : "Open File";
-    dlg_center(&d, 320, 240);
+    dlg_center(&d, 430, 250);
     win = ui_win_create(&d);
     if (win < 0) {
         free(g_dlg_buf);
@@ -592,23 +677,24 @@ static int file_dialog(char *path, int cap, int save)
     ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
 
     for (;;) {
-        gfx_rect_t c, list_r, tf_r, hid_r, ok, cancel;
+        gfx_rect_t c, side_r, list_r, tf_r, hid_r, ok, cancel;
         if (ui_wait_event(&ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
         if (ui_win_content(win, &c) != 0)
             continue;
-        file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
+        file_layout_places(&c, &side_r, &list_r, &tf_r, &hid_r, &ok, &cancel);
 
         if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
             if (ev.key == UI_KEY_ESC)
                 break;
-            if (ev.key == UI_KEY_ENTER) {
+            if (dlg_key_enter(ev.key)) {
                 if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
                     result = 0;
                     break;
                 }
+                dlg_sync_sidebar(dir);
                 ui_win_invalidate(win, 0);
                 continue;
             }
@@ -617,6 +703,21 @@ static int file_dialog(char *path, int cap, int save)
             (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
              ev.type == UI_EV_MOUSE_UP || ev.type == UI_EV_KEY ||
              ev.type == UI_EV_DOUBLE_CLICK)) {
+            int sbev = ui_w_sidebar_event(&side_r, &g_dlg_sb, &ev);
+            if (sbev && ev.type == UI_EV_MOUSE_DOWN &&
+                ev.x < side_r.x + side_r.w - DLG_SB_W &&
+                g_dlg_sb.selected >= 0 && g_dlg_sb.selected < g_dlg_place_n) {
+                strncpy(dir, g_dlg_place_path[g_dlg_sb.selected], sizeof(dir) - 1);
+                dir[sizeof(dir) - 1] = '\0';
+                dlg_reset_list(&list, dlg_load_dir(dir));
+                dlg_clear_field(&tf, path);
+                dlg_sync_sidebar(dir);
+                ui_win_invalidate(win, 0);
+                continue;
+            }
+            if (sbev)
+                continue;
+            {
             int lr = ui_w_list_event(&list_r, &list, &ev);
             if (lr) {
                 int on_sb = (ev.type == UI_EV_MOUSE_DOWN ||
@@ -648,6 +749,7 @@ static int file_dialog(char *path, int cap, int save)
                     }
                 }
                 if (entered) {
+                    dlg_sync_sidebar(dir);
                     ui_win_invalidate(win, 0);
                 } else if (row_ev) {
                     if (ui_win_begin_scroll(win) == 0) {
@@ -663,22 +765,30 @@ static int file_dialog(char *path, int cap, int save)
                     dlg_reset_list(&list, dlg_load_dir(dir));
                     ui_win_invalidate(win, &list_r);
                 }
-            } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
-                /* Field paint is handled by the text-field API. */
+            } else if (ui_w_textfield_event(&tf_r, &tf, &ev) == 2) {
+                if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
+                    result = 0;
+                    break;
+                }
+                dlg_sync_sidebar(dir);
+                ui_win_invalidate(win, 0);
             } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
                 if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
                     result = 0;
                     break;
                 }
+                dlg_sync_sidebar(dir);
                 ui_win_invalidate(win, 0);
             } else if (ui_w_button_event(&cancel, &cab, &ev) == 2) {
                 break;
+            }
             }
         }
         if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
             if (ui_win_content(win, &c) == 0) {
                 do {
-                    file_layout(&c, &list_r, &tf_r, &hid_r, &ok, &cancel);
+                    file_layout_places(&c, &side_r, &list_r, &tf_r, &hid_r, &ok, &cancel);
+                    ui_w_sidebar_draw(&side_r, &g_dlg_sb);
                     ui_w_list_draw(&list_r, &list);
                     ui_w_textfield_draw(&tf_r, &tf);
                     ui_w_checkbox_draw(&hid_r, &hid);
@@ -804,7 +914,7 @@ int ui_save_file_in_dir(const char *title, const char *dir,
         if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
             if (ev.key == UI_KEY_ESC)
                 break;
-            if (ev.key == UI_KEY_ENTER)
+            if (dlg_key_enter(ev.key))
                 try_save = 1;
         }
         if (!try_save && ev.win == (uint16_t)win &&
@@ -823,8 +933,8 @@ int ui_save_file_in_dir(const char *title, const char *dir,
                 } else {
                     ui_win_invalidate(win, &tf_r);
                 }
-            } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
-                /* Field paint is handled by the text-field API. */
+            } else if (ui_w_textfield_event(&tf_r, &tf, &ev) == 2) {
+                try_save = 1;
             } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
                 try_save = 1;
             } else if (ui_w_button_event(&cancel, &cab, &ev) == 2) {

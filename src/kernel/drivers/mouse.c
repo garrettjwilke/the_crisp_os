@@ -41,6 +41,9 @@ static uint8_t  g_plus_y;
 static uint16_t g_fb_w = MAC_FB_WIDTH;
 static uint16_t g_fb_h = MAC_FB_HEIGHT;
 static int      g_speed = 1; /* 0=slow, 1=normal, 2=fast, 3=faster */
+/* Byte 1 bit 7 is the second button only after it has been seen released.
+ * Classic 1-button mice leave it set; Snow's 1-button mouse leaves it clear. */
+static uint8_t  g_adb_btn2_seen_up;
 
 static int scale_delta(int d)
 {
@@ -172,11 +175,15 @@ void mouse_adb_report(const uint8_t *data, int len)
     if (!data || len < 2)
         return;
     /* Classic: byte0 bit7 = left (0=down), bits6-0 = Y;
-     * byte1 bit7 = right (0=down), bits6-0 = X.
-     * Extended handler 4 adds button pairs in later bytes. */
+     * byte1 bits6-0 = X. Byte1 bit7 is reserved on 1-button mice and is
+     * the second button only after a report has shown it released (1).
+     * Snow leaves that bit clear, so treating 0 as right-down made every
+     * first click open the context menu. Handler 4 adds later button bytes. */
     if (!(data[0] & 0x80))
         buttons |= UI_BTN_LEFT;
-    if (!(data[1] & 0x80))
+    if (data[1] & 0x80)
+        g_adb_btn2_seen_up = 1;
+    if (g_adb_btn2_seen_up && !(data[1] & 0x80))
         buttons |= UI_BTN_RIGHT;
     if (len >= 3) {
         if (!(data[2] & 0x80))
@@ -222,6 +229,7 @@ void mouse_init(bool use_adb)
     g_prev_buttons = 0;
     g_edge_n = 0;
     g_event_tick = 0;
+    g_adb_btn2_seen_up = 0;
     /* Snow Absolute mode waits for RawMouse == (15, 15) before enabling
      * coordinate injection. Seed it if low memory was cleared. */
     if (*(volatile uint16_t *)ADDR_RAWMOUSE_Y == 0 &&
