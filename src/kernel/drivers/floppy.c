@@ -17,6 +17,7 @@
 #define SONY_DIRTN     0x0
 #define SONY_CISTN     0x1
 #define SONY_STEP      0x2
+#define SONY_WRTPRT    0x3
 #define SONY_MOTORON   0x4
 #define SONY_TK0       0x5
 #define SONY_READY     0xD
@@ -37,6 +38,10 @@ static int g_trk_drive = -1;
 static int g_trk_cyl = -1;
 static int g_trk_side = -1;
 static int g_trk_valid;
+static int g_trk_len;
+static int g_trk_dirty;
+static uint8_t g_saved_sec[12][512];
+static uint8_t g_saved_have[12];
 
 /* 6-and-2 encoding table: 6 logical bits to one on-disk GCR byte. */
 static const uint8_t g_gcr_enc[64] = {
@@ -165,8 +170,14 @@ static int iwm_wait_ready(void)
     return iwm_wait_sense(SONY_READY, 0, 90U);
 }
 
+static int floppy_track_flush(void);
+static int patch_track_sector(int want_sect, const uint8_t *buf);
+static int extract_revolution(int cyl);
+static int read_sector(int want_sect, uint8_t *out);
+
 static void floppy_motor_off(void)
 {
+    floppy_track_flush();
     if (g_motor_drive >= 0) {
         iwm_select(g_motor_drive);
         iwm_motor(0);
@@ -190,9 +201,14 @@ static int floppy_motor_on(int drive)
     return 0;
 }
 
+static int g_trk_flush_err;
+
 static void floppy_track_drop(void)
 {
+    if (floppy_track_flush() != 0)
+        g_trk_flush_err = 1;
     g_trk_valid = 0;
+    g_trk_dirty = 0;
     g_trk_drive = -1;
     g_trk_cyl = -1;
     g_trk_side = -1;
@@ -208,6 +224,7 @@ static void iwm_data_mode(void)
 }
 
 int floppy_iwm_capture(uint8_t *dst, int nbytes);
+int floppy_iwm_write(const uint8_t *src, int nbytes);
 
 #define TRACK_CAPTURE 16384
 /* One 800K revolution is about 9K GCR bytes. A shorter sample is enough
@@ -394,11 +411,17 @@ static int track_has_valid_header(int cap)
     int i;
     uint8_t hdr[6]; /* even-sized so the 68000 stack pointer stays aligned */
 
+    int found = 0;
+
     if (cap > TRACK_CAPTURE)
         cap = TRACK_CAPTURE;
     for (i = 0; i + 8 <= cap; i++) {
-        if (decode_addr_hdr(i, cap, hdr))
-            return 1;
+        if (decode_addr_hdr(i, cap, hdr)) {
+            found++;
+            if (found >= 3)
+                return 1;
+            i += 8;
+        }
     }
     return 0;
 }
@@ -419,6 +442,14 @@ static int capture_track(int drive, int cyl, int side)
     if (g_trk_valid && g_trk_drive == drive &&
         g_trk_cyl == cyl && g_trk_side == side)
         return 0;
+    floppy_track_drop();
+    /* Sense-register reads reuse SEL as the Sony address bit. Restore
+     * the requested head before every capture. */
+    iwm_select(drive);
+    iwm_enable(1);
+    if (step_to(drive, cyl) != 0)
+        return -1;
+    iwm_sel(side);
     gcr_init();
     sr = irq_save();
     iwm_data_mode();
@@ -450,7 +481,40 @@ static int capture_track(int drive, int cyl, int side)
     g_trk_cyl = cyl;
     g_trk_side = side;
     g_trk_valid = 1;
+    g_trk_dirty = 0;
+    g_trk_len = TRACK_CAPTURE;
+    if (extract_revolution(cyl) != 0) {
+        floppy_mark_unreadable(drive);
+        return -1;
+    }
+    {
+        uint8_t hdr[6];
+        int i, trk = -1, sd = -1;
+
+        for (i = 0; i + 8 <= g_trk_len; i++) {
+            if (!decode_addr_hdr(i, g_trk_len, hdr))
+                continue;
+            trk = (hdr[0] & 0x3F) | ((hdr[2] & 1) << 6);
+            sd = (hdr[2] >> 5) & 1;
+            break;
+        }
+        if (trk != cyl || sd != side) {
+            g_cyl_known[drive] = 0;
+            g_trk_valid = 0;
+            return -1;
+        }
+    }
     return 0;
+}
+
+static int track_nbytes(int cyl)
+{
+    static const int bits[5] = { 74640, 68240, 62200, 55980, 49760 };
+    int sg = cyl / 16;
+
+    if (sg < 0 || sg > 4)
+        return 9330;
+    return bits[sg] / 8;
 }
 
 static int read_sector(int want_sect, uint8_t *out)
@@ -459,7 +523,9 @@ static int read_sector(int want_sect, uint8_t *out)
     uint8_t enc[704]; /* even size keeps later 68000 stack slots aligned */
     int i;
 
-    for (i = 0; i + 8 < TRACK_CAPTURE; i++) {
+    int cap = (g_trk_len > 0) ? g_trk_len : TRACK_CAPTURE;
+
+    for (i = 0; i + 8 < cap; i++) {
         uint8_t hdr[6];
         int ok = 1;
         int j;
@@ -476,7 +542,7 @@ static int read_sector(int want_sect, uint8_t *out)
         if ((uint8_t)(hdr[0] ^ hdr[1] ^ hdr[2] ^ hdr[3]) != hdr[4])
             continue;
 
-        for (j = i + 8; j + 707 < TRACK_CAPTURE && j < i + 80; j++) {
+        for (j = i + 8; j + 707 < cap && j < i + 80; j++) {
             uint8_t id;
             int k;
             int decoded = 1;
@@ -504,13 +570,16 @@ static int read_sector(int want_sect, uint8_t *out)
 
 static int floppy_media_sense(int drive)
 {
+    int cistn;
+
     if (drive < 0 || drive > 1 || !g_fd_drive[drive])
         return 0;
     iwm_select(drive);
     iwm_enable(1);
     IWM_RD(10); /* internal connector; PA4 selects the second SE drive */
     /* Sony CISTN: sense bit high means the slot is empty. */
-    return iwm_sense_reg(SONY_CISTN) ? 0 : 1;
+    cistn = iwm_sense_reg(SONY_CISTN);
+    return cistn ? 0 : 1;
 }
 
 static void floppy_drop_cache(int drive)
@@ -538,7 +607,9 @@ void floppy_init(void)
     VIA_DDRA = (uint8_t)(VIA_DDRA | 0x30U); /* PA4 drive select, PA5 SEL */
     IWM_RD(10); /* internal connector */
     iwm_phase(3, 0);
-    iwm_set_mode(0x17);
+    iwm_set_mode(0x1F);
+    iwm_select(0);
+    iwm_enable(1);
     gcr_init();
     for (int d = 0; d < 2; d++) {
         iwm_select(d);
@@ -654,7 +725,13 @@ static void encode_sector_data(const uint8_t *tag_and_data, uint8_t *enc)
             c3 &= 0xFFU;
         }
 
-        val = (o + 2 < 524) ? tag_and_data[o + 2] : 0;
+        /* 524 bytes is 174 full triples plus two leftover bytes. The last
+         * triple has no third data byte, matching the Macintosh encoder. */
+        if (j == 174) {
+            b3[j] = 0;
+            break;
+        }
+        val = tag_and_data[o + 2];
         b3[j] = (uint8_t)(val ^ (uint8_t)c2);
         c1 += val;
         if (c2 > 0xFFU) {
@@ -671,71 +748,167 @@ static void encode_sector_data(const uint8_t *tag_and_data, uint8_t *enc)
         if (j != 174)
             enc[idx++] = g_gcr_enc[b3[j] & 0x3F];
     }
+
+    /* Four trailing 6-bit checksum bytes complete the 703-byte data field. */
+    {
+        uint8_t c4 = (uint8_t)(((c1 & 0xC0U) >> 6) | ((c2 & 0xC0U) >> 4) |
+                               ((c3 & 0xC0U) >> 2));
+        enc[idx++] = g_gcr_enc[c4 & 0x3F];
+        enc[idx++] = g_gcr_enc[c3 & 0x3F];
+        enc[idx++] = g_gcr_enc[c2 & 0x3F];
+        enc[idx++] = g_gcr_enc[c1 & 0x3F];
+    }
 }
 
-static int write_track_raw(void)
+static int track_put(int pos, uint8_t b)
 {
-    int i;
-    IWM_RD(12);
-    IWM_RD(15); /* Q7 on = write */
-    for (i = 0; i < TRACK_CAPTURE; i++) {
-        uint32_t spins = 0;
-        while (((IWM_RD(14) & 0x80) == 0) && spins++ < 20000U)
-            ;
-        IWM_WR(13) = (uint8_t)(g_track_raw[i] | 0x80);
+    if (pos < 0 || pos >= TRACK_CAPTURE)
+        return pos;
+    g_track_raw[pos] = b;
+    return pos + 1;
+}
+
+static int track_put_sync(int pos, int n)
+{
+    static const uint8_t sync[6] = { 0xFF, 0x3F, 0xCF, 0xF3, 0xFC, 0xFF };
+    int i, j;
+
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < 6; j++)
+            pos = track_put(pos, sync[j]);
     }
-    IWM_RD(14);
+    return pos;
+}
+
+static int track_put_slip(int pos)
+{
+    pos = track_put(pos, 0xDE);
+    pos = track_put(pos, 0xAA);
+    pos = track_put(pos, 0xFF);
+    return track_put(pos, 0xFF);
+}
+
+/* Build a complete 800K GCR track so blank media can be formatted. */
+static int build_mac_track(int cyl, int side)
+{
+    static const uint8_t spt[5] = { 12, 11, 10, 9, 8 };
+    static const uint8_t interleave[5][12] = {
+        { 0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11 },
+        { 0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 0 },
+        { 0, 5, 1, 6, 2, 7, 3, 8, 4, 9, 0, 0 },
+        { 0, 5, 1, 6, 2, 7, 3, 8, 4, 0, 0, 0 },
+        { 0, 4, 1, 5, 2, 6, 3, 7, 0, 0, 0, 0 }
+    };
+    uint8_t raw[524];
+    uint8_t enc[704];
+    int sg = cyl / 16;
+    int n, i, pos = 0;
+
+    if (sg < 0 || sg > 4)
+        return -1;
+    gcr_init();
+    kmemset(raw, 0, sizeof(raw));
+    n = spt[sg];
+    for (i = 0; i < n; i++) {
+        int sect = interleave[sg][i];
+        uint8_t sum;
+        uint8_t sidebits = (uint8_t)(((side & 1) << 5) | ((cyl >> 6) & 1));
+        int k;
+
+        pos = track_put_sync(pos, 6);
+        pos = track_put(pos, 0xD5);
+        pos = track_put(pos, 0xAA);
+        pos = track_put(pos, 0x96);
+        pos = track_put(pos, g_gcr_enc[cyl & 0x3F]);
+        pos = track_put(pos, g_gcr_enc[sect & 0x1F]);
+        pos = track_put(pos, g_gcr_enc[sidebits & 0x3F]);
+        pos = track_put(pos, g_gcr_enc[0x22]);
+        sum = (uint8_t)((cyl & 0x3F) ^ (sect & 0x1F) ^ (sidebits & 0x3F) ^ 0x22);
+        pos = track_put(pos, g_gcr_enc[sum & 0x3F]);
+        pos = track_put_slip(pos);
+
+        pos = track_put_sync(pos, 1);
+        pos = track_put(pos, 0xD5);
+        pos = track_put(pos, 0xAA);
+        pos = track_put(pos, 0xAD);
+        pos = track_put(pos, g_gcr_enc[sect & 0x1F]);
+        encode_sector_data(raw, enc);
+        for (k = 0; k < 703; k++)
+            pos = track_put(pos, enc[k]);
+        pos = track_put_slip(pos);
+        if (pos >= TRACK_CAPTURE)
+            return -1;
+    }
+    /* Pad to one physical revolution so the write does not wrap and
+     * overwrite the first sector headers. */
+    while (pos < track_nbytes(cyl))
+        pos = track_put(pos, 0xFF);
+    g_trk_len = pos;
     return 0;
 }
 
-int floppy_write(int drive, uint32_t lba, const void *buf)
+/* Copy one physical revolution out of a longer capture so a rewrite
+ * does not wrap and destroy the first headers. */
+static int extract_revolution(int cyl)
 {
-    int cyl, side, sect;
+    static uint8_t tmp[TRACK_CAPTURE];
+    int n = track_nbytes(cyl);
+    int max_start, start = -1, i;
+    uint8_t hdr[6];
+
+    if (n <= 0 || n > TRACK_CAPTURE)
+        return -1;
+    max_start = TRACK_CAPTURE - n;
+    /* A header near the end of the capture does not leave a full
+     * revolution in the buffer. Keep scanning until one fits.
+     * Only accept a repeated header near the physical track length.
+     * An earlier false match shortens the rewrite and leaves a gap. */
+    for (i = 0; i <= max_start; i++) {
+        if (decode_addr_hdr(i, TRACK_CAPTURE, hdr)) {
+            int j;
+            int expect = n;
+            start = i;
+            for (j = i + expect - 80; j + 8 < TRACK_CAPTURE &&
+                 j <= i + expect + 80; j++) {
+                uint8_t hdr2[6];
+                if (j < i + 64)
+                    continue;
+                if (!decode_addr_hdr(j, TRACK_CAPTURE, hdr2))
+                    continue;
+                if (hdr2[0] == hdr[0] && hdr2[1] == hdr[1] &&
+                    hdr2[2] == hdr[2]) {
+                    n = j - i;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (start < 0 || start + n > TRACK_CAPTURE)
+        return -1;
+    for (i = 0; i < n; i++)
+        tmp[i] = g_track_raw[start + i];
+    kmemcpy(g_track_raw, tmp, (uint32_t)n);
+    if (n < TRACK_CAPTURE)
+        kmemset(g_track_raw + n, 0, (uint32_t)(TRACK_CAPTURE - n));
+    g_trk_len = n;
+    return 0;
+}
+
+static int patch_track_sector(int want_sect, const uint8_t *buf)
+{
     uint8_t raw[524];
     uint8_t enc[704];
-    uint16_t sr;
     int i, patched = 0;
-
-    if (!floppy_present(drive) || !buf || lba >= g_fd_blk[drive].num_sectors)
-        return -1;
-    /* Blank media cannot be patched in place; fail without another capture. */
-    if (g_unreadable[drive])
-        return -1;
-    if (lba_to_chs(lba, &cyl, &side, &sect) != 0)
-        return -1;
-    iwm_select(drive);
-    iwm_enable(1);
-    if (floppy_motor_on(drive) != 0)
-        return -1;
-    if (step_to(drive, cyl) != 0) {
-        floppy_motor_off();
-        return -1;
-    }
-    iwm_sel(side);
-    floppy_track_drop();
-    gcr_init();
-    sr = irq_save();
-    iwm_data_mode();
-    if (floppy_iwm_capture(g_track_raw, TRACK_CAPTURE) != 0) {
-        irq_restore(sr);
-        floppy_mark_unreadable(drive);
-        floppy_motor_off();
-        return -1;
-    }
-    irq_restore(sr);
-    if (!track_has_valid_header(TRACK_CAPTURE)) {
-        floppy_mark_unreadable(drive);
-        floppy_motor_off();
-        return -1;
-    }
 
     kmemset(raw, 0, 12);
     kmemcpy(raw + 12, buf, 512);
     encode_sector_data(raw, enc);
 
-    for (i = 0; i + 8 < TRACK_CAPTURE; i++) {
+    for (i = 0; i + 8 < g_trk_len; i++) {
         uint8_t hdr[6];
         int ok = 1, j;
+
         if (g_track_raw[i] != 0xD5 || g_track_raw[i + 1] != 0xAA ||
             g_track_raw[i + 2] != 0x96)
             continue;
@@ -743,16 +916,17 @@ int floppy_write(int drive, uint32_t lba, const void *buf)
             if (gcr_decode_nibble(g_track_raw[i + 3 + j], &hdr[j]) != 0)
                 ok = 0;
         }
-        if (!ok || (hdr[1] & 0x1F) != (sect & 0x1F))
+        if (!ok || (hdr[1] & 0x1F) != (want_sect & 0x1F))
             continue;
-        for (j = i + 8; j + 707 < TRACK_CAPTURE && j < i + 80; j++) {
+        for (j = i + 8; j + 707 < g_trk_len && j < i + 80; j++) {
             uint8_t id;
             int k;
+
             if (g_track_raw[j] != 0xD5 || g_track_raw[j + 1] != 0xAA ||
                 g_track_raw[j + 2] != 0xAD)
                 continue;
             if (gcr_decode_nibble(g_track_raw[j + 3], &id) != 0 ||
-                (id & 0x1F) != (sect & 0x1F))
+                (id & 0x1F) != (want_sect & 0x1F))
                 break;
             for (k = 0; k < 703; k++)
                 g_track_raw[j + 4 + k] = enc[k];
@@ -762,25 +936,209 @@ int floppy_write(int drive, uint32_t lba, const void *buf)
         if (patched)
             break;
     }
-    if (!patched) {
+    return patched ? 0 : -1;
+}
+
+static int write_track_raw(void)
+{
+    int n = track_nbytes(g_trk_cyl);
+    int i;
+
+    if (n <= 0 || n > TRACK_CAPTURE)
+        n = (g_trk_len > 0) ? g_trk_len : TRACK_CAPTURE;
+    /* Always write one physical revolution. A short rewrite leaves a
+     * gap of old bytes and the next capture loses a sector. */
+    if (g_trk_len < n) {
+        for (i = g_trk_len; i < n; i++)
+            g_track_raw[i] = 0xFF;
+        g_trk_len = n;
+    } else if (g_trk_len > n) {
+        g_trk_len = n;
+    }
+    iwm_enable(1);
+    return floppy_iwm_write(g_track_raw, n);
+}
+
+static int floppy_track_flush(void)
+{
+    uint16_t sr;
+    int drive, cyl, side;
+
+    if (!g_trk_valid || !g_trk_dirty)
+        return 0;
+    drive = g_trk_drive;
+    cyl = g_trk_cyl;
+    side = g_trk_side;
+    if (drive < 0 || drive > 1)
+        return -1;
+    iwm_select(drive);
+    iwm_enable(1);
+    if (floppy_motor_on(drive) != 0)
+        return -1;
+    if (step_to(drive, cyl) != 0)
+        return -1;
+    if (iwm_wait_ready() != 0)
+        return -1;
+    if (iwm_sense_reg(SONY_WRTPRT) == 0) {
+        kprintf("floppy: fd%d is write-protected\n", drive);
         return -1;
     }
+    iwm_sel(side);
     sr = irq_save();
-    write_track_raw();
+    if (write_track_raw() != 0) {
+        irq_restore(sr);
+        kprintf("floppy: fd%d write cyl %d side %d timed out\n",
+                drive, cyl, side);
+        return -1;
+    }
     irq_restore(sr);
+    g_trk_dirty = 0;
+    /* Read the track back so a failed write cannot hide in the cache. */
+    g_trk_valid = 0;
+    iwm_sel(side);
+    if (capture_track(drive, cyl, side) != 0) {
+        kprintf("floppy: fd%d write verify cyl %d side %d failed\n",
+                drive, cyl, side);
+        return -1;
+    }
+    {
+        static const uint8_t spt[5] = { 12, 11, 10, 9, 8 };
+        int nsec = spt[cyl / 16];
+        int sect;
+        uint8_t tmp[512];
+
+        for (sect = 0; sect < nsec; sect++) {
+            if (read_sector(sect, tmp) != 0)
+                return -1;
+        }
+    }
+    return 0;
+}
+
+int floppy_write(int drive, uint32_t lba, const void *buf)
+{
+    int cyl, side, sect;
+    int have_track = 0;
+
+    if (!floppy_present(drive) || !buf || lba >= g_fd_blk[drive].num_sectors)
+        return -1;
+    if (lba_to_chs(lba, &cyl, &side, &sect) != 0)
+        return -1;
+    iwm_select(drive);
+    iwm_enable(1);
+    if (floppy_motor_on(drive) != 0) {
+        kprintf("floppy: fd%d motor failed for write\n", drive);
+        return -1;
+    }
+    if (step_to(drive, cyl) != 0) {
+        kprintf("floppy: fd%d seek %d failed for write\n", drive, cyl);
+        floppy_motor_off();
+        return -1;
+    }
+    if (iwm_wait_ready() != 0) {
+        kprintf("floppy: fd%d not ready for write\n", drive);
+        floppy_motor_off();
+        return -1;
+    }
+    iwm_sel(side);
+    gcr_init();
+
+    if (g_trk_valid && g_trk_drive == drive &&
+        g_trk_cyl == cyl && g_trk_side == side)
+        have_track = 1;
+    if (!have_track) {
+        floppy_track_drop();
+        if (g_unreadable[drive]) {
+            /* Probe already decided this disk has no Macintosh headers. */
+            if (build_mac_track(cyl, side) != 0) {
+                floppy_motor_off();
+                return -1;
+            }
+            have_track = 1;
+        } else {
+            if (capture_track(drive, cyl, side) == 0) {
+                have_track = 1;
+            } else {
+                /* Blank or unreadable media: lay down a fresh Macintosh track. */
+                if (build_mac_track(cyl, side) != 0) {
+                    floppy_motor_off();
+                    return -1;
+                }
+                have_track = 1;
+            }
+        }
+    }
+    if (have_track && patch_track_sector(sect, (const uint8_t *)buf) != 0) {
+        int nsec = 12;
+        int i;
+
+        /* Keep every sector we can still read, then rewrite the track.
+         * Rebuilding from zeros would erase the volume header on track 0. */
+        if (cyl >= 16)
+            nsec = 11;
+        if (cyl >= 32)
+            nsec = 10;
+        if (cyl >= 48)
+            nsec = 9;
+        if (cyl >= 64)
+            nsec = 8;
+        kmemset(g_saved_have, 0, sizeof(g_saved_have));
+        for (i = 0; i < nsec; i++) {
+            if (i == sect)
+                continue;
+            if (read_sector(i, g_saved_sec[i]) != 0) {
+                floppy_motor_off();
+                return -1;
+            }
+            g_saved_have[i] = 1;
+        }
+        if (build_mac_track(cyl, side) != 0) {
+            floppy_motor_off();
+            return -1;
+        }
+        for (i = 0; i < nsec; i++) {
+            if (g_saved_have[i] &&
+                patch_track_sector(i, g_saved_sec[i]) != 0) {
+                floppy_motor_off();
+                return -1;
+            }
+        }
+        if (patch_track_sector(sect, (const uint8_t *)buf) != 0) {
+            floppy_motor_off();
+            return -1;
+        }
+    } else if (!have_track) {
+        floppy_motor_off();
+        return -1;
+    }
+    if (drive >= 0 && drive < 2)
+        g_unreadable[drive] = 0;
     kmemcpy(g_sec_cache[drive], buf, 512);
     g_sec_lba[drive] = lba;
     g_trk_drive = drive;
     g_trk_cyl = cyl;
     g_trk_side = side;
     g_trk_valid = 1;
+    g_trk_dirty = 1;
     return 0;
+}
+
+int floppy_sync(void)
+{
+    int rc = floppy_track_flush();
+
+    if (g_trk_flush_err) {
+        g_trk_flush_err = 0;
+        return -1;
+    }
+    return rc;
 }
 
 int floppy_eject(int drive)
 {
     if (!floppy_drive_present(drive))
         return -1;
+    floppy_track_flush();
     iwm_select(drive);
     iwm_enable(1);
     iwm_write_reg(SONY_EJECT);

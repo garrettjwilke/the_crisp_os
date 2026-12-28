@@ -612,10 +612,20 @@ static int fat_format(blk_dev_t *dev, const char *label)
     if (total > 65535U)
         fat_secs = 64U;
 
-    for (i = 0; i < total; i++) {
-        kmemset(sec, 0, 512);
-        if (blk_write(dev, i, 1, sec) != 0)
-            return -1;
+    kmemset(sec, 0, 512);
+    if (dev->scsi_id == 0xFF) {
+        uint32_t meta = rsvd + fat_secs * 2U + root_secs;
+        if (meta > total)
+            meta = total;
+        for (i = 0; i < meta; i++) {
+            if (blk_write(dev, i, 1, sec) != 0)
+                return -1;
+        }
+    } else {
+        for (i = 0; i < total; i++) {
+            if (blk_write(dev, i, 1, sec) != 0)
+                return -1;
+        }
     }
     kmemset(sec, 0, 512);
     sec[0] = 0xEB; sec[1] = 0x3C; sec[2] = 0x90;

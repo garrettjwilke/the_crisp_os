@@ -264,12 +264,15 @@ static void do_format(void)
     snprintf(msg, sizeof(msg), "Erase %s and format it as %s?", d->name, fs);
     if (!ui_confirm("Format", msg))
         return;
+    ui_busy_begin("Formatting disk...", UI_BUSY_CRITICAL);
     unmount_dev(d->name);
     if (disk_format(d->name, fs, g_label_buf[0] ? g_label_buf : d->name) != 0) {
+        ui_busy_end();
         ui_alert("Disk Utility", "Format failed.");
         return;
     }
     disk_automount();
+    ui_busy_end();
     snprintf(g_status, sizeof(g_status), "Formatted %s as %s.", d->name, fs);
     refresh_disks();
 }

@@ -264,7 +264,7 @@ static int hfs_resolve(hfs_state_t *h, const char *rel, hfs_find_t *out)
 {
     char copy[VFS_MAX_PATH];
     char *p, *slash;
-    uint32_t parent = 1;
+    uint32_t parent = HFS_ROOT_CNID;
     hfs_find_t cur;
 
     if (!rel || rel[0] == '\0' || (rel[0] == '/' && rel[1] == '\0')) {
@@ -287,9 +287,9 @@ static int hfs_resolve(hfs_state_t *h, const char *rel, hfs_find_t *out)
         if (slash)
             *slash = '\0';
         if (p[0] && kstrcmp(p, ".") != 0) {
-            if (hfs_lookup(h, parent == 1 ? 1 : cur.cnid, p, &cur) != 0) {
-                /* root children have parent CNID 1 in the catalog key */
-                if (parent != 1 || hfs_lookup(h, HFS_ROOT_CNID, p, &cur) != 0)
+            if (hfs_lookup(h, cur.cnid, p, &cur) != 0) {
+                /* Older volumes created here stored root children under CNID 1. */
+                if (parent != HFS_ROOT_CNID || hfs_lookup(h, 1, p, &cur) != 0)
                     return -1;
             }
             hic_put(cur.cnid, parent, cur.mode, cur.size, cur.mtime, cur.ext, cur.name);
@@ -500,7 +500,7 @@ static int hfs_cat_append(hfs_state_t *h, uint32_t parent, const char *name,
     uint8_t key[40];
     uint8_t rec[102];
     uint8_t nlen = (uint8_t)kstrlen(name);
-    uint16_t ksz, rsz, recs, free_off, need, i;
+    uint16_t ksz, rsz, recs, free_off, need;
     uint32_t leaf = 1;
 
     if (nlen == 0 || nlen > 31)
@@ -540,11 +540,10 @@ static int hfs_cat_append(hfs_state_t *h, uint32_t parent, const char *name,
     kmemcpy(node + free_off + ksz, rec, rsz);
     recs++;
     put_be16(node + 10, recs);
-    /* shift offset table: new free, new rec, old recs... */
-    for (i = recs + 1; i > 0; i--)
-        put_be16(node + 512 - 2 * (i + 1), be16(node + 512 - 2 * i));
-    put_be16(node + 512 - 2, (uint16_t)(free_off + ksz + rsz));
-    put_be16(node + 512 - 2 * (recs + 1), free_off);
+    /* Keep existing record offsets. The new record is last; free space
+     * follows it. Shifting the table used to clobber record 0. */
+    put_be16(node + 512 - 2 * recs, free_off);
+    put_be16(node + 512 - 2 * (recs + 1), (uint16_t)(free_off + ksz + rsz));
     {
         uint32_t spb = h->al_blk_siz / 512U;
         uint32_t al = h->cat_start + (leaf / spb);
@@ -565,7 +564,7 @@ static int hfs_split_parent(const char *rel, uint32_t *parent, char *leaf, hfs_s
     copy[sizeof(copy) - 1] = '\0';
     slash = kstrrchr(copy, '/');
     if (!slash) {
-        *parent = 1;
+        *parent = HFS_ROOT_CNID;
         kstrncpy(leaf, copy, 31);
         leaf[31] = '\0';
         return leaf[0] ? 0 : -1;
@@ -726,10 +725,22 @@ static int hfs_format(blk_dev_t *dev, const char *label)
     if (nlen > 27)
         nlen = 27;
 
-    for (i = 0; i < total; i++) {
-        kmemset(sec, 0, 512);
-        if (blk_write(dev, i, 1, sec) != 0)
+    kmemset(sec, 0, 512);
+    if (dev->scsi_id == 0xFF) {
+        /* Boot blocks, MDB, bitmap, extents, catalog, and alternate MDB. */
+        for (i = 0; i < 16U; i++) {
+            if (blk_write(dev, i, 1, sec) != 0)
+                return -1;
+        }
+        if (blk_write(dev, total - 2U, 1, sec) != 0)
             return -1;
+        if (blk_write(dev, total - 1U, 1, sec) != 0)
+            return -1;
+    } else {
+        for (i = 0; i < total; i++) {
+            if (blk_write(dev, i, 1, sec) != 0)
+                return -1;
+        }
     }
 
     kmemset(sec, 0, 512);

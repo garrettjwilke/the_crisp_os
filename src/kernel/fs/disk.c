@@ -321,10 +321,20 @@ int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
                 break;
             }
         }
-        if (vfs_format(r->dev, r->fstype, r->label) != 0)
+        if (vfs_format(r->dev, r->fstype, r->label) != 0) {
+            kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
             return -1;
-        if (mount_media(r->dev, r->fstype) != 0)
+        }
+        if (floppy_sync() != 0) {
+            kprintf("disk: format sync %s failed\n", r->dev);
+            return -1;
+        }
+        if (mount_media(r->dev, r->fstype) != 0) {
+            kprintf("disk: format %s as %s did not remount\n",
+                    r->dev, r->fstype);
             disk_automount_all();
+            return -1;
+        }
         return 0;
     }
     case DISKCTL_VOLLIST:

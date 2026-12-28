@@ -1744,10 +1744,21 @@ static int crispfs_format(blk_dev_t *dev, const char *label)
     if (label && label[0])
         kstrncpy(sb.label, label, 31);
 
-    for (b = 0; b < total; b++) {
-        kmemset(sec, 0, 512);
-        if (blk_write(dev, b, 1, sec) != 0)
-            return -1;
+    /* A floppy write is a full GCR track rewrite. Clearing every sector
+     * would take minutes, and an empty volume only needs its metadata. */
+    kmemset(sec, 0, 512);
+    if (dev->scsi_id == 0xFF) {
+        for (b = 0; b < data; b++) {
+            if (blk_write(dev, b, 1, sec) != 0) {
+                kprintf("crispfs: floppy format write %u failed\n", b);
+                return -1;
+            }
+        }
+    } else {
+        for (b = 0; b < total; b++) {
+            if (blk_write(dev, b, 1, sec) != 0)
+                return -1;
+        }
     }
 
     kmemset(sec, 0, 512);

@@ -47,3 +47,63 @@ floppy_iwm_capture:
 	moveq	#-1,%d0
 	movem.l	(%sp)+,%d2-%d3
 	rts
+
+	| int floppy_iwm_write(const uint8_t *src, int nbytes)
+	| Writes GCR bytes with the Sony handshake. A 68000 C loop is too
+	| slow for the ~16 us byte window and underruns the IWM.
+	| Returns 0, or -1 if the controller never became ready.
+
+	.equ	Q6H, 0xDFFBFF
+	.equ	Q7L, 0xDFFDFF
+	.equ	Q7H, 0xDFFFFF
+	.equ	WRITE_POLLS, 20000
+
+	.globl	floppy_iwm_write
+floppy_iwm_write:
+	movem.l	%d2-%d3/%a2,-(%sp)
+	move.l	16(%sp),%a0		| src
+	move.l	20(%sp),%d1		| nbytes
+	ble	.Lwfail
+	lea	Q6L,%a1
+	lea	Q6H,%a2
+	| Enter write mode, then load the first byte.
+	tst.b	(%a2)
+	move.b	(%a0)+,%d0
+	ori.b	#0x80,%d0
+	move.b	%d0,Q7H
+	subq.l	#1,%d1
+	beq	.Lwdrain
+.Lwnext:
+	move.l	#WRITE_POLLS,%d3
+.Lwwait:
+	move.b	(%a1),%d2		| handshake: Q6 off, Q7 on
+	bmi.s	.Lwready
+	subq.l	#1,%d3
+	bne	.Lwwait
+	bra	.Lwfail
+.Lwready:
+	move.b	(%a0)+,%d0
+	ori.b	#0x80,%d0
+	move.b	%d0,(%a2)		| data register: Q6 on, Q7 on
+	subq.l	#1,%d1
+	bne	.Lwnext
+.Lwdrain:
+	| Let the last byte leave the shifter before dropping write mode.
+	move.l	#WRITE_POLLS,%d3
+.Lwdwait:
+	move.b	(%a1),%d2
+	bmi.s	.Lwdone
+	subq.l	#1,%d3
+	bne	.Lwdwait
+.Lwdone:
+	move.b	Q7L,%d0
+	move.b	Q6L,%d0
+	moveq	#0,%d0
+	movem.l	(%sp)+,%d2-%d3/%a2
+	rts
+.Lwfail:
+	move.b	Q7L,%d0
+	move.b	Q6L,%d0
+	moveq	#-1,%d0
+	movem.l	(%sp)+,%d2-%d3/%a2
+	rts

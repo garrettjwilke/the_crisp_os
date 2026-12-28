@@ -449,11 +449,17 @@ int vfs_format(const char *dev_name, const char *fs_type, const char *label)
     const fs_ops_t *ops = lookup_fs_ops(fs_type);
     int i;
 
-    if (!dev || !ops || !ops->format)
+    if (!dev || !ops || !ops->format) {
+        kprintf("vfs: format %s as %s rejected (dev/ops)\n",
+                dev_name ? dev_name : "?", fs_type ? fs_type : "?");
         return -1;
+    }
     for (i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].active && g_mounts[i].dev == dev)
+        if (g_mounts[i].active && g_mounts[i].dev == dev) {
+            kprintf("vfs: format %s rejected (mounted on %s)\n",
+                    dev_name, g_mounts[i].path);
             return -1;
+        }
     }
     /* crispfs is available on every drive. Other types follow media size. */
     if (kstrcmp(ops->name, "crispfs") != 0) {

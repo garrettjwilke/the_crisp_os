@@ -13,7 +13,7 @@
 
 - 800K floppies can also be formatted as HFS. 1.4 MB floppies can also be formatted as FAT12 or HFS. Larger disks can also be formatted as HFS+.
 
-- Format erases the selected disk after a confirm. Enter a volume name before formatting.
+- Format erases the selected disk after a confirm. Enter a volume name before formatting. While the disk is being written, Disk Utility shows the system app-critical busy box **Formatting disk...**.
 
 - **Mount Image** attaches a `.dsk`, `.img`, or other raw volume file as a virtual disk. Eject detaches it.
 
