@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  24
+#define CRISP_API_VERSION  25
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -415,8 +415,12 @@ typedef struct {
 #define UI_W_COLLAPSIBLE (1U << 11)
 #define UI_W_ADD_TAB     (1U << 12) /* ui_tabs_t: draw '+' button after last tab */
 #define UI_W_ADDABLE     UI_W_ADD_TAB
+#define UI_W_POPUP_UP    (1U << 13) /* ui_dropdown_t: open popup upward */
 
 #define UI_TABLE_EV_SORT     3
+#define UI_TABLE_EV_RESIZE   4
+#define UI_TABLE_EV_RESIZING 5
+#define UI_TABLE_EV_HEADER   6
 #define UI_SIDEBAR_EV_TOGGLE 2
 #define UI_SIDEBAR_EV_EJECT  5
 #define UI_SB_EJECT          1U
@@ -907,6 +911,10 @@ typedef struct {
     uint8_t            sort_desc;      /* 0 = ascending, 1 = descending */
     uint8_t            sort_desc_mask; /* bit c = 1: column c defaults to descending */
     uint8_t            sort_pad;
+    int16_t            col_w[UI_TABLE_COLS_MAX]; /* 0 = equal-width layout */
+    uint8_t            resize_on;      /* 1 while a header divider is being dragged */
+    int8_t             resize_div;     /* left column of the dragged divider */
+    int16_t            resize_x;       /* preview divider x in content coords */
 } ui_table_t;
 
 typedef struct {

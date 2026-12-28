@@ -130,12 +130,18 @@ static void do_new(void)
     set_title();
 }
 
+static const ui_file_type_t g_edit_types[] = {
+    { "Text", "text/plain", ".txt" },
+    { "Markdown", "text/markdown", ".md" }
+};
+
 static void do_open(void)
 {
     char path[512];
 
+    ui_file_browser_set_app("editor");
     path[0] = '\0';
-    if (ui_open_file(path, sizeof(path)) == 0) {
+    if (ui_open_file_types(path, sizeof(path), g_edit_types, 2) == 0) {
         if (load_path(path) != 0)
             ui_alert("Editor", "Could not open file.");
     }
@@ -145,9 +151,10 @@ static void do_saveas(void)
 {
     char path[512];
 
+    ui_file_browser_set_app("editor");
     strncpy(path, g_path[0] ? g_path : "untitled.txt", sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
-    if (ui_save_file(path, sizeof(path)) == 0) {
+    if (ui_save_file_types(path, sizeof(path), g_edit_types, 2) == 0) {
         if (save_path(path) != 0)
             ui_alert("Editor", "Could not save file.");
     }

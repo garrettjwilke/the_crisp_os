@@ -1932,15 +1932,23 @@ int main(int argc, char **argv)
                 }
                 set_status("Pasted clipboard");
             } else if (ev.key == CMD_OPEN) {
+                static const ui_file_type_t text_types[] = {
+                    { "Text", "text/plain", ".txt" }
+                };
                 char path[512];
+                ui_file_browser_set_app("crisp-gui-lab");
                 path[0] = '\0';
-                if (ui_open_file(path, sizeof(path)) == 0)
+                if (ui_open_file_types(path, sizeof(path), text_types, 1) == 0)
                     set_status(path);
             } else if (ev.key == CMD_SAVE) {
+                static const ui_file_type_t text_types[] = {
+                    { "Text", "text/plain", ".txt" }
+                };
                 char path[512];
+                ui_file_browser_set_app("crisp-gui-lab");
                 strncpy(path, "untitled.txt", sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
-                if (ui_save_file(path, sizeof(path)) == 0)
+                if (ui_save_file_types(path, sizeof(path), text_types, 1) == 0)
                     set_status(path);
             }
             continue;
@@ -2007,17 +2015,25 @@ int main(int argc, char **argv)
                 set_status(ui_confirm("Confirm", "Proceed?") ? "Confirmed" : "Cancelled");
             r.y = 52;
             if (ui_w_button_event(&r, &g_dlg_open, &ev) == 2) {
+                static const ui_file_type_t text_types[] = {
+                    { "Text", "text/plain", ".txt" }
+                };
                 char path[512];
+                ui_file_browser_set_app("crisp-gui-lab");
                 path[0] = '\0';
-                if (ui_open_file(path, sizeof(path)) == 0)
+                if (ui_open_file_types(path, sizeof(path), text_types, 1) == 0)
                     set_status(path);
             }
             r.y = 74;
             if (ui_w_button_event(&r, &g_dlg_save, &ev) == 2) {
+                static const ui_file_type_t text_types[] = {
+                    { "Text", "text/plain", ".txt" }
+                };
                 char path[512];
+                ui_file_browser_set_app("crisp-gui-lab");
                 strncpy(path, "untitled.txt", sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
-                if (ui_save_file(path, sizeof(path)) == 0)
+                if (ui_save_file_types(path, sizeof(path), text_types, 1) == 0)
                     set_status(path);
             }
             r.y = 96;

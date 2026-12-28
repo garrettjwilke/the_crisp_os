@@ -127,17 +127,29 @@ int mime_type_for_path(const char *path, char *out, size_t cap)
     const char *ext;
     if (!path || !out || cap == 0)
         return -1;
-    if (magic_type(path, out, cap) == 0)
-        return 0;
     ext = ext_of(path);
-    if (strcmp(ext, ".txt") == 0 || strcmp(ext, ".md") == 0)
+    if (strcasecmp(ext, ".txt") == 0 || strcasecmp(ext, ".md") == 0 ||
+        strcasecmp(ext, ".log") == 0 || strcasecmp(ext, ".cfg") == 0 ||
+        strcasecmp(ext, ".ini") == 0 || strcasecmp(ext, ".conf") == 0)
         snprintf(out, cap, "text/plain");
-    else if (strcmp(ext, ".sh") == 0)
+    else if (strcasecmp(ext, ".sh") == 0)
         snprintf(out, cap, "text/x-shellscript");
-    else if (strcmp(ext, ".conf") == 0)
-        snprintf(out, cap, "text/plain");
-    else if (strcmp(ext, ".epub") == 0)
+    else if (strcasecmp(ext, ".html") == 0 || strcasecmp(ext, ".htm") == 0)
+        snprintf(out, cap, "text/html");
+    else if (strcasecmp(ext, ".epub") == 0)
         snprintf(out, cap, "application/epub+zip");
+    else if (strcasecmp(ext, ".png") == 0)
+        snprintf(out, cap, "image/png");
+    else if (strcasecmp(ext, ".bmp") == 0)
+        snprintf(out, cap, "image/bmp");
+    else if (strcasecmp(ext, ".pntg") == 0)
+        snprintf(out, cap, "image/x-macpaint");
+    else if (strcasecmp(ext, ".thm") == 0)
+        snprintf(out, cap, "application/x-crisp-theme");
+    else if (strcasecmp(ext, ".pat") == 0)
+        snprintf(out, cap, "application/x-crisp-pattern");
+    else if (magic_type(path, out, cap) == 0)
+        return 0;
     else
         snprintf(out, cap, "application/octet-stream");
     return 0;

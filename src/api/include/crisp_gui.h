@@ -263,6 +263,30 @@ int      ui_open_file(char *path, int cap);
 int      ui_save_file(char *path, int cap);
 int      ui_save_file_in_dir(const char *title, const char *dir,
                              const char *ext, char *name_buf, int cap);
+
+typedef struct {
+    const char *label;
+    const char *mime;
+    const char *ext;
+} ui_file_type_t;
+
+typedef struct {
+    int      icon_view;
+    int      sort_col;
+    int      sort_desc;
+    uint8_t  col_mask;
+    int16_t  col_w[4];
+    char     last_open_dir[512];
+    char     last_save_dir[512];
+} ui_file_browser_prefs_t;
+
+int      ui_open_file_types(char *path, int cap, const ui_file_type_t *types, int ntypes);
+int      ui_save_file_types(char *path, int cap, const ui_file_type_t *types, int ntypes);
+void     ui_file_browser_set_app(const char *app);
+int      ui_file_browser_prefs_load(const char *app, ui_file_browser_prefs_t *prefs);
+int      ui_file_browser_prefs_save(const char *app, const ui_file_browser_prefs_t *prefs);
+int      ui_file_browser_last_dir(const char *app, int save, char *dir, int cap);
+int      ui_file_browser_set_last_dir(const char *app, int save, const char *dir);
 int      ui_show_hidden_files(void);
 void     ui_set_show_hidden_files(int show);
 int      ui_name_is_hidden(const char *name);

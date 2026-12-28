@@ -7,7 +7,7 @@
 - Open a book:
 `epubReader ~/Documents/book.epub`
 
-- Add a book with File > Open. The library lists only converted books that you have opened. Double-click a title to read.
+- Add a book with File > Open. The Open dialog starts in the last folder used to open a book and shows EPUB files by default. Use the type dropdown to choose All Files. The library lists only converted books that you have opened. Double-click a title to read.
 
 - Reading keys: Left/Right or Space turn pages, Up/Down scroll a line in Scroll Mode, `t` opens the table of contents, `b` bookmarks, `h` highlights the selection, `c` copies, `f` cycles fonts, `d` toggles dark mode.
 

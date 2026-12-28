@@ -959,9 +959,12 @@ static void dd_popup_rect(const gfx_rect_t *r, const ui_dropdown_t *dd, gfx_rect
     int n = dd->count > 8 ? 8 : (int)dd->count;
     if (n < 1) n = 1;
     out->x = r->x;
-    out->y = (int16_t)(r->y + r->h - 1);
     out->w = r->w;
     out->h = (int16_t)(n * 14 + 4);
+    if ((dd->flags & UI_W_POPUP_UP) && r->y >= out->h)
+        out->y = (int16_t)(r->y - out->h + 1);
+    else
+        out->y = (int16_t)(r->y + r->h - 1);
 }
 
 void ui_w_dropdown_draw(const gfx_rect_t *r, const ui_dropdown_t *dd)
@@ -1095,16 +1098,16 @@ static void widget_fast_redraw_dropdown(uint16_t win, const gfx_rect_t *r,
     if (!r || !dd)
         return;
     dd_popup_rect(r, dd, &pop);
-    dirty = pop;
-    dirty.w = (int16_t)(dirty.w + 2);
-    dirty.h = (int16_t)(dirty.h + 2);
-    if (r->y < dirty.y)
-        dirty.y = r->y;
-    dirty.h = (int16_t)((pop.y + pop.h + 2) - dirty.y);
-    if (r->x < dirty.x)
-        dirty.x = r->x;
-    if (r->x + r->w > dirty.x + dirty.w)
-        dirty.w = (int16_t)(r->x + r->w - dirty.x);
+    {
+        int x0 = pop.x < r->x ? pop.x : r->x;
+        int y0 = pop.y < r->y ? pop.y : r->y;
+        int x1 = (pop.x + pop.w + 2) > (r->x + r->w) ? (pop.x + pop.w + 2) : (r->x + r->w);
+        int y1 = (pop.y + pop.h + 2) > (r->y + r->h) ? (pop.y + pop.h + 2) : (r->y + r->h);
+        dirty.x = (int16_t)x0;
+        dirty.y = (int16_t)y0;
+        dirty.w = (int16_t)(x1 - x0);
+        dirty.h = (int16_t)(y1 - y0);
+    }
 
     if (was_open && !dd->open) {
         /* Closing uncovers whatever sat under the popup. */
@@ -1748,19 +1751,148 @@ static void table_draw_sort_arrow(int x, int y, int desc)
     }
 }
 
+#define TABLE_COL_MIN 32
+#define TABLE_DIV_GRAB 3
+
+static int table_has_widths(const ui_table_t *tb, int cols)
+{
+    int c;
+    if (!tb)
+        return 0;
+    for (c = 0; c < cols; c++) {
+        if (tb->col_w[c] > 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void table_col_widths(const gfx_rect_t *box, ui_table_t *tb, int cols, int *ws)
+{
+    int inner = box->w - 4;
+    int c, sum = 0, cw;
+
+    if (inner < cols)
+        inner = cols;
+    if (!table_has_widths(tb, cols)) {
+        cw = inner / cols;
+        if (cw < 1)
+            cw = 1;
+        for (c = 0; c < cols; c++)
+            ws[c] = (c == cols - 1) ? (inner - cw * (cols - 1)) : cw;
+        return;
+    }
+    for (c = 1; c < cols; c++) {
+        ws[c] = tb->col_w[c] > 0 ? (int)tb->col_w[c] : TABLE_COL_MIN;
+        if (ws[c] < TABLE_COL_MIN)
+            ws[c] = TABLE_COL_MIN;
+        sum += ws[c];
+    }
+    if (cols == 1) {
+        ws[0] = inner;
+        return;
+    }
+    ws[0] = inner - sum;
+    if (ws[0] < TABLE_COL_MIN) {
+        int need = TABLE_COL_MIN - ws[0];
+        ws[0] = TABLE_COL_MIN;
+        for (c = cols - 1; c >= 1 && need > 0; c--) {
+            int spare = ws[c] - TABLE_COL_MIN;
+            if (spare > need)
+                spare = need;
+            ws[c] -= spare;
+            need -= spare;
+        }
+    }
+}
+
+static int table_col_at(const gfx_rect_t *box, const int *ws, int cols, int x)
+{
+    int c, cx = box->x + 2;
+    for (c = 0; c < cols; c++) {
+        if (x < cx + ws[c] || c == cols - 1)
+            return c;
+        cx += ws[c];
+    }
+    return cols - 1;
+}
+
+static int table_div_at(const gfx_rect_t *box, const int *ws, int cols, int x)
+{
+    int c, cx = box->x + 2;
+    if (cols < 2)
+        return -1;
+    for (c = 0; c < cols - 1; c++) {
+        int dx;
+        cx += ws[c];
+        dx = x - cx;
+        if (dx < 0)
+            dx = -dx;
+        if (dx <= TABLE_DIV_GRAB)
+            return c;
+    }
+    return -1;
+}
+
+static int table_div_x(const gfx_rect_t *box, const int *ws, int div)
+{
+    int c, cx = box->x + 2;
+    for (c = 0; c <= div; c++)
+        cx += ws[c];
+    return cx;
+}
+
+static void table_show_resize_line(uint16_t win, const gfx_rect_t *box, int x)
+{
+    gfx_rect_t line;
+    line.x = (int16_t)x;
+    line.y = box->y;
+    line.w = 1;
+    line.h = box->h;
+    ui_outline_show((int)win, &line);
+}
+
+static void table_apply_resize(ui_table_t *tb, const gfx_rect_t *box, int cols, int preview_x)
+{
+    int ws[UI_TABLE_COLS_MAX];
+    int div = tb->resize_div;
+    int left, pair_w, new_w, i;
+
+    table_col_widths(box, tb, cols, ws);
+    if (div < 0 || div >= cols - 1)
+        return;
+    left = box->x + 2;
+    for (i = 0; i < div; i++)
+        left += ws[i];
+    pair_w = ws[div] + ws[div + 1];
+    new_w = preview_x - left;
+    if (new_w < TABLE_COL_MIN)
+        new_w = TABLE_COL_MIN;
+    if (new_w > pair_w - TABLE_COL_MIN)
+        new_w = pair_w - TABLE_COL_MIN;
+    if (new_w < TABLE_COL_MIN)
+        new_w = TABLE_COL_MIN;
+    ws[div] = new_w;
+    ws[div + 1] = pair_w - new_w;
+    if (ws[div + 1] < TABLE_COL_MIN)
+        ws[div + 1] = TABLE_COL_MIN;
+    for (i = 0; i < cols; i++)
+        tb->col_w[i] = (int16_t)ws[i];
+}
+
 static void table_draw_rows(const gfx_rect_t *inner, ui_table_t *tb, int rh,
-                            int cols, int cw, int y0, int y1)
+                            int cols, const int *ws, int y0, int y1)
 {
     int fh = body_font_h();
     int i, c, y;
 
-    if (!inner || !tb || inner->w <= 0 || inner->h <= 0)
+    if (!inner || !tb || !ws || inner->w <= 0 || inner->h <= 0)
         return;
     if (gfx_push_clip(inner) != 0)
         return;
     y = inner->y;
     for (i = (int)tb->sb.pos; i < (int)tb->rows && y < inner->y + inner->h; i++, y += rh) {
         int sel = (i == (int)tb->selected);
+        int cx = inner->x;
         if (y + rh <= y0 || y >= y1)
             continue;
         if (sel)
@@ -1769,11 +1901,19 @@ static void table_draw_rows(const gfx_rect_t *inner, ui_table_t *tb, int rh,
             gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_WHITE);
         for (c = 0; c < cols; c++) {
             const char *cell = 0;
+            gfx_rect_t clip;
             if (tb->cells)
                 cell = tb->cells[i * tb->cols + c];
-            if (cell)
-                draw_body(inner->x + 2 + c * cw, y + (rh - fh) / 2, cell, -1,
+            clip.x = (int16_t)cx;
+            clip.y = (int16_t)y;
+            clip.w = (int16_t)(ws[c] - 2);
+            clip.h = (int16_t)rh;
+            if (cell && clip.w > 0 && gfx_push_clip(&clip) == 0) {
+                draw_body(cx + 2, y + (rh - fh) / 2, cell, -1,
                           sel ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL);
+                gfx_pop_clip();
+            }
+            cx += ws[c];
         }
     }
     gfx_pop_clip();
@@ -1782,7 +1922,8 @@ static void table_draw_rows(const gfx_rect_t *inner, ui_table_t *tb, int rh,
 void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
 {
     gfx_rect_t box, sb, inner;
-    int rh, hh, c, cols, cw;
+    int rh, hh, c, cols, cx;
+    int ws[UI_TABLE_COLS_MAX];
     int fh = body_font_h();
     int sortable;
 
@@ -1792,16 +1933,16 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
     cols = tb->cols;
     if (cols < 1) cols = 1;
     if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
-    cw = (box.w - 4) / cols;
+    table_col_widths(&box, tb, cols, ws);
     sortable = (tb->flags & UI_W_SORTABLE) != 0;
 
     gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
     if (hh) {
         gfx_fill_rect(box.x + 1, box.y + 1, box.w - 2, hh - 1, GFX_PAT_WHITE);
         gfx_hline(box.x, box.y + hh, box.w);
+        cx = box.x + 2;
         for (c = 0; c < cols; c++) {
-            int cx = box.x + 2 + c * cw;
-            int col_w = (c == cols - 1) ? (box.x + box.w - 1 - cx) : cw;
+            int col_w = ws[c];
             int is_sort = (sortable && tb->sort_col == (int8_t)c);
             gfx_rect_t hclip;
             if (c > 0)
@@ -1824,6 +1965,7 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
             }
             if (is_sort)
                 gfx_hline(cx - (c > 0 ? 0 : 1), box.y + hh - 1, col_w + (c > 0 ? 0 : 1));
+            cx += col_w;
         }
     }
 
@@ -1831,7 +1973,7 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
     inner.y = (int16_t)(box.y + 2 + hh);
     inner.w = (int16_t)(box.w - 4);
     inner.h = (int16_t)(box.h - 4 - hh);
-    table_draw_rows(&inner, tb, rh, cols, cw, inner.y, inner.y + inner.h);
+    table_draw_rows(&inner, tb, rh, cols, ws, inner.y, inner.y + inner.h);
     ui_draw_scrollbar(&sb, &tb->sb);
     if ((tb->flags & UI_W_FOCUSED) && !(tb->flags & UI_W_DISABLED))
         ui_w_focus_ring(r);
@@ -1840,11 +1982,50 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
 static int table_event_impl(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
 {
     gfx_rect_t box, sb;
-    int rh, hh, cols, cw;
+    int rh, hh, cols;
+    int ws[UI_TABLE_COLS_MAX];
+    int custom;
 
     if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
         return 0;
     table_geom(r, tb, &box, &sb, &rh, &hh);
+    cols = tb->cols;
+    if (cols < 1) cols = 1;
+    if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
+    table_col_widths(&box, tb, cols, ws);
+    custom = table_has_widths(tb, cols);
+
+    if (tb->resize_on) {
+        if (ev->type == UI_EV_MOUSE_MOVE || ev->type == UI_EV_MOUSE_DOWN) {
+            int div = tb->resize_div;
+            int left = box.x + 2;
+            int i, pair_w, min_x, max_x, x;
+            for (i = 0; i < div; i++)
+                left += ws[i];
+            pair_w = (div >= 0 && div < cols - 1) ? (ws[div] + ws[div + 1]) : (TABLE_COL_MIN * 2);
+            min_x = left + TABLE_COL_MIN;
+            max_x = left + pair_w - TABLE_COL_MIN;
+            if (max_x < min_x)
+                max_x = min_x;
+            x = ev->x;
+            if (x < min_x) x = min_x;
+            if (x > max_x) x = max_x;
+            tb->resize_x = (int16_t)x;
+            table_show_resize_line(ev->win, &box, x);
+            ui_set_cursor(UI_CURSOR_RESIZE_H);
+            return UI_TABLE_EV_RESIZING;
+        }
+        if (ev->type == UI_EV_MOUSE_UP) {
+            ui_outline_hide();
+            table_apply_resize(tb, &box, cols, tb->resize_x);
+            tb->resize_on = 0;
+            tb->resize_div = -1;
+            ui_capture_release();
+            return UI_TABLE_EV_RESIZE;
+        }
+        return UI_TABLE_EV_RESIZING;
+    }
+
     if (ui_scrollbar_event(&sb, &tb->sb, ev))
         return 1;
     if (ev->type == UI_EV_MOUSE_WHEEL && pt_in(r, ev->x, ev->y)) {
@@ -1861,21 +2042,28 @@ static int table_event_impl(const gfx_rect_t *r, ui_table_t *tb, const ui_event_
             tb->sb.pos = tb->sb.content - tb->sb.viewport;
         return 1;
     }
-    cols = tb->cols;
-    if (cols < 1) cols = 1;
-    if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
-    cw = (box.w - 4) / cols;
-
-    if (hh && (tb->flags & UI_W_SORTABLE) && pt_in(&box, ev->x, ev->y) &&
-        ev->y < box.y + hh) {
+    if (hh && pt_in(&box, ev->x, ev->y) && ev->y < box.y + hh) {
+        int div = custom ? table_div_at(&box, ws, cols, ev->x) : -1;
+        if (ev->type == UI_EV_CONTEXT)
+            return UI_TABLE_EV_HEADER;
         if (ev->type == UI_EV_MOUSE_MOVE) {
-            ui_set_cursor(UI_CURSOR_HAND);
+            if (div >= 0)
+                ui_set_cursor(UI_CURSOR_RESIZE_H);
+            else if (tb->flags & UI_W_SORTABLE)
+                ui_set_cursor(UI_CURSOR_HAND);
             return 0;
         }
-        if (ev->type == UI_EV_MOUSE_DOWN && cw > 0) {
-            int col = ((int)ev->x - (box.x + 2)) / cw;
-            if (col < 0) col = 0;
-            if (col >= cols) col = cols - 1;
+        if (ev->type == UI_EV_MOUSE_DOWN && div >= 0) {
+            tb->resize_on = 1;
+            tb->resize_div = (int8_t)div;
+            tb->resize_x = (int16_t)table_div_x(&box, ws, div);
+            ui_capture_set((int)ev->win);
+            table_show_resize_line(ev->win, &box, tb->resize_x);
+            ui_set_cursor(UI_CURSOR_RESIZE_H);
+            return UI_TABLE_EV_RESIZING;
+        }
+        if (ev->type == UI_EV_MOUSE_DOWN && (tb->flags & UI_W_SORTABLE)) {
+            int col = table_col_at(&box, ws, cols, ev->x);
             if (tb->sort_col == (int8_t)col) {
                 tb->sort_desc = tb->sort_desc ? 0 : 1;
             } else {
@@ -1914,7 +2102,8 @@ static void widget_fast_redraw_table(uint16_t win, const gfx_rect_t *r, ui_table
                                      int32_t old_pos, int16_t old_sel)
 {
     gfx_rect_t box, sb, inner, strip;
-    int rh, hh, cols, cw, drows, dy, ady;
+    int rh, hh, cols, drows, dy, ady;
+    int ws[UI_TABLE_COLS_MAX];
     int y0, y1;
 
     if (!r || !tb || r->w < UI_SCROLLBAR_W + 16 || r->h < 24)
@@ -1926,7 +2115,7 @@ static void widget_fast_redraw_table(uint16_t win, const gfx_rect_t *r, ui_table
     cols = tb->cols;
     if (cols < 1) cols = 1;
     if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
-    cw = (box.w - 4) / cols;
+    table_col_widths(&box, tb, cols, ws);
     inner.x = (int16_t)(box.x + 2);
     inner.y = (int16_t)(box.y + 2 + hh);
     inner.w = (int16_t)(box.w - 4);
@@ -1952,9 +2141,9 @@ static void widget_fast_redraw_table(uint16_t win, const gfx_rect_t *r, ui_table
             y0 = inner.y;
         if (y1 > inner.y + inner.h)
             y1 = inner.y + inner.h;
-        table_draw_rows(&inner, tb, rh, cols, cw, y0, y1);
+        table_draw_rows(&inner, tb, rh, cols, ws, y0, y1);
         if (inner.h > rh)
-            table_draw_rows(&inner, tb, rh, cols, cw, inner.y + inner.h - rh,
+            table_draw_rows(&inner, tb, rh, cols, ws, inner.y + inner.h - rh,
                             inner.y + inner.h);
         ui_draw_scrollbar(&sb, &tb->sb);
         if ((tb->flags & UI_W_FOCUSED) && !(tb->flags & UI_W_DISABLED))
@@ -1971,6 +2160,8 @@ int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
     int16_t old_sel = tb ? tb->selected : -1;
     int rc = table_event_impl(r, tb, ev);
 
+    if (rc == UI_TABLE_EV_RESIZING || rc == UI_TABLE_EV_HEADER)
+        return rc;
     if (rc && ev)
         widget_fast_redraw_table(ev->win, r, tb, old_pos, old_sel);
     return rc;

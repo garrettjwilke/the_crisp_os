@@ -67,11 +67,12 @@ typedef struct {
     int sort_col;
     int sort_desc;
     uint8_t col_mask;
+    int16_t col_w[FCOL_COUNT];
     ui_table_t table;
     const char *tbl_headers[UI_TABLE_COLS_MAX];
     uint8_t tbl_col_ids[UI_TABLE_COLS_MAX];
     const char *tbl_cells[FILES_MAX * UI_TABLE_COLS_MAX];
-    char tbl_name[FILES_MAX][28];
+    char tbl_name[FILES_MAX][64];
     char tbl_type[FILES_MAX][12];
     char tbl_size[FILES_MAX][16];
     char tbl_date[FILES_MAX][16];
@@ -107,6 +108,7 @@ static int g_pref_icon_view = 1;
 static int g_pref_sort_col = FCOL_NAME;
 static int g_pref_sort_desc = 0;
 static uint8_t g_pref_col_mask = FCOL_MASK_ALL;
+static int16_t g_pref_col_w[FCOL_COUNT] = { 160, 64, 56, 72 };
 
 #define g_win (W->win)
 #define g_menus_init (W->menus_init)
@@ -120,6 +122,7 @@ static uint8_t g_pref_col_mask = FCOL_MASK_ALL;
 #define g_sort_col (W->sort_col)
 #define g_sort_desc (W->sort_desc)
 #define g_col_mask (W->col_mask)
+#define g_col_w (W->col_w)
 #define g_table (W->table)
 #define g_tbl_headers (W->tbl_headers)
 #define g_tbl_col_ids (W->tbl_col_ids)
@@ -185,7 +188,11 @@ enum {
     CMD_NEW_WIN,
     CMD_NEW_FOLDER,
     CMD_PROPS,
-    CMD_EJECT
+    CMD_EJECT,
+    CMD_COL_NAME,
+    CMD_COL_TYPE,
+    CMD_COL_SIZE,
+    CMD_COL_DATE
 };
 
 static ui_menu_item_t g_file_items[] = {
@@ -245,6 +252,13 @@ static ui_menu_item_t g_ctx_vol[] = {
     { CMD_PROPS, 0, "Properties", 0, 0, 0, 0 }
 };
 
+static ui_menu_item_t g_ctx_cols[] = {
+    { CMD_COL_NAME, UI_MI_CHECKED | UI_MI_DISABLED, "Name", 0, 0, 0, 0 },
+    { CMD_COL_TYPE, 0, "Type", 0, 0, 0, 0 },
+    { CMD_COL_SIZE, 0, "Size", 0, 0, 0, 0 },
+    { CMD_COL_DATE, 0, "Date", 0, 0, 0, 0 }
+};
+
 static void trash_dir(char *out, size_t cap)
 {
     char data[512];
@@ -298,12 +312,35 @@ static void fit_icon_label(char *out, size_t cap, const char *name, int max_w);
 
 static void files_prefs_load(void)
 {
-    char path[128], val[32];
+    char path[128], fb_path[160], val[32];
+    struct stat st;
 
     g_pref_icon_view = 1;
     g_pref_sort_col = FCOL_NAME;
     g_pref_sort_desc = 0;
     g_pref_col_mask = FCOL_MASK_ALL;
+    g_pref_col_w[FCOL_NAME] = 160;
+    g_pref_col_w[FCOL_TYPE] = 64;
+    g_pref_col_w[FCOL_SIZE] = 56;
+    g_pref_col_w[FCOL_DATE] = 72;
+
+    if (crisp_config_app_path("files", "filebrowser", fb_path, sizeof(fb_path)) == 0 &&
+        stat(fb_path, &st) == 0) {
+        ui_file_browser_prefs_t fb;
+        if (ui_file_browser_prefs_load("files", &fb) == 0) {
+            g_pref_icon_view = fb.icon_view ? 1 : 0;
+            if (fb.sort_col >= FCOL_NAME && fb.sort_col < FCOL_COUNT)
+                g_pref_sort_col = fb.sort_col;
+            g_pref_sort_desc = fb.sort_desc ? 1 : 0;
+            g_pref_col_mask = (uint8_t)((fb.col_mask & FCOL_MASK_ALL) | FCOL_BIT_NAME);
+            memcpy(g_pref_col_w, fb.col_w, sizeof(g_pref_col_w));
+            if (!(g_pref_col_mask & (uint8_t)(1U << g_pref_sort_col))) {
+                g_pref_sort_col = FCOL_NAME;
+                g_pref_sort_desc = 0;
+            }
+            return;
+        }
+    }
 
     if (crisp_config_app_path("files", "prefs", path, sizeof(path)) != 0)
         return;
@@ -320,6 +357,14 @@ static void files_prefs_load(void)
         int m = atoi(val);
         g_pref_col_mask = (uint8_t)((m & FCOL_MASK_ALL) | FCOL_BIT_NAME);
     }
+    if (crisp_config_get(path, "colw_name", val, sizeof(val)) == 0 && val[0])
+        g_pref_col_w[FCOL_NAME] = (int16_t)atoi(val);
+    if (crisp_config_get(path, "colw_type", val, sizeof(val)) == 0 && val[0])
+        g_pref_col_w[FCOL_TYPE] = (int16_t)atoi(val);
+    if (crisp_config_get(path, "colw_size", val, sizeof(val)) == 0 && val[0])
+        g_pref_col_w[FCOL_SIZE] = (int16_t)atoi(val);
+    if (crisp_config_get(path, "colw_date", val, sizeof(val)) == 0 && val[0])
+        g_pref_col_w[FCOL_DATE] = (int16_t)atoi(val);
     if (!(g_pref_col_mask & (uint8_t)(1U << g_pref_sort_col))) {
         g_pref_sort_col = FCOL_NAME;
         g_pref_sort_desc = 0;
@@ -332,6 +377,7 @@ static void files_apply_prefs(files_win_t *fw)
     fw->sort_col = g_pref_sort_col;
     fw->sort_desc = g_pref_sort_desc;
     fw->col_mask = g_pref_col_mask;
+    memcpy(fw->col_w, g_pref_col_w, sizeof(fw->col_w));
     fw->last_table_w = 260;
     fw->drag_idx = -1;
     fw->sb_drag = -1;
@@ -339,21 +385,38 @@ static void files_apply_prefs(files_win_t *fw)
 
 static void files_prefs_save(void)
 {
-    char path[128], body[128];
+    char path[128], body[256];
+    ui_file_browser_prefs_t fb;
 
-    if (crisp_config_app_path("files", "prefs", path, sizeof(path)) != 0)
-        return;
     g_pref_icon_view = g_icon_view;
     g_pref_sort_col = g_sort_col;
     g_pref_sort_desc = g_sort_desc;
     g_pref_col_mask = g_col_mask;
+    memcpy(g_pref_col_w, g_col_w, sizeof(g_pref_col_w));
+
+    ui_file_browser_prefs_load("files", &fb);
+    fb.icon_view = g_icon_view ? 1 : 0;
+    fb.sort_col = g_sort_col;
+    fb.sort_desc = g_sort_desc ? 1 : 0;
+    fb.col_mask = (uint8_t)(g_col_mask | FCOL_BIT_NAME);
+    memcpy(fb.col_w, g_col_w, sizeof(fb.col_w));
+    ui_file_browser_prefs_save("files", &fb);
+
+    if (crisp_config_app_path("files", "prefs", path, sizeof(path)) != 0)
+        return;
     snprintf(body, sizeof(body),
              "view=%d\n"
              "sort_col=%d\n"
              "sort_desc=%d\n"
-             "cols=%u\n",
+             "cols=%u\n"
+             "colw_name=%d\n"
+             "colw_type=%d\n"
+             "colw_size=%d\n"
+             "colw_date=%d\n",
              g_icon_view ? 1 : 0, g_sort_col, g_sort_desc ? 1 : 0,
-             (unsigned)(g_col_mask | FCOL_BIT_NAME));
+             (unsigned)(g_col_mask | FCOL_BIT_NAME),
+             (int)g_col_w[FCOL_NAME], (int)g_col_w[FCOL_TYPE],
+             (int)g_col_w[FCOL_SIZE], (int)g_col_w[FCOL_DATE]);
     crisp_config_write(path, body);
 }
 
@@ -514,9 +577,25 @@ static void rebuild_table(int table_w)
             break;
         }
     }
-    col_w = (g_last_table_w - SB_W - 4) / (ncols > 0 ? ncols : 1);
-    if (col_w < 32)
-        col_w = 32;
+    {
+        int used = 0;
+        for (c = 0; c < ncols; c++) {
+            uint8_t cid = g_tbl_col_ids[c];
+            int w = g_col_w[cid] > 0 ? g_col_w[cid] : 32;
+            if (w < 32)
+                w = 32;
+            g_table.col_w[c] = (int16_t)w;
+            if (c > 0)
+                used += w;
+        }
+        col_w = (g_last_table_w - SB_W - 4) - used;
+        if (col_w < 32)
+            col_w = 32;
+        if (ncols > 0)
+            g_table.col_w[0] = (int16_t)col_w;
+        for (c = ncols; c < UI_TABLE_COLS_MAX; c++)
+            g_table.col_w[c] = 0;
+    }
 
     for (i = 0; i < g_nents; i++) {
         fit_icon_label(g_tbl_name[i], sizeof(g_tbl_name[0]), g_ents[i].name, col_w - 6);
@@ -547,6 +626,50 @@ static void rebuild_table(int table_w)
     g_table.selected = (int16_t)(g_sel >= 0 && g_sel < g_nents ? g_sel : -1);
     if (g_table.sb.pos > g_nents)
         g_table.sb.pos = 0;
+}
+
+static void files_fast_redraw_table(const gfx_rect_t *table_r)
+{
+    if (!table_r)
+        return;
+    if (ui_win_begin_scroll(g_win) == 0) {
+        ui_w_table_draw(table_r, &g_table);
+        ui_win_end_draw();
+    } else {
+        ui_win_invalidate(g_win, table_r);
+    }
+}
+
+static void files_store_table_widths(void)
+{
+    int c;
+    for (c = 0; c < g_table.cols && c < UI_TABLE_COLS_MAX; c++) {
+        uint8_t cid = g_tbl_col_ids[c];
+        if (cid < FCOL_COUNT && g_table.col_w[c] > 0)
+            g_col_w[cid] = g_table.col_w[c];
+    }
+}
+
+static void files_apply_col_mask(void)
+{
+    g_col_mask |= FCOL_BIT_NAME;
+    if (!(g_col_mask & (uint8_t)(1U << g_sort_col))) {
+        g_sort_col = FCOL_NAME;
+        g_sort_desc = 0;
+    }
+    files_prefs_save();
+    sort_entries();
+    rebuild_table(g_last_table_w);
+    refresh_menus();
+    publish_panel_opts();
+}
+
+static void files_refresh_col_menu(void)
+{
+    g_ctx_cols[0].flags = UI_MI_CHECKED | UI_MI_DISABLED;
+    g_ctx_cols[1].flags = (g_col_mask & FCOL_BIT_TYPE) ? UI_MI_CHECKED : 0;
+    g_ctx_cols[2].flags = (g_col_mask & FCOL_BIT_SIZE) ? UI_MI_CHECKED : 0;
+    g_ctx_cols[3].flags = (g_col_mask & FCOL_BIT_DATE) ? UI_MI_CHECKED : 0;
 }
 
 static void fill_breadcrumb(void)
@@ -1781,6 +1904,7 @@ static void files_settings_modal(void)
     }
 
     ui_win_destroy(mw);
+    files_prefs_save();
     ui_win_invalidate(g_win, 0);
 }
 
@@ -1833,6 +1957,15 @@ static void handle_menu(uint16_t id)
         files_show_props();
     } else if (id == CMD_EJECT) {
         files_eject_selected_vol();
+    } else if (id == CMD_COL_TYPE) {
+        g_col_mask ^= FCOL_BIT_TYPE;
+        files_apply_col_mask();
+    } else if (id == CMD_COL_SIZE) {
+        g_col_mask ^= FCOL_BIT_SIZE;
+        files_apply_col_mask();
+    } else if (id == CMD_COL_DATE) {
+        g_col_mask ^= FCOL_BIT_DATE;
+        files_apply_col_mask();
     }
 }
 
@@ -1887,6 +2020,12 @@ static void files_context(int x, int y)
             ui_win_set_context_menu(g_win, g_ctx_vol, 3);
             ui_win_popup_context(g_win, (int16_t)x, (int16_t)y);
         }
+        return;
+    }
+    if (!g_icon_view && gfx_rect_contains(&list_box, x, y) && y < list_box.y + 16) {
+        files_refresh_col_menu();
+        ui_win_set_context_menu(g_win, g_ctx_cols, 4);
+        ui_win_popup_context(g_win, (int16_t)x, (int16_t)y);
         return;
     }
     hit = hit_entry(&list, x, y);
@@ -2182,7 +2321,22 @@ int main(int argc, char **argv)
             handle_menu(ev.key);
             if (W && W->used) {
                 refresh_menus();
-                ui_win_invalidate(g_win, 0);
+                if (ev.key == CMD_COL_TYPE || ev.key == CMD_COL_SIZE ||
+                    ev.key == CMD_COL_DATE) {
+                    gfx_rect_t c2, br2, bc2, side2, list_box2, list2, sb2, table_r;
+                    if (ui_win_content(g_win, &c2) == 0) {
+                        layout(&c2, &br2, &bc2, &side2, &list_box2, &list2, &sb2);
+                        table_r.x = list_box2.x;
+                        table_r.y = list_box2.y;
+                        table_r.w = (int16_t)(sb2.x + sb2.w - list_box2.x);
+                        table_r.h = list_box2.h;
+                        files_fast_redraw_table(&table_r);
+                    } else {
+                        ui_win_invalidate(g_win, 0);
+                    }
+                } else {
+                    ui_win_invalidate(g_win, 0);
+                }
             }
             continue;
         }
@@ -2368,6 +2522,17 @@ int main(int argc, char **argv)
                 int16_t old_sel = g_table.selected;
 
                 tr = ui_w_table_event(&table_r, &g_table, &ev);
+                if (tr == UI_TABLE_EV_RESIZING)
+                    continue;
+                if (tr == UI_TABLE_EV_RESIZE) {
+                    files_store_table_widths();
+                    files_prefs_save();
+                    rebuild_table(table_r.w);
+                    files_fast_redraw_table(&table_r);
+                    continue;
+                }
+                if (tr == UI_TABLE_EV_HEADER)
+                    continue;
                 if (tr == UI_TABLE_EV_SORT) {
                     if (g_table.sort_col >= 0 && g_table.sort_col < g_table.cols)
                         g_sort_col = g_tbl_col_ids[g_table.sort_col];

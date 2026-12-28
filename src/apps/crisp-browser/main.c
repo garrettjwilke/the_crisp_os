@@ -946,8 +946,15 @@ static void handle_cmd(int cmd)
     case CMD_OPEN_FILE: {
         char path[256];
         path[0] = '\0';
-        if (ui_open_file(path, sizeof(path)) == 0 && path[0])
-            browser_navigate(path, 1, 0);
+        {
+            static const ui_file_type_t page_types[] = {
+                { "Web pages", "text/html", ".html" },
+                { "Text", "text/plain", ".txt" }
+            };
+            ui_file_browser_set_app("crisp-browser");
+            if (ui_open_file_types(path, sizeof(path), page_types, 2) == 0 && path[0])
+                browser_navigate(path, 1, 0);
+        }
         break;
     }
     case CMD_SAVE_SITE:

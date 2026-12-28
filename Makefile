@@ -435,7 +435,7 @@ $(OBJROOT)/src/api/xdg_libc.o: src/api/xdg_libc.c src/api/include/crisp_xdg.h | 
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gui.h src/api/include/crisp_config.h src/api/include/crisp_xdg.h src/api/include/crisp_disk.h | $(OBJROOT)
+$(OBJROOT)/src/api/dialog_libc.o: src/api/dialog_libc.c src/api/include/crisp_gui.h src/api/include/crisp_config.h src/api/include/crisp_xdg.h src/api/include/crisp_disk.h src/api/crisp_user.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 

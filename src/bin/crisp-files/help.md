@@ -21,7 +21,7 @@
 
 - The sidebar lists Home, Root, inserted floppies, attached disk images, extra mounted disks, and Trash. System disks such as the OS, home, apps, and wiki volumes stay hidden. Volume names come from the disk label when the filesystem provides one. Click a place to open it. Click and drag a removable volume onto Trash to eject it. An eject glyph on a removable volume unmounts it. Right-click a volume for Open, Eject, and Properties. A folder with more than 128 items shows an alert after the listing is truncated. Multi-item copy or move shows a progress dialog, and a failure shows an alert.
 
-- Right-click a file for Open, Copy, Cut, Rename, Move to Trash, and Properties. Right-click empty folder space for New Folder, Paste, Select All, and Properties.
+- Right-click a file for Open, Copy, Cut, Rename, Move to Trash, and Properties. Right-click empty folder space for New Folder, Paste, Select All, and Properties. In list view, drag a column header edge to resize it; a dithered line shows the new edge until you release the mouse. Right-click a column title to show or hide Type, Size, and Date. Name stays visible. Files remembers the enabled columns and their widths.
 
 - Readable disks include crispfs, HFS, HFS+, FAT12, FAT16, and FAT32. Extra volumes mount under `/media`.
 

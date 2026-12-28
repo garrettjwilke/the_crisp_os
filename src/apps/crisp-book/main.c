@@ -1581,11 +1581,16 @@ static void handle_menu(uint16_t id)
     char path[PATH_CAP];
 
     switch (id) {
-    case CMD_OPEN:
+    case CMD_OPEN: {
+        static const ui_file_type_t book_types[] = {
+            { "EPUB books", "application/epub+zip", ".epub" }
+        };
+        ui_file_browser_set_app("epubReader");
         path[0] = '\0';
-        if (ui_open_file(path, sizeof(path)) == 0)
+        if (ui_open_file_types(path, sizeof(path), book_types, 1) == 0)
             open_book(path);
         break;
+    }
     case CMD_LIBRARY:
         if (g_is_true_fs)
             set_max_state(0);
