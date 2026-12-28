@@ -44,32 +44,11 @@ static const ui_menu_t g_menus[] = {
 static int g_win;
 static ui_textview_t g_tv;
 static char g_buf[EDIT_CAP];
-static char g_path[512];
-static int g_dirty;
-static char g_title[40];
-
-static void set_title(void)
-{
-    const char *nm = "Untitled";
-    const char *slash;
-
-    if (g_path[0]) {
-        slash = strrchr(g_path, '/');
-        nm = slash ? slash + 1 : g_path;
-    }
-    snprintf(g_title, sizeof(g_title), "%s%s", g_dirty ? "*" : "", nm);
-    if (g_win > 0) {
-        ui_win_set_title(g_win, g_title);
-        ui_win_set_unsaved(g_win, g_dirty);
-    }
-}
+static ui_doc_t g_doc;
 
 static void mark_dirty(void)
 {
-    if (!g_dirty) {
-        g_dirty = 1;
-        set_title();
-    }
+    ui_doc_set_dirty(&g_doc, 1);
 }
 
 static int load_path(const char *path)
@@ -90,10 +69,8 @@ static int load_path(const char *path)
     g_tv.cursor = 0;
     g_tv.sel = 0;
     g_tv.scroll_y = 0;
-    strncpy(g_path, path, sizeof(g_path) - 1);
-    g_path[sizeof(g_path) - 1] = '\0';
-    g_dirty = 0;
-    set_title();
+    ui_doc_set_path(&g_doc, path);
+    ui_doc_set_dirty(&g_doc, 0);
     return 0;
 }
 
@@ -111,23 +88,27 @@ static int save_path(const char *path)
         return -1;
     }
     close(fd);
-    strncpy(g_path, path, sizeof(g_path) - 1);
-    g_path[sizeof(g_path) - 1] = '\0';
-    g_dirty = 0;
-    set_title();
+    ui_doc_set_path(&g_doc, path);
+    ui_doc_set_dirty(&g_doc, 0);
     return 0;
 }
 
-static void do_new(void)
+static void reset_buffer(void)
 {
     g_buf[0] = '\0';
     g_tv.len = 0;
     g_tv.cursor = 0;
     g_tv.sel = 0;
     g_tv.scroll_y = 0;
-    g_path[0] = '\0';
-    g_dirty = 0;
-    set_title();
+    ui_doc_set_path(&g_doc, 0);
+    ui_doc_set_dirty(&g_doc, 0);
+}
+
+static void do_new(void)
+{
+    if (!ui_doc_can_discard(&g_doc, "creating a new file"))
+        return;
+    reset_buffer();
 }
 
 static const ui_file_type_t g_edit_types[] = {
@@ -139,6 +120,8 @@ static void do_open(void)
 {
     char path[512];
 
+    if (!ui_doc_can_discard(&g_doc, "opening another file"))
+        return;
     ui_file_browser_set_app("editor");
     path[0] = '\0';
     if (ui_open_file_types(path, sizeof(path), g_edit_types, 2) == 0) {
@@ -147,25 +130,38 @@ static void do_open(void)
     }
 }
 
-static void do_saveas(void)
+static int do_saveas(void)
 {
     char path[512];
 
     ui_file_browser_set_app("editor");
-    strncpy(path, g_path[0] ? g_path : "untitled.txt", sizeof(path) - 1);
+    strncpy(path, g_doc.path[0] ? g_doc.path : "untitled.txt", sizeof(path) - 1);
     path[sizeof(path) - 1] = '\0';
     if (ui_save_file_types(path, sizeof(path), g_edit_types, 2) == 0) {
-        if (save_path(path) != 0)
+        if (save_path(path) != 0) {
             ui_alert("Editor", "Could not save file.");
+            return -1;
+        }
+        return 0;
     }
+    return -1;
 }
 
-static void do_save(void)
+static int do_save(void)
 {
-    if (!g_path[0])
-        do_saveas();
-    else if (save_path(g_path) != 0)
+    if (!g_doc.path[0])
+        return do_saveas();
+    if (save_path(g_doc.path) != 0) {
         ui_alert("Editor", "Could not save file.");
+        return -1;
+    }
+    return 0;
+}
+
+static int editor_save_cb(void *ctx)
+{
+    (void)ctx;
+    return do_save();
 }
 
 static void clip_sel(int cut)
@@ -289,7 +285,8 @@ int main(int argc, char **argv)
     g_tv.flags = UI_W_FOCUSED;
     g_tv.caret_on = 1;
     g_buf[0] = '\0';
-    do_new();
+    ui_doc_init(&g_doc, 0, "Untitled", editor_save_cb, 0);
+    reset_buffer();
 
     if (argc > 1 && argv[1] && argv[1][0] == '/')
         load_path(argv[1]);
@@ -308,7 +305,7 @@ int main(int argc, char **argv)
     d.h = 240;
     d.min_w = 220;
     d.min_h = 140;
-    d.title = g_title;
+    d.title = g_doc.title;
     ui_win_geom_restore(&d, "editor");
     g_win = ui_win_create(&d);
     if (g_win < 0) {
@@ -321,36 +318,40 @@ int main(int argc, char **argv)
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
     ui_win_set_menu(g_win, g_menus, 2, 0);
     ui_win_menu_show(g_win, 1);
-    set_title();
+    ui_doc_set_win(&g_doc, g_win);
     draw();
 
     for (;;) {
         if (ui_wait_event(&ev) <= 0)
             continue;
-        if (ev.type == UI_EV_CLOSE)
-            break;
-        if (ev.type == UI_EV_MENU) {
-            if (ev.key == CMD_CLOSE)
+        if (ev.type == UI_EV_CLOSE) {
+            if (ui_doc_can_discard(&g_doc, "closing"))
                 break;
+            draw();
+            continue;
+        }
+        if (ev.type == UI_EV_MENU) {
+            if (ev.key == CMD_CLOSE) {
+                if (ui_doc_can_discard(&g_doc, "closing"))
+                    break;
+                draw();
+                continue;
+            }
             handle_menu(ev.key);
             draw();
             continue;
         }
         if (ev.type == UI_EV_OPEN) {
-            if (ui_app_open_arg(open_arg, (int)sizeof(open_arg)) > 0)
-                load_path(open_arg);
+            if (ui_app_open_arg(open_arg, (int)sizeof(open_arg)) > 0) {
+                if (ui_doc_can_discard(&g_doc, "opening another file"))
+                    load_path(open_arg);
+            }
             draw();
             continue;
         }
         if (ev.type == UI_EV_POWER_REQ) {
-            if (g_dirty) {
-                const char *msg = (ev.key == UI_POWER_REBOOT)
-                    ? "Save changes before rebooting?"
-                    : "Save changes before shutting down?";
-                if (ui_confirm_ex("Unsaved Changes", msg, "Save", "Cancel"))
-                    do_save();
-                draw();
-            }
+            ui_doc_handle_power(&g_doc, ev.key);
+            draw();
             continue;
         }
         if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
@@ -370,7 +371,9 @@ int main(int argc, char **argv)
                     (before_sel != before_cur && ev.type == UI_EV_KEY &&
                      !(ev.mods & (UI_MOD_CMD | UI_MOD_CTRL)) &&
                      ((ev.key >= 32 && ev.key < 127) ||
-                      ev.key == UI_KEY_ENTER || ev.key == UI_KEY_TAB)))
+                      ev.key == UI_KEY_ENTER || ev.key == '\n' ||
+                      ev.key == '\r' || ev.key == UI_KEY_TAB ||
+                      ev.key == '\t')))
                     mark_dirty();
                 continue;
             }

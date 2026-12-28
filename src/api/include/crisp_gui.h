@@ -259,6 +259,34 @@ int      ui_confirm_ex(const char *title, const char *msg,
                        const char *ok_label, const char *cancel_label);
 int      ui_sys_confirm(const char *title, const char *msg,
                         const char *ok_label, const char *cancel_label);
+
+#define UI_SAVE_CANCEL  0
+#define UI_SAVE_YES     1
+#define UI_SAVE_DISCARD 2
+
+int      ui_confirm_save(const char *doc_name, const char *action);
+
+typedef int (*ui_doc_save_fn)(void *ctx);
+
+typedef struct {
+    int            win;
+    int            dirty;
+    char           path[512];
+    char           untitled[32];
+    char           title[48];
+    ui_doc_save_fn save_fn;
+    void          *save_ctx;
+} ui_doc_t;
+
+void        ui_doc_init(ui_doc_t *doc, int win, const char *untitled,
+                        ui_doc_save_fn save_fn, void *save_ctx);
+void        ui_doc_set_win(ui_doc_t *doc, int win);
+void        ui_doc_set_path(ui_doc_t *doc, const char *path);
+void        ui_doc_set_dirty(ui_doc_t *doc, int dirty);
+void        ui_doc_sync_title(ui_doc_t *doc);
+const char *ui_doc_name(const ui_doc_t *doc);
+int         ui_doc_can_discard(ui_doc_t *doc, const char *action);
+int         ui_doc_handle_power(ui_doc_t *doc, uint16_t power_action);
 int      ui_open_file(char *path, int cap);
 int      ui_save_file(char *path, int cap);
 int      ui_save_file_in_dir(const char *title, const char *dir,

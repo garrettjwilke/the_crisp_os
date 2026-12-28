@@ -564,6 +564,245 @@ int ui_sys_confirm(const char *title, const char *msg,
     return dlg_run(title, msg, 1, 1, ok_label, cancel_label);
 }
 
+static void dlg_btns3(const gfx_rect_t *c, gfx_rect_t *discard,
+                      gfx_rect_t *cancel, gfx_rect_t *save,
+                      const char *discard_label, const char *cancel_label,
+                      const char *save_label)
+{
+    gfx_rect_t rem = *c;
+    gfx_rect_t row;
+
+    dlg_inset(&rem, 2);
+    row = gfx_rect_split_bottom(&rem, 18, 0);
+    *save = gfx_rect_split_right(&row, dlg_btn_w(save_label), 6);
+    *cancel = gfx_rect_split_right(&row, dlg_btn_w(cancel_label), 8);
+    *discard = gfx_rect_split_left(&row, dlg_btn_w(discard_label), 0);
+}
+
+int ui_confirm_save(const char *doc_name, const char *action)
+{
+    ui_win_desc_t d;
+    ui_event_t ev;
+    int win;
+    int result = UI_SAVE_CANCEL;
+    int dw, dh, inner, lines, fh;
+    gfx_rect_t wa;
+    ui_button_t saveb;
+    ui_button_t cab;
+    ui_button_t discb;
+    char msg[192];
+    const char *nm = (doc_name && doc_name[0]) ? doc_name : "Untitled";
+    const char *act = (action && action[0]) ? action : "closing";
+
+    snprintf(msg, sizeof(msg), "Save changes to \"%s\" before %s?", nm, act);
+
+    memset(&saveb, 0, sizeof(saveb));
+    saveb.label = "Save";
+    saveb.flags = UI_W_DEFAULT;
+    memset(&cab, 0, sizeof(cab));
+    cab.label = "Cancel";
+    cab.flags = UI_W_CANCEL;
+    memset(&discb, 0, sizeof(discb));
+    discb.label = "Don't Save";
+
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_MODAL;
+    d.title = "Unsaved Changes";
+    ui_get_work_area(&wa);
+    dw = 340;
+    if (wa.w > 0 && dw > wa.w - 16)
+        dw = wa.w - 16;
+    if (dw < 260)
+        dw = 260;
+    fh = gfx_font_height();
+    if (fh < 8)
+        fh = 9;
+    inner = dw - 28;
+    if (inner < 120)
+        inner = 120;
+    lines = dlg_msg_lines(msg, inner);
+    dh = 64 + lines * (fh + 1);
+    if (dh < 110)
+        dh = 110;
+    if (wa.h > 0 && dh > wa.h - 16)
+        dh = wa.h - 16;
+    dlg_center(&d, dw, dh);
+    win = ui_win_create(&d);
+    if (win < 0)
+        return UI_SAVE_CANCEL;
+    ui_win_set_overflow(win, UI_OVERFLOW_CLIP);
+    crisp_beep();
+
+    for (;;) {
+        if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win) {
+            result = UI_SAVE_CANCEL;
+            break;
+        }
+        if (ev.type == UI_EV_KEY && ev.win == (uint16_t)win) {
+            if (dlg_key_enter(ev.key)) {
+                result = UI_SAVE_YES;
+                break;
+            }
+            if (ev.key == UI_KEY_ESC) {
+                result = UI_SAVE_CANCEL;
+                break;
+            }
+            if ((ev.mods & UI_MOD_CMD) && (ev.key == 'd' || ev.key == 'D')) {
+                result = UI_SAVE_DISCARD;
+                break;
+            }
+        }
+        if ((ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_UP) &&
+            ev.win == (uint16_t)win) {
+            gfx_rect_t c, disc, cancel, save;
+            if (ui_win_content(win, &c) == 0) {
+                dlg_btns3(&c, &disc, &cancel, &save,
+                          discb.label, cab.label, saveb.label);
+                if (ui_w_button_event(&save, &saveb, &ev) == 2) {
+                    result = UI_SAVE_YES;
+                    break;
+                }
+                if (ui_w_button_event(&cancel, &cab, &ev) == 2) {
+                    result = UI_SAVE_CANCEL;
+                    break;
+                }
+                if (ui_w_button_event(&disc, &discb, &ev) == 2) {
+                    result = UI_SAVE_DISCARD;
+                    break;
+                }
+            }
+        }
+        if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
+            gfx_rect_t c, disc, cancel, save;
+            if (ui_win_content(win, &c) == 0) {
+                do {
+                    gfx_rect_t rem = c;
+                    dlg_btns3(&c, &disc, &cancel, &save,
+                              discb.label, cab.label, saveb.label);
+                    dlg_inset(&rem, 2);
+                    gfx_rect_split_bottom(&rem, 18, 6);
+                    dlg_draw_msg(&rem, msg);
+                    ui_w_button_draw(&disc, &discb);
+                    ui_w_button_draw(&cancel, &cab);
+                    ui_w_button_draw(&save, &saveb);
+                } while (ui_win_more_draw(win));
+            }
+            ui_win_end_draw();
+        }
+    }
+    ui_win_destroy(win);
+    return result;
+}
+
+const char *ui_doc_name(const ui_doc_t *doc)
+{
+    const char *slash;
+
+    if (!doc)
+        return "Untitled";
+    if (doc->path[0]) {
+        slash = strrchr(doc->path, '/');
+        return slash ? slash + 1 : doc->path;
+    }
+    return doc->untitled[0] ? doc->untitled : "Untitled";
+}
+
+void ui_doc_sync_title(ui_doc_t *doc)
+{
+    const char *nm;
+
+    if (!doc)
+        return;
+    nm = ui_doc_name(doc);
+    snprintf(doc->title, sizeof(doc->title), "%s%s", doc->dirty ? "*" : "", nm);
+    if (doc->win > 0) {
+        ui_win_set_title(doc->win, doc->title);
+        ui_win_set_unsaved(doc->win, doc->dirty ? 1 : 0);
+    }
+}
+
+void ui_doc_init(ui_doc_t *doc, int win, const char *untitled,
+                 ui_doc_save_fn save_fn, void *save_ctx)
+{
+    if (!doc)
+        return;
+    memset(doc, 0, sizeof(*doc));
+    doc->win = win;
+    strncpy(doc->untitled, (untitled && untitled[0]) ? untitled : "Untitled",
+            sizeof(doc->untitled) - 1);
+    doc->untitled[sizeof(doc->untitled) - 1] = '\0';
+    doc->save_fn = save_fn;
+    doc->save_ctx = save_ctx;
+    ui_doc_sync_title(doc);
+}
+
+void ui_doc_set_win(ui_doc_t *doc, int win)
+{
+    if (!doc)
+        return;
+    doc->win = win;
+    ui_doc_sync_title(doc);
+}
+
+void ui_doc_set_path(ui_doc_t *doc, const char *path)
+{
+    if (!doc)
+        return;
+    if (path && path[0]) {
+        strncpy(doc->path, path, sizeof(doc->path) - 1);
+        doc->path[sizeof(doc->path) - 1] = '\0';
+    } else {
+        doc->path[0] = '\0';
+    }
+    ui_doc_sync_title(doc);
+}
+
+void ui_doc_set_dirty(ui_doc_t *doc, int dirty)
+{
+    int nd = dirty ? 1 : 0;
+
+    if (!doc)
+        return;
+    if (doc->dirty != nd) {
+        doc->dirty = nd;
+        ui_doc_sync_title(doc);
+    }
+}
+
+int ui_doc_can_discard(ui_doc_t *doc, const char *action)
+{
+    int rc;
+
+    if (!doc || !doc->dirty)
+        return 1;
+    rc = ui_confirm_save(ui_doc_name(doc), action);
+    if (rc == UI_SAVE_DISCARD)
+        return 1;
+    if (rc == UI_SAVE_YES && doc->save_fn)
+        return doc->save_fn(doc->save_ctx) == 0 ? 1 : 0;
+    return 0;
+}
+
+int ui_doc_handle_power(ui_doc_t *doc, uint16_t power_action)
+{
+    const char *act;
+    int rc;
+
+    if (!doc || !doc->dirty)
+        return 1;
+    act = (power_action == UI_POWER_REBOOT) ? "rebooting" : "shutting down";
+    rc = ui_confirm_save(ui_doc_name(doc), act);
+    if (rc == UI_SAVE_DISCARD) {
+        ui_doc_set_dirty(doc, 0);
+        return 1;
+    }
+    if (rc == UI_SAVE_YES && doc->save_fn)
+        return doc->save_fn(doc->save_ctx) == 0 ? 1 : 0;
+    return 0;
+}
+
 static void dlg_join(char *out, int cap, const char *dir, const char *name)
 {
     if (!dir || !dir[0] || strcmp(dir, "/") == 0)
