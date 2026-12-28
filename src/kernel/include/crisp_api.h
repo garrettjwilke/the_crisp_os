@@ -194,6 +194,8 @@
 #define API_UI_TOAST_EX         179
 #define API_UI_SET_THIN_TITLE   180
 #define API_UI_WIN_POPUP_CTX    181
+#define API_UI_IDLE_QUERY       182
+#define API_GFX_XOR_SEGS        183
 
 /* Toast click actions for ui_toast_ex() */
 #define UI_TOAST_ACT_NONE   0U
@@ -348,6 +350,7 @@ typedef struct {
 #define UI_WF_START_MAXIMIZED (1UL << 22) /* create already maximized; stripped before first paint */
 #define UI_WF_START_FULLSCREEN (1UL << 23) /* create already fullscreen; stripped before first paint */
 #define UI_WF_HUD             (1UL << 24) /* always-on-top desktop chrome */
+#define UI_WF_BLANK_CURSOR    (1UL << 25) /* hide the pointer while this window exists */
 
 #define UI_EV_NONE         0
 #define UI_EV_REDRAW       1
@@ -723,6 +726,19 @@ typedef struct {
     int16_t        h;
     uint16_t       mode;     /* GFX_BLIT_* */
 } gfx_bitblt_req_t;
+
+typedef struct {
+    int16_t x0;
+    int16_t y0;
+    int16_t x1;
+    int16_t y1;
+} gfx_seg_t;
+
+typedef struct {
+    uint32_t idle_ms;
+    uint8_t  busy;
+    uint8_t  pad[3];
+} ui_idle_info_t;
 
 struct gfx_icon {
     uint16_t       w;

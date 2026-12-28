@@ -4,7 +4,9 @@
 - Open Settings from the desktop dock or:
 `settings`
 
-- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Sound, Network.
+- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Screensaver, Sound, Network.
+
+- Screensaver: choose how long the machine sits idle before the screen blanks. Never leaves the desktop up. The list is Checkerboard, Flashing Bars, Bouncing Ball, and Lightspeed. Checkerboard is the default. Each saver has its own speed and size settings. **Preview** runs the selected saver until a key or click. The choice is saved with the other desktop preferences.
 
 - Date & Time: each hour, minute, second, year, month, and day field is labeled. Click a field and type the value, or use + and −. Up and Down also change the focused field, and Tab moves to the next one. **Set Time** applies the edit. The clock starts on 12-hour time. Choose a 12-hour or 24-hour display, and pick the date format from the Date drop-down. The Status Panel clock uses those choices. Click the clock in the panel to open this page.
 

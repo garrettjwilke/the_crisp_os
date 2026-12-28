@@ -203,6 +203,11 @@ int gfx_invert_rect(const gfx_rect_t *r)
     return (int)api_call1(API_GFX_INVERT, (uint32_t)(uintptr_t)r);
 }
 
+int gfx_xor_segs(const gfx_seg_t *segs, int n)
+{
+    return (int)api_call2(API_GFX_XOR_SEGS, (uint32_t)(uintptr_t)segs, (uint32_t)n);
+}
+
 int gfx_box(const gfx_rect_t *r, uint32_t style, uint32_t fill)
 {
     return (int)api_call3(API_GFX_BOX, (uint32_t)(uintptr_t)r, style, fill);
@@ -423,6 +428,11 @@ int ui_capture_release(void)
 int ui_timer_set(int win, uint16_t id, uint32_t ms)
 {
     return (int)api_call3(API_UI_TIMER_SET, (uint32_t)win, (uint32_t)id, ms);
+}
+
+void ui_idle_query(ui_idle_info_t *out)
+{
+    api_call1(API_UI_IDLE_QUERY, (uint32_t)(uintptr_t)out);
 }
 
 int ui_timer_cancel(int win, uint16_t id)

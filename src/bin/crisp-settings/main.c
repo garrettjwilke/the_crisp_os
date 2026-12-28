@@ -7,6 +7,7 @@
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
+#include <crisp_saver.h>
 #include <crisp_help.h>
 #include <gen_icons.h>
 #include <stdio.h>
@@ -24,6 +25,7 @@ enum {
     PG_USER,
     PG_TIME,
     PG_MOUSE,
+    PG_SAVER,
     PG_SOUND,
     PG_NET,
     PG_COUNT
@@ -37,6 +39,7 @@ static const ui_sidebar_item_t g_items[] = {
     { "User", 0, 0 },
     { "Date & Time", 0, 0 },
     { "Mouse", 0, 0 },
+    { "Screensaver", 0, 0 },
     { "Sound", 0, 0 },
     { "Network", 0, 0 }
 };
@@ -98,6 +101,108 @@ static const char *const g_date_fmt_labs[] = {
 };
 static ui_dropdown_t g_date_dd;
 static int g_date_dd_hold;
+
+static const char *const g_delay_items[] = {
+    "Never", "1 minute", "2 minutes", "5 minutes", "10 minutes", "30 minutes"
+};
+static const int g_delay_secs[] = { 0, 60, 120, 300, 600, 1800 };
+static ui_dropdown_t g_delay_dd;
+static int g_delay_dd_hold;
+static ui_list_t g_saver_list;
+static const char *g_saver_names[CRISP_SAVER_COUNT];
+static crisp_saver_host_t g_preview;
+
+static int delay_index(int secs)
+{
+    int i, best = 3, best_d = 1000000;
+    for (i = 0; i < 6; i++) {
+        int d = secs - g_delay_secs[i];
+        if (d < 0)
+            d = -d;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static void saver_ui_init(void)
+{
+    int i, n, sel;
+    n = crisp_saver_count();
+    if (n > CRISP_SAVER_COUNT)
+        n = CRISP_SAVER_COUNT;
+    for (i = 0; i < n; i++)
+        g_saver_names[i] = crisp_saver_get(i)->name;
+    sel = crisp_saver_find(g_prefs.saver_id);
+    if (sel < 0)
+        sel = 0;
+    memset(&g_saver_list, 0, sizeof(g_saver_list));
+    g_saver_list.items = (const char *const *)g_saver_names;
+    g_saver_list.count = (int16_t)n;
+    g_saver_list.selected = (int16_t)sel;
+    g_saver_list.row_h = 14;
+    g_saver_list.sb.step = 1;
+    g_saver_list.sb.viewport = (int32_t)n;
+    g_saver_list.sb.content = (int32_t)n;
+    memset(&g_delay_dd, 0, sizeof(g_delay_dd));
+    g_delay_dd.items = g_delay_items;
+    g_delay_dd.count = 6;
+    g_delay_dd.selected = (int16_t)delay_index(g_prefs.saver_delay);
+    crisp_saver_host_init(&g_preview);
+}
+
+static int saver_delay_y(const gfx_rect_t *page)
+{
+    return page->y + 4 + (int)g_m.header_font_h + 4;
+}
+
+static void saver_delay_geom(const gfx_rect_t *page, gfx_rect_t *r)
+{
+    r->x = (int16_t)(page->x + 48);
+    r->y = (int16_t)saver_delay_y(page);
+    r->w = (int16_t)(page->w - 52);
+    if (r->w < 40)
+        r->w = 40;
+    r->h = 16;
+}
+
+static void saver_list_geom(const gfx_rect_t *page, gfx_rect_t *r)
+{
+    r->x = page->x;
+    r->y = (int16_t)(saver_delay_y(page) + 22);
+    r->w = page->w;
+    r->h = (int16_t)(14 * CRISP_SAVER_COUNT + 2);
+}
+
+static int saver_param_y(const gfx_rect_t *page)
+{
+    gfx_rect_t lr;
+    saver_list_geom(page, &lr);
+    return lr.y + lr.h + 6;
+}
+
+static void saver_step_geom(const gfx_rect_t *page, int i, gfx_rect_t *minus, gfx_rect_t *plus)
+{
+    int y = saver_param_y(page) + i * 18;
+    minus->x = (int16_t)(page->x + page->w - 78);
+    minus->y = (int16_t)y;
+    minus->w = 22;
+    minus->h = 14;
+    plus->x = (int16_t)(page->x + page->w - 22);
+    plus->y = minus->y;
+    plus->w = 22;
+    plus->h = 14;
+}
+
+static void saver_preview_geom(const gfx_rect_t *page, gfx_rect_t *r)
+{
+    r->x = page->x;
+    r->y = (int16_t)(saver_param_y(page) + CRISP_SAVER_PARAMS * 18 + 4);
+    r->w = 72;
+    r->h = g_m.button_h;
+}
 
 #define THEME_LIST_H 48
 
@@ -872,6 +977,35 @@ static void draw_page(const gfx_rect_t *page)
             y += 18;
         }
         break;
+    case PG_SAVER: {
+        const crisp_saver_def_t *def;
+        int sel = g_saver_list.selected;
+        gfx_rect_t lr;
+        gfx_draw_header(page->x, page->y + 4, "Screensaver");
+        gfx_draw_text(page->x, saver_delay_y(page) + 2, "Delay:");
+        saver_delay_geom(page, &r);
+        g_delay_dd.selected = (int16_t)delay_index(g_prefs.saver_delay);
+        ui_w_dropdown_draw(&r, &g_delay_dd);
+        saver_list_geom(page, &lr);
+        ui_w_list_draw(&lr, &g_saver_list);
+        if (sel < 0 || sel >= crisp_saver_count())
+            sel = 0;
+        def = crisp_saver_get(sel);
+        for (i = 0; i < def->nparams && i < CRISP_SAVER_PARAMS; i++) {
+            gfx_rect_t minus, plus;
+            char num[8];
+            int py = saver_param_y(page) + i * 18;
+            saver_step_geom(page, i, &minus, &plus);
+            gfx_draw_text(page->x, py + 2, def->param[i].name);
+            ui_draw_button(&minus, "-", 0);
+            snprintf(num, sizeof(num), "%d", g_prefs.saver_param[sel][i]);
+            gfx_draw_text(minus.x + 26, py + 2, num);
+            ui_draw_button(&plus, "+", 0);
+        }
+        saver_preview_geom(page, &r);
+        ui_draw_button(&r, "Preview", 0);
+        break;
+    }
     case PG_SOUND:
         gfx_draw_header(page->x, page->y + y, "Sound");
         y += g_m.header_font_h + 8;
@@ -909,6 +1043,11 @@ static void draw(void)
             time_date_dd_geom(&page, &dd);
             ui_w_dropdown_draw_popup(&dd, &g_date_dd);
         }
+        if (g_sb.selected == PG_SAVER && g_delay_dd.open) {
+            gfx_rect_t dd;
+            saver_delay_geom(&page, &dd);
+            ui_w_dropdown_draw_popup(&dd, &g_delay_dd);
+        }
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
 }
@@ -934,6 +1073,11 @@ static void settings_fast_page(void)
             gfx_rect_t dd;
             time_date_dd_geom(&page, &dd);
             ui_w_dropdown_draw_popup(&dd, &g_date_dd);
+        }
+        if (g_sb.selected == PG_SAVER && g_delay_dd.open) {
+            gfx_rect_t dd;
+            saver_delay_geom(&page, &dd);
+            ui_w_dropdown_draw_popup(&dd, &g_delay_dd);
         }
         ui_win_end_draw();
     } else {
@@ -1269,6 +1413,40 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             return 1;
         }
         return 0;
+    case PG_SAVER: {
+        const crisp_saver_def_t *def;
+        int sel = g_saver_list.selected;
+        gfx_rect_t preview;
+        if (sel < 0 || sel >= crisp_saver_count())
+            sel = 0;
+        def = crisp_saver_get(sel);
+        for (i = 0; i < def->nparams && i < CRISP_SAVER_PARAMS; i++) {
+            gfx_rect_t minus, plus;
+            int v = g_prefs.saver_param[sel][i];
+            saver_step_geom(page, i, &minus, &plus);
+            if (gfx_rect_contains(&minus, x, y))
+                v--;
+            else if (gfx_rect_contains(&plus, x, y))
+                v++;
+            else
+                continue;
+            if (v < def->param[i].min)
+                v = def->param[i].min;
+            if (v > def->param[i].max)
+                v = def->param[i].max;
+            if (v != g_prefs.saver_param[sel][i]) {
+                g_prefs.saver_param[sel][i] = v;
+                save_prefs();
+            }
+            return 1;
+        }
+        saver_preview_geom(page, &preview);
+        if (gfx_rect_contains(&preview, x, y)) {
+            crisp_saver_host_start(&g_preview, sel, g_prefs.saver_param[sel], 1);
+            return 0;
+        }
+        return 0;
+    }
     case PG_TIME: {
         int col2 = page->x + page->w / 2;
         int y0;
@@ -1354,6 +1532,8 @@ static void select_page_by_name(const char *name)
         g_sb.selected = PG_TIME;
     else if (strcmp(name, "mouse") == 0)
         g_sb.selected = PG_MOUSE;
+    else if (strcmp(name, "saver") == 0 || strcmp(name, "screensaver") == 0)
+        g_sb.selected = PG_SAVER;
     else if (strcmp(name, "sound") == 0)
         g_sb.selected = PG_SOUND;
     else {
@@ -1385,6 +1565,7 @@ int main(int argc, char **argv)
     load_user();
     settings_net_init();
     ext_pages_init();
+    saver_ui_init();
     now = time(NULL);
     if (localtime(&now))
         g_tm = *localtime(&now);
@@ -1452,6 +1633,14 @@ int main(int argc, char **argv)
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
             continue;
+        if (ev.type == UI_EV_REDRAW && crisp_saver_host_active(&g_preview)) {
+            crisp_saver_host_event(&g_preview, &ev);
+            draw();
+            crisp_saver_host_event(&g_preview, &ev);
+            continue;
+        }
+        if (crisp_saver_host_event(&g_preview, &ev))
+            continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)g_win)
             break;
         if (ev.type == UI_EV_MENU && ev.key == CMD_CLOSE)
@@ -1484,6 +1673,8 @@ int main(int argc, char **argv)
             g_time_focus = -1;
             g_date_dd.open = 0;
             g_date_dd_hold = 0;
+            g_delay_dd.open = 0;
+            g_delay_dd_hold = 0;
             ui_win_invalidate(g_win, 0);
             continue;
         }
@@ -1507,6 +1698,41 @@ int main(int argc, char **argv)
                 /* Closing uncovers the page under the popup. */
                 if (!g_date_dd.open)
                     settings_fast_page();
+                continue;
+            }
+        }
+        if (g_sb.selected == PG_SAVER) {
+            gfx_rect_t dd, lr;
+            int16_t before = g_delay_dd.selected;
+            int16_t old_sel = g_saver_list.selected;
+            saver_delay_geom(&page, &dd);
+            if (g_delay_dd_hold && ev.type == UI_EV_MOUSE_UP) {
+                g_delay_dd_hold = 0;
+                continue;
+            }
+            if (ui_w_dropdown_event(&dd, &g_delay_dd, &ev)) {
+                if (g_delay_dd.selected != before &&
+                    g_delay_dd.selected >= 0 && g_delay_dd.selected < 6) {
+                    g_prefs.saver_delay = g_delay_secs[g_delay_dd.selected];
+                    save_prefs();
+                }
+                if (ev.type == UI_EV_MOUSE_DOWN)
+                    g_delay_dd_hold = 1;
+                if (!g_delay_dd.open)
+                    settings_fast_page();
+                continue;
+            }
+            saver_list_geom(&page, &lr);
+            if (ui_w_list_event(&lr, &g_saver_list, &ev)) {
+                if (g_saver_list.selected != old_sel &&
+                    g_saver_list.selected >= 0 &&
+                    g_saver_list.selected < crisp_saver_count()) {
+                    const crisp_saver_def_t *def = crisp_saver_get(g_saver_list.selected);
+                    strncpy(g_prefs.saver_id, def->id, sizeof(g_prefs.saver_id) - 1);
+                    g_prefs.saver_id[sizeof(g_prefs.saver_id) - 1] = '\0';
+                    save_prefs();
+                }
+                settings_fast_page();
                 continue;
             }
         }

@@ -457,7 +457,7 @@ $(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OB
 # ---- Base OS binaries (src/bin/<name>/ -> HD00:/bin) ----
 
 .SECONDEXPANSION:
-$(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/bin/$$*/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/bin/$$*/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/saver/*.c) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/bin $(OBJROOT)/src/bin/$*
 	@set -e; \
 	objs=""; \
@@ -466,6 +466,19 @@ $(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/
 		$(CC) $(APP_CFLAGS) $(if $(filter crisp-desktop,$*),$(if $(filter 1,$(DEBUG)),,-Os)) -c $$s -o $$o; \
 		objs="$$objs $$o"; \
 	done; \
+	if [ "$*" = "crisp-desktop" ] || [ "$*" = "crisp-settings" ]; then \
+		mkdir -p $(OBJROOT)/src/api/saver; \
+		for s in src/api/saver/*.c; do \
+			o=$(OBJROOT)/src/api/saver/$$(basename $$s .c).o; \
+			$(CC) $(APP_CFLAGS) $(if $(filter 1,$(DEBUG)),,-Os) -c $$s -o $$o; \
+			objs="$$objs $$o"; \
+		done; \
+	fi; \
+	if [ "$*" = "crisp-settings" ]; then \
+		o=$(OBJROOT)/src/bin/crisp-settings/saver_host.o; \
+		$(CC) $(APP_CFLAGS) $(if $(filter 1,$(DEBUG)),,-Os) -c src/bin/crisp-desktop/saver_host.c -o $$o; \
+		objs="$$objs $$o"; \
+	fi; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
 		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
 		-o $(OBJROOT)/src/bin/$*/$*.elf

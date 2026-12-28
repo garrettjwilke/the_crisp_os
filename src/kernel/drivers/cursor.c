@@ -30,6 +30,7 @@ static int      g_app_set;
 static int      g_wm_owned;
 static int      g_busy_override;
 static int      g_auto_busy_override;
+static int      g_blank;
 
 static void cursor_origin(int16_t *x, int16_t *y);
 
@@ -83,6 +84,8 @@ static void cursor_move_to(int16_t x, int16_t y)
 {
     fb_cursor_op_t op;
 
+    if (g_blank)
+        return;
     if (!g_shown) {
         save_under(x, y);
         blit_cursor(x, y);
@@ -109,6 +112,8 @@ static void cursor_restamp(void)
     int16_t x, y;
 
     cursor_origin(&x, &y);
+    if (g_blank)
+        return;
     if (!g_shown) {
         save_under(x, y);
         blit_cursor(x, y);
@@ -182,6 +187,7 @@ void cursor_init(void)
     g_wm_owned = 0;
     g_busy_override = 0;
     g_auto_busy_override = 0;
+    g_blank = 0;
     kmemset(g_save, 0, sizeof(g_save));
     cursor_cache_all();
 }
@@ -200,7 +206,7 @@ void cursor_show(void)
 {
     uint16_t sr = irq_save();
     int16_t x, y;
-    if (!g_want || g_lock || g_shown) {
+    if (!g_want || g_lock || g_shown || g_blank) {
         irq_restore(sr);
         return;
     }
@@ -264,7 +270,7 @@ void cursor_unshield(int shielded)
 void cursor_repair(void)
 {
     uint16_t sr = irq_save();
-    if (g_want && !g_lock && !g_shown)
+    if (g_want && !g_lock && !g_shown && !g_blank)
         cursor_show();
     irq_restore(sr);
 }
@@ -298,7 +304,7 @@ void cursor_present_show(void)
     uint16_t sr = irq_save();
     int16_t x, y;
 
-    if (!g_want || g_lock || g_shown) {
+    if (!g_want || g_lock || g_shown || g_blank) {
         irq_restore(sr);
         return;
     }
@@ -309,10 +315,34 @@ void cursor_present_show(void)
     irq_restore(sr);
 }
 
+void cursor_set_blank(int on)
+{
+    uint16_t sr = irq_save();
+    int want = on ? 1 : 0;
+    if (g_blank == want) {
+        irq_restore(sr);
+        return;
+    }
+    g_blank = want;
+    if (g_blank) {
+        if (g_shown) {
+            restore_under();
+            g_shown = 0;
+        }
+    } else if (g_want && !g_lock && !g_shown) {
+        int16_t x, y;
+        cursor_origin(&x, &y);
+        save_under(x, y);
+        blit_cursor(x, y);
+        g_shown = 1;
+    }
+    irq_restore(sr);
+}
+
 void cursor_vbl(void)
 {
     uint16_t sr = irq_save();
-    if (!g_want || g_lock) {
+    if (!g_want || g_lock || g_blank) {
         irq_restore(sr);
         return;
     }

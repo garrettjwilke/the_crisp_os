@@ -22,6 +22,7 @@
 #include "syscall.h"
 #include <crisp_disk.h>
 #include <crisp_config.h>
+#include <crisp_saver.h>
 
 extern int32_t sys_call1(uint32_t num, uint32_t a1);
 extern int32_t sys_call2(uint32_t num, uint32_t a1, uint32_t a2);
@@ -735,6 +736,46 @@ static void sync_panel_hotkey(void)
         ui_hotkey_register((uint16_t)g_panel_hotkey_reg, UI_MOD_CMD);
 }
 
+static crisp_saver_host_t g_saver;
+
+static int saver_index(void)
+{
+    int idx = crisp_saver_find(g_prefs.saver_id);
+    if (idx < 0 || idx >= CRISP_SAVER_COUNT)
+        idx = 0;
+    return idx;
+}
+
+static void saver_prefs_changed(void)
+{
+    int idx = saver_index();
+    if (g_prefs.saver_delay <= 0) {
+        crisp_saver_host_stop(&g_saver);
+        return;
+    }
+    if (crisp_saver_host_active(&g_saver) &&
+        !crisp_saver_host_matches(&g_saver, idx, g_prefs.saver_param[idx])) {
+        crisp_saver_host_stop(&g_saver);
+        crisp_saver_host_start(&g_saver, idx, g_prefs.saver_param[idx], 0);
+    }
+}
+
+static void saver_idle_check(void)
+{
+    ui_idle_info_t info;
+    int idx;
+    if (crisp_saver_host_active(&g_saver) || g_prefs.saver_delay <= 0)
+        return;
+    memset(&info, 0, sizeof(info));
+    ui_idle_query(&info);
+    if (info.busy)
+        return;
+    if (info.idle_ms < (uint32_t)g_prefs.saver_delay * 1000u)
+        return;
+    idx = saver_index();
+    crisp_saver_host_start(&g_saver, idx, g_prefs.saver_param[idx], 0);
+}
+
 void desk_prefs_reload(int apply_theme)
 {
     crisp_desk_prefs_t old = g_prefs;
@@ -772,6 +813,7 @@ void desk_prefs_reload(int apply_theme)
         panel_refresh();
         ui_win_invalidate(g_panel, 0);
     }
+    saver_prefs_changed();
 }
 
 void desk_draw(void)
@@ -1266,6 +1308,8 @@ int main(int argc, char **argv)
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
     ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
+    ui_timer_set(g_desk, DESK_TIMER_SAVER, 250);
+    crisp_saver_host_init(&g_saver);
     desk_floppy_poll();
     desk_refresh_ctx();
     desk_redraw_now();
@@ -1273,6 +1317,17 @@ int main(int argc, char **argv)
 
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
+            continue;
+        if (ev.type == UI_EV_REDRAW && crisp_saver_host_active(&g_saver)) {
+            crisp_saver_host_event(&g_saver, &ev);
+            /* Covered windows still need the redraw so their dirty flags
+             * clear. A fully covered window paints nothing, and the saver
+             * is painted again afterward in case a window was exposed. */
+            draw_all();
+            crisp_saver_host_event(&g_saver, &ev);
+            continue;
+        }
+        if (crisp_saver_host_event(&g_saver, &ev))
             continue;
         if (ev.type == UI_EV_HOTKEY) {
             if (ev.key == ' ' || ev.key == 0) {
@@ -1300,6 +1355,9 @@ int main(int argc, char **argv)
             } else if (ev.key == DESK_TIMER_FLOPPY) {
                 desk_floppy_poll();
                 desk_flush_format_prompt();
+            } else if (ev.key == DESK_TIMER_SAVER) {
+                saver_idle_check();
+                ui_timer_set(g_desk, DESK_TIMER_SAVER, 250);
             }
             continue;
         }
@@ -1344,6 +1402,7 @@ int main(int argc, char **argv)
     ui_float_label_hide();
     panel_close();
     launch_close();
+    crisp_saver_host_stop(&g_saver);
     /* Leaving the desktop: close open GUI apps so none remain orphaned on console */
     {
         ui_win_info_t wins[16];

@@ -201,6 +201,9 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         gfx_invert_rect(r->x, r->y, r->w, r->h);
         return 0;
     }
+    case API_GFX_XOR_SEGS:
+        gfx_xor_segs((const gfx_seg_t *)(uintptr_t)a1, (int)a2);
+        return 0;
     case API_GFX_BOX: {
         const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
         if (!r)
@@ -548,6 +551,9 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_toast((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2);
     case API_UI_TOAST_EX:
         return ui_toast_ex((const ui_toast_desc_t *)(uintptr_t)a1);
+    case API_UI_IDLE_QUERY:
+        ui_idle_query((ui_idle_info_t *)(uintptr_t)a1);
+        return 0;
 
     default:
         return -1;

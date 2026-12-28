@@ -83,6 +83,9 @@ typedef struct {
     char body_font[CRISP_FONT_NAME_MAX];
     char header_font[CRISP_FONT_NAME_MAX];
     char chrome_font[CRISP_FONT_NAME_MAX];
+    int  saver_delay;          /* seconds, 0 = never. Default 300. */
+    char saver_id[16];         /* "checker" is the default */
+    int  saver_param[4][2];    /* checker, bars, ball, stars */
 } crisp_desk_prefs_t;
 
 typedef struct {

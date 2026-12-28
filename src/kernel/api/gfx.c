@@ -845,6 +845,92 @@ void gfx_invert_rect(int x, int y, int w, int h)
         cursor_unshield(sh);
 }
 
+static void xor_pixel(uint8_t *base, int x, int y)
+{
+    uint8_t *p;
+    if (x < g_clip.x || y < g_clip.y || x >= g_clip.x + g_clip.w || y >= g_clip.y + g_clip.h)
+        return;
+    if (x < 0 || y < 0 || x >= (int)g_fb.width || y >= (int)g_fb.height)
+        return;
+    p = base + (uint32_t)y * g_fb.stride + (uint32_t)(x >> 3);
+    *p = (uint8_t)(*p ^ (uint8_t)(0x80u >> (x & 7)));
+}
+
+static void xor_line(uint8_t *base, int x0, int y0, int x1, int y1)
+{
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    int sx = x0 < x1 ? 1 : -1;
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx - dy;
+    int x = x0;
+    int y = y0;
+
+    for (;;) {
+        int e2;
+        xor_pixel(base, x, y);
+        if (x == x1 && y == y1)
+            break;
+        e2 = err * 2;
+        if (e2 > -dy) {
+            err -= dy;
+            x += sx;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+void gfx_xor_segs(const gfx_seg_t *segs, int n)
+{
+    uint8_t *base = draw_base();
+    int i;
+    int sh = 0;
+    int minx, miny, maxx, maxy;
+
+    if (!base || !segs || n <= 0)
+        return;
+    if (n > 256)
+        n = 256;
+    minx = miny = 0x7fff;
+    maxx = maxy = -1;
+    for (i = 0; i < n; i++) {
+        int x0 = (int)segs[i].x0 + g_ox;
+        int y0 = (int)segs[i].y0 + g_oy;
+        int x1 = (int)segs[i].x1 + g_ox;
+        int y1 = (int)segs[i].y1 + g_oy;
+        if (x0 < minx) minx = x0;
+        if (y0 < miny) miny = y0;
+        if (x1 < minx) minx = x1;
+        if (y1 < miny) miny = y1;
+        if (x0 > maxx) maxx = x0;
+        if (y0 > maxy) maxy = y0;
+        if (x1 > maxx) maxx = x1;
+        if (y1 > maxy) maxy = y1;
+    }
+    if (maxx < minx || maxy < miny)
+        return;
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= (int)g_fb.width) maxx = (int)g_fb.width - 1;
+    if (maxy >= (int)g_fb.height) maxy = (int)g_fb.height - 1;
+    if (maxx < minx || maxy < miny)
+        return;
+    extent_touch(minx - g_ox, miny - g_oy, maxx - minx + 1, maxy - miny + 1);
+    dirty_touch(minx, miny, maxx - minx + 1, maxy - miny + 1);
+    if (!g_back)
+        sh = cursor_shield_rect(minx, miny, maxx - minx + 1, maxy - miny + 1);
+    for (i = 0; i < n; i++) {
+        xor_line(base,
+                 (int)segs[i].x0 + g_ox, (int)segs[i].y0 + g_oy,
+                 (int)segs[i].x1 + g_ox, (int)segs[i].y1 + g_oy);
+    }
+    if (!g_back)
+        cursor_unshield(sh);
+}
+
 /* Overlay a light-gray dither veil over a rect (68k ASM longword OR) */
 void gfx_dim_rect(int x, int y, int w, int h)
 {

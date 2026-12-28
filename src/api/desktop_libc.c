@@ -190,6 +190,16 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->body_font[0] = '\0';
     p->header_font[0] = '\0';
     p->chrome_font[0] = '\0';
+    p->saver_delay = 300;
+    strcpy(p->saver_id, "checker");
+    p->saver_param[0][0] = 5;
+    p->saver_param[0][1] = 4;
+    p->saver_param[1][0] = 16;
+    p->saver_param[1][1] = 4;
+    p->saver_param[2][0] = 4;
+    p->saver_param[2][1] = 42;
+    p->saver_param[3][0] = 64;
+    p->saver_param[3][1] = 5;
 }
 
 static __attribute__((noinline)) int parse_int_key(const char *path, const char *key, int fallback)
@@ -198,6 +208,22 @@ static __attribute__((noinline)) int parse_int_key(const char *path, const char 
     if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
         return fallback;
     return atoi(val);
+}
+
+static __attribute__((noinline)) void parse_pair_key(const char *path, const char *key, int *a, int *b)
+{
+    char val[32];
+    char *comma;
+    if (!a || !b)
+        return;
+    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+        return;
+    comma = strchr(val, ',');
+    if (!comma)
+        return;
+    *comma = '\0';
+    *a = atoi(val);
+    *b = atoi(comma + 1);
 }
 
 static __attribute__((noinline)) void parse_str_key(const char *path, const char *key, char *dst, size_t cap)
@@ -739,13 +765,25 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     parse_str_key(path, "body_font", p->body_font, sizeof(p->body_font));
     parse_str_key(path, "header_font", p->header_font, sizeof(p->header_font));
     parse_str_key(path, "chrome_font", p->chrome_font, sizeof(p->chrome_font));
+    p->saver_delay = parse_int_key(path, "saver_delay", p->saver_delay);
+    if (p->saver_delay < 0)
+        p->saver_delay = 0;
+    if (p->saver_delay > 86400)
+        p->saver_delay = 86400;
+    parse_str_key(path, "saver_id", p->saver_id, sizeof(p->saver_id));
+    if (!p->saver_id[0])
+        strcpy(p->saver_id, "checker");
+    parse_pair_key(path, "saver_checker", &p->saver_param[0][0], &p->saver_param[0][1]);
+    parse_pair_key(path, "saver_bars", &p->saver_param[1][0], &p->saver_param[1][1]);
+    parse_pair_key(path, "saver_ball", &p->saver_param[2][0], &p->saver_param[2][1]);
+    parse_pair_key(path, "saver_stars", &p->saver_param[3][0], &p->saver_param[3][1]);
     return 0;
 }
 
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[512];
-    char body[896];
+    char body[1408];
 
     if (!p)
         return -1;
@@ -775,7 +813,13 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "slim_title_pat=%s\n"
              "body_font=%s\n"
              "header_font=%s\n"
-             "chrome_font=%s\n",
+             "chrome_font=%s\n"
+             "saver_delay=%d\n"
+             "saver_id=%s\n"
+             "saver_checker=%d,%d\n"
+             "saver_bars=%d,%d\n"
+             "saver_ball=%d,%d\n"
+             "saver_stars=%d,%d\n",
              p->wallpaper, p->dock_icon, p->dock_edit_side, p->dock_apps_view,
              p->dock_autohide, p->dock_autohide_delay, p->dock_hide_on_max,
              p->title_side, p->title_dbl, p->thin_title, p->mouse_speed,
@@ -784,7 +828,12 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              p->clock_24, p->date_fmt,
              p->theme_name, p->desktop_pat, p->active_title_pat,
              p->inactive_title_pat, p->slim_title_pat,
-             p->body_font, p->header_font, p->chrome_font);
+             p->body_font, p->header_font, p->chrome_font,
+             p->saver_delay, p->saver_id,
+             p->saver_param[0][0], p->saver_param[0][1],
+             p->saver_param[1][0], p->saver_param[1][1],
+             p->saver_param[2][0], p->saver_param[2][1],
+             p->saver_param[3][0], p->saver_param[3][1]);
     return crisp_config_write(path, body);
 }
 

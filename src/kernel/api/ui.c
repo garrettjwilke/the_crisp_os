@@ -174,6 +174,8 @@ static ui_client_t g_cli[PROC_MAX];
 static char       g_open_arg[PROC_MAX][UI_OPEN_ARG_MAX];
 static bool       g_active;
 static uint16_t   g_owner;
+static uint32_t   g_input_tick;
+static int        g_cursor_blanked;
 static uint16_t   g_gui_lock_pid;
 static int        g_gui_lock_depth;
 static uint8_t    g_in_pump;
@@ -343,6 +345,7 @@ static int           g_chrome_save_n;
 static ui_win_t *win_get(int id);
 static void drag_erase_outline(void);
 static void post_redraw(void);
+static void blank_cursor_sync(void);
 static void win_content_screen(const ui_win_t *w, gfx_rect_t *out);
 static void win_view_screen(const ui_win_t *w, gfx_rect_t *out);
 static void expose_screen_rect(const gfx_rect_t *r);
@@ -2610,6 +2613,9 @@ int ui_init(void)
 
     g_active = true;
     g_owner = cur->pid;
+    g_input_tick = via_get_ticks();
+    g_cursor_blanked = 0;
+    cursor_set_blank(0);
     kmemset(g_cli, 0, sizeof(g_cli));
     {
         ui_client_t *c = ui_client_pid(cur->pid);
@@ -2716,6 +2722,8 @@ int ui_shutdown(void)
     toast_clear_state();
     g_toast_pending = 0;
     kmemset(g_timers, 0, sizeof(g_timers));
+    g_cursor_blanked = 0;
+    cursor_set_blank(0);
     cursor_enable(false);
     for (i = 0; i < UI_MENU_DEPTH_MAX; i++) {
         if (g_menu_save[i].buf) {
@@ -3040,6 +3048,7 @@ int ui_win_create(const ui_win_desc_t *desc)
                 set_active_win(i + 1);
             win_paint_chrome_now(i + 1);
             post_redraw();
+            blank_cursor_sync();
             ui_gui_unlock();
             return i + 1;
         }
@@ -3084,6 +3093,7 @@ int ui_win_destroy(int win)
         if (was_tip) {
             if (was_vis && tooltip_save_restore(win)) {
                 /* Instant save-under restore: zero app redraws underneath! */
+                blank_cursor_sync();
                 ui_gui_unlock();
                 return 0;
             }
@@ -3097,6 +3107,7 @@ int ui_win_destroy(int win)
                     g_sys_snap_ok = 0;
                     g_active_win = find_next_activatable();
                     gfx_present_all();
+                    blank_cursor_sync();
                     ui_gui_unlock();
                     return 0;
                 } else {
@@ -3124,6 +3135,7 @@ int ui_win_destroy(int win)
             set_active_win(find_next_activatable());
     }
     post_redraw();
+    blank_cursor_sync();
     ui_gui_unlock();
     return 0;
 }
@@ -5135,10 +5147,82 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
     return 0;
 }
 
+static void note_input(void)
+{
+    g_input_tick = via_get_ticks();
+}
+
+static int blank_cursor_win(void)
+{
+    int i;
+    for (i = (int)g_order_n - 1; i >= 0; i--) {
+        ui_win_t *w = &g_wins[g_order[i]];
+        if (!w->used || w->minimized)
+            continue;
+        if (w->flags & UI_WF_BLANK_CURSOR)
+            return (int)g_order[i] + 1;
+    }
+    return 0;
+}
+
+static void blank_cursor_sync(void)
+{
+    int on = blank_cursor_win() != 0;
+    if (on && !g_cursor_blanked) {
+        cursor_set_blank(1);
+        g_cursor_blanked = 1;
+    } else if (!on && g_cursor_blanked) {
+        cursor_set_blank(0);
+        g_cursor_blanked = 0;
+    }
+}
+
+static int deliver_to_blank(uint16_t key, int up)
+{
+    int win = blank_cursor_win();
+    ui_win_t *w;
+    ui_event_t ev;
+    if (!win)
+        return 0;
+    w = win_get(win);
+    if (!w)
+        return 0;
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = up ? UI_EV_KEY_UP : UI_EV_KEY;
+    ev.win = (uint16_t)win;
+    ev.key = key;
+    ev.mods = kbd_mods();
+    ev.x = mouse_x();
+    ev.y = mouse_y();
+    ev.buttons = mouse_buttons();
+    ev_push_client(ui_client_pid(w->pid), &ev);
+    return 1;
+}
+
+void ui_idle_query(ui_idle_info_t *out)
+{
+    uint32_t now, dt;
+    if (!out)
+        return;
+    now = via_get_ticks();
+    dt = now - g_input_tick;
+    out->idle_ms = (dt * 1000u) / 60u;
+    out->busy = 0;
+    out->pad[0] = out->pad[1] = out->pad[2] = 0;
+    if (mouse_buttons() || g_drag_win || g_resize_win || g_menu_open ||
+        g_busy_box_shown || ui_is_busy_blocking())
+        out->busy = 1;
+}
+
 void ui_post_key(uint16_t key)
 {
     ui_event_t ev;
-    if (!g_active || ui_is_busy_blocking())
+    if (!g_active)
+        return;
+    note_input();
+    if (deliver_to_blank(key, 0))
+        return;
+    if (ui_is_busy_blocking())
         return;
 
     /* Global hotkeys run before menu accelerators and widget keys. */
@@ -5234,7 +5318,12 @@ void ui_post_key(uint16_t key)
 static void ui_post_key_up(uint16_t key)
 {
     ui_event_t ev;
-    if (!g_active || ui_is_busy_blocking())
+    if (!g_active)
+        return;
+    note_input();
+    if (deliver_to_blank(key, 1))
+        return;
+    if (ui_is_busy_blocking())
         return;
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_KEY_UP;
@@ -6107,6 +6196,8 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
 
     if (!g_active)
         return;
+    if (moved || btn_changed)
+        note_input();
     if (ui_is_busy_blocking()) {
         if (btn_changed)
             g_last_buttons = buttons;
@@ -6595,6 +6686,7 @@ void ui_on_wheel(int16_t x, int16_t y, int delta)
 
     if (!g_active || !delta)
         return;
+    note_input();
     win = hit_win(x, y);
     if (!win)
         return;
@@ -6902,6 +6994,7 @@ static void ui_drop_pid_windows(uint16_t pid)
         if (g_active_win == win)
             set_active_win(find_next_activatable());
     }
+    blank_cursor_sync();
 }
 
 void ui_proc_exit(uint16_t pid)
@@ -6991,6 +7084,8 @@ void ui_proc_exit(uint16_t pid)
     g_capture_win = 0;
     g_implicit_cap = 0;
     g_active_win = 0;
+    g_cursor_blanked = 0;
+    cursor_set_blank(0);
     cursor_enable(false);
     g_active = false;
     g_owner = 0;
