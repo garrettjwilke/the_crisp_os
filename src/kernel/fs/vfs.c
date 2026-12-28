@@ -264,6 +264,15 @@ int vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type)
         if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mp) == 0)
             return -1; /* already mounted */
     }
+    if (dev_name) {
+        blk_dev_t *already = blk_find(dev_name);
+        if (already) {
+            for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+                if (g_mounts[i].active && g_mounts[i].dev == already)
+                    return -1;
+            }
+        }
+    }
 
     vfs_mount_t *slot = NULL;
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
@@ -335,6 +344,10 @@ int vfs_umount(const char *mountpoint)
             if (g_mounts[i].ops && g_mounts[i].ops->umount)
                 g_mounts[i].ops->umount(&g_mounts[i]);
             g_mounts[i].active = false;
+            /* Drop the empty automount directory so later writes cannot land
+             * on the root filesystem under a stale /media name. */
+            if (kstrncmp(mp, "/media/", 7) == 0)
+                vfs_rmdir(mp);
             return 0;
         }
     }
@@ -559,7 +572,11 @@ int vfs_mkdir(const char *path)
     if (!mnt || !mnt->ops || !mnt->ops->create)
         return -1;
     uint32_t ino = 0;
-    return mnt->ops->create(mnt, rel, S_IFDIR | 0755U, &ino);
+    if (mnt->ops->create(mnt, rel, S_IFDIR | 0755U, &ino) != 0)
+        return -1;
+    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+        return -1;
+    return 0;
 }
 
 int vfs_unlink(const char *path)
@@ -570,7 +587,11 @@ int vfs_unlink(const char *path)
     vfs_mount_t *mnt = find_mount(abs, &rel);
     if (!mnt || !mnt->ops || !mnt->ops->unlink)
         return -1;
-    return mnt->ops->unlink(mnt, rel);
+    if (mnt->ops->unlink(mnt, rel) != 0)
+        return -1;
+    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+        return -1;
+    return 0;
 }
 
 int vfs_rename(const char *old_path, const char *new_path)
@@ -583,7 +604,11 @@ int vfs_rename(const char *old_path, const char *new_path)
     vfs_mount_t *nm = find_mount(new_abs, &new_rel);
     if (!om || om != nm || !om->ops || !om->ops->rename)
         return -1;
-    return om->ops->rename(om, old_rel, new_rel);
+    if (om->ops->rename(om, old_rel, new_rel) != 0)
+        return -1;
+    if (om->ops->sync && om->ops->sync(om) != 0)
+        return -1;
+    return 0;
 }
 
 int vfs_rmdir(const char *path)
@@ -594,7 +619,11 @@ int vfs_rmdir(const char *path)
     vfs_mount_t *mnt = find_mount(abs, &rel);
     if (!mnt || !mnt->ops || !mnt->ops->rmdir)
         return -1;
-    return mnt->ops->rmdir(mnt, rel);
+    if (mnt->ops->rmdir(mnt, rel) != 0)
+        return -1;
+    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+        return -1;
+    return 0;
 }
 
 int vfs_chmod(const char *path, uint16_t mode)

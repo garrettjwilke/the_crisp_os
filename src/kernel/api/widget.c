@@ -380,8 +380,10 @@ static void widget_fast_redraw_field(uint16_t win, const gfx_rect_t *r,
     if (ui_win_begin_scroll((int)win) == 0) {
         ui_w_textfield_draw(r, tf);
         ui_win_end_draw();
+        ui_note_widget_fast();
     } else {
         ui_win_invalidate((int)win, r);
+        ui_note_widget_fast();
     }
 }
 
@@ -392,8 +394,10 @@ static void widget_fast_redraw_view(uint16_t win, const gfx_rect_t *r, ui_textvi
     if (ui_win_begin_scroll((int)win) == 0) {
         ui_w_textview_draw(r, tv);
         ui_win_end_draw();
+        ui_note_widget_fast();
     } else {
         ui_win_invalidate((int)win, r);
+        ui_note_widget_fast();
     }
 }
 
@@ -403,9 +407,12 @@ static int widget_fast_begin(uint16_t win, const gfx_rect_t *r)
 {
     if (!win || !r)
         return -1;
-    if (ui_win_begin_scroll((int)win) == 0)
+    if (ui_win_begin_scroll((int)win) == 0) {
+        ui_note_widget_fast();
         return 0;
+    }
     ui_win_invalidate((int)win, r);
+    ui_note_widget_fast();
     return -1;
 }
 
@@ -1102,6 +1109,7 @@ static void widget_fast_redraw_dropdown(uint16_t win, const gfx_rect_t *r,
     if (was_open && !dd->open) {
         /* Closing uncovers whatever sat under the popup. */
         ui_win_invalidate((int)win, &dirty);
+        ui_note_widget_fast();
         return;
     }
     if (widget_fast_begin(win, &dirty) != 0)

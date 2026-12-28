@@ -106,8 +106,10 @@ static int save_path(const char *path)
     fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return -1;
-    if (g_tv.len > 0)
-        write(fd, g_buf, g_tv.len);
+    if (g_tv.len > 0 && write(fd, g_buf, g_tv.len) != (int)g_tv.len) {
+        close(fd);
+        return -1;
+    }
     close(fd);
     strncpy(g_path, path, sizeof(g_path) - 1);
     g_path[sizeof(g_path) - 1] = '\0';

@@ -58,6 +58,9 @@ static char g_status[96];
 
 static void draw(void);
 static disk_info_t *selected_disk(void);
+static void layout(const gfx_rect_t *c, gfx_rect_t *disks, gfx_rect_t *fs,
+                   gfx_rect_t *label, gfx_rect_t *fmt, gfx_rect_t *eject,
+                   gfx_rect_t *img, gfx_rect_t *test);
 
 static int fs_allowed(const char *fs, uint32_t sectors)
 {
@@ -236,10 +239,35 @@ static int unmount_dev(const char *dev)
 
     n = vol_list(vols, 16);
     for (i = 0; i < n; i++) {
-        if (!strcmp(vols[i].dev, dev) && strcmp(vols[i].path, "/") != 0)
-            vol_eject(vols[i].path);
+        if (!strcmp(vols[i].dev, dev) && strcmp(vols[i].path, "/") != 0) {
+            if (umount(vols[i].path) != 0)
+                return -1;
+        }
     }
     return 0;
+}
+
+static void draw_side(void)
+{
+    gfx_rect_t c, disks, fs, label, fmt, eject, img, test;
+
+    if (ui_win_content(g_win, &c) != 0) {
+        ui_win_invalidate(g_win, 0);
+        return;
+    }
+    layout(&c, &disks, &fs, &label, &fmt, &eject, &img, &test);
+    if (ui_win_begin_scroll(g_win) == 0) {
+        ui_w_list_draw(&fs, &g_fs_list);
+        ui_w_textfield_draw(&label, &g_label_tf);
+        ui_w_button_draw(&fmt, &g_fmt_btn);
+        ui_w_button_draw(&eject, &g_eject_btn);
+        ui_w_button_draw(&img, &g_img_btn);
+        ui_w_button_draw(&test, &g_test_btn);
+        gfx_draw_text(8, (int16_t)(c.h - 16), g_status);
+        ui_win_end_draw();
+    } else {
+        ui_win_invalidate(g_win, 0);
+    }
 }
 
 static void do_format(void)
@@ -265,7 +293,11 @@ static void do_format(void)
     if (!ui_confirm("Format", msg))
         return;
     ui_busy_begin("Formatting disk...", UI_BUSY_CRITICAL);
-    unmount_dev(d->name);
+    if (unmount_dev(d->name) != 0) {
+        ui_busy_end();
+        ui_alert("Disk Utility", "Could not unmount that disk.");
+        return;
+    }
     if (disk_format(d->name, fs, g_label_buf[0] ? g_label_buf : d->name) != 0) {
         ui_busy_end();
         ui_alert("Disk Utility", "Format failed.");
@@ -331,7 +363,10 @@ static void do_write_image(void)
     }
     if (!ui_confirm("Write Image", "Erase the disk and write this image?"))
         return;
-    unmount_dev(d->name);
+    if (unmount_dev(d->name) != 0) {
+        ui_alert("Disk Utility", "Could not unmount that disk.");
+        return;
+    }
     if (disk_image_write(path, d->name) != 0) {
         ui_alert("Disk Utility", "Image write failed.");
         return;
@@ -566,14 +601,16 @@ int main(int argc, char **argv)
         if (ui_w_list_event(&disks, &g_disk_list, &ev)) {
             refresh_fs_choices();
             update_format_button();
-            draw();
+            draw_side();
             continue;
         }
-        if (ui_w_list_event(&fs, &g_fs_list, &ev) ||
-            ui_w_textfield_event(&label, &g_label_tf, &ev)) {
-            draw();
+        if (ui_w_list_event(&fs, &g_fs_list, &ev)) {
+            update_format_button();
+            draw_side();
             continue;
         }
+        if (ui_w_textfield_event(&label, &g_label_tf, &ev))
+            continue;
         if (ui_w_button_event(&fmt, &g_fmt_btn, &ev)) {
             do_format();
             draw();

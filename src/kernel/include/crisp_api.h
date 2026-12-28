@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  23
+#define CRISP_API_VERSION  24
 
 #define API_VERSION           0
 #define API_UI_INIT           1

@@ -9,6 +9,7 @@
 #include "crisp.h"
 #include "floppy.h"
 #include "kstring.h"
+#include "proc.h"
 
 #define IWM_BASE 0x00DFE1FFUL
 #define IWM_RD(n) MMIO8(IWM_BASE + ((uint32_t)(n) << 9))
@@ -42,6 +43,22 @@ static int g_trk_len;
 static int g_trk_dirty;
 static uint8_t g_saved_sec[12][512];
 static uint8_t g_saved_have[12];
+static int g_fd_busy;
+static int g_media_cached[2];
+static int g_media_known[2];
+
+static void floppy_io_begin(void)
+{
+    preempt_disable();
+    g_fd_busy++;
+}
+
+static void floppy_io_end(void)
+{
+    if (g_fd_busy > 0)
+        g_fd_busy--;
+    preempt_enable();
+}
 
 /* 6-and-2 encoding table: 6 logical bits to one on-disk GCR byte. */
 static const uint8_t g_gcr_enc[64] = {
@@ -632,10 +649,25 @@ int floppy_drive_present(int drive)
 int floppy_present(int drive)
 {
     int media;
+    int tries;
 
     if (!floppy_drive_present(drive))
         return 0;
-    media = floppy_media_sense(drive);
+    /* Desktop polling must not touch the IWM while a read or write owns it. */
+    if (g_fd_busy) {
+        if (g_media_known[drive])
+            return g_media_cached[drive];
+        return 1;
+    }
+    media = 0;
+    for (tries = 0; tries < 3; tries++) {
+        if (floppy_media_sense(drive)) {
+            media = 1;
+            break;
+        }
+    }
+    g_media_known[drive] = 1;
+    g_media_cached[drive] = media;
     if (!media)
         floppy_media_gone(drive);
     return media;
@@ -648,7 +680,7 @@ blk_dev_t *floppy_blk(int drive)
     return &g_fd_blk[drive];
 }
 
-int floppy_read(int drive, uint32_t lba, void *buf)
+static int floppy_read_locked(int drive, uint32_t lba, void *buf)
 {
     int cyl, side, sect, rc;
 
@@ -682,16 +714,33 @@ int floppy_read(int drive, uint32_t lba, void *buf)
     iwm_sel(side); /* SEL is the 800K side/head select */
     if (capture_track(drive, cyl, side) != 0) {
         floppy_drop_cache(drive);
-        return -1;
+        if (capture_track(drive, cyl, side) != 0)
+            return -1;
     }
     rc = read_sector(sect, g_sec_cache[drive]);
     if (rc != 0) {
         floppy_drop_cache(drive);
-        return -1;
+        if (capture_track(drive, cyl, side) != 0)
+            return -1;
+        rc = read_sector(sect, g_sec_cache[drive]);
+        if (rc != 0) {
+            floppy_drop_cache(drive);
+            return -1;
+        }
     }
     g_sec_lba[drive] = lba;
     kmemcpy(buf, g_sec_cache[drive], 512);
     return 0;
+}
+
+int floppy_read(int drive, uint32_t lba, void *buf)
+{
+    int rc;
+
+    floppy_io_begin();
+    rc = floppy_read_locked(drive, lba, buf);
+    floppy_io_end();
+    return rc;
 }
 
 static void encode_sector_data(const uint8_t *tag_and_data, uint8_t *enc)
@@ -1015,7 +1064,7 @@ static int floppy_track_flush(void)
     return 0;
 }
 
-int floppy_write(int drive, uint32_t lba, const void *buf)
+static int floppy_write_locked(int drive, uint32_t lba, const void *buf)
 {
     int cyl, side, sect;
     int have_track = 0;
@@ -1123,14 +1172,27 @@ int floppy_write(int drive, uint32_t lba, const void *buf)
     return 0;
 }
 
+int floppy_write(int drive, uint32_t lba, const void *buf)
+{
+    int rc;
+
+    floppy_io_begin();
+    rc = floppy_write_locked(drive, lba, buf);
+    floppy_io_end();
+    return rc;
+}
+
 int floppy_sync(void)
 {
-    int rc = floppy_track_flush();
+    int rc;
 
+    floppy_io_begin();
+    rc = floppy_track_flush();
     if (g_trk_flush_err) {
         g_trk_flush_err = 0;
-        return -1;
+        rc = -1;
     }
+    floppy_io_end();
     return rc;
 }
 
@@ -1138,11 +1200,17 @@ int floppy_eject(int drive)
 {
     if (!floppy_drive_present(drive))
         return -1;
+    floppy_io_begin();
     floppy_track_flush();
     iwm_select(drive);
     iwm_enable(1);
     iwm_write_reg(SONY_EJECT);
     floppy_media_gone(drive);
     g_cyl_known[drive] = 0;
+    if (drive >= 0 && drive < 2) {
+        g_media_known[drive] = 1;
+        g_media_cached[drive] = 0;
+    }
+    floppy_io_end();
     return 0;
 }

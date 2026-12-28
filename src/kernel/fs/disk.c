@@ -132,6 +132,14 @@ static int mount_media(const char *dev, const char *fstype)
 
     if (!dev || !dev[0])
         return -1;
+    {
+        int i;
+        for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+            const vfs_mount_t *m = vfs_get_mount(i);
+            if (m && m->dev && kstrcmp(m->dev->name, dev) == 0)
+                return 0;
+        }
+    }
     if (!type || !type[0] || kstrcmp(type, "auto") == 0) {
         if (vfs_probe(dev, fs, sizeof(fs)) != 0)
             return -1;
@@ -155,11 +163,20 @@ static int mount_media(const char *dev, const char *fstype)
             vfs_mkdir(mp2);
             if (vfs_mount(dev, mp2, type) != 0) {
                 vfs_mkdir(mp);
-                vfs_mount(dev, mp, type);
+                if (vfs_mount(dev, mp, type) != 0)
+                    return -1;
             }
         }
     }
-    return 0;
+    {
+        int i;
+        for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+            const vfs_mount_t *m = vfs_get_mount(i);
+            if (m && m->dev && kstrcmp(m->dev->name, dev) == 0)
+                return 0;
+        }
+    }
+    return -1;
 }
 
 int disk_automount_all(void)
@@ -283,7 +300,8 @@ static int img_copy(const char *a, const char *b, int to_image)
                 return -1;
             }
         } else {
-            if (blk_read(dev, i, 1, buf) != 0) {
+            if (blk_read(dev, i, 1, buf) != 0 &&
+                blk_read(dev, i, 1, buf) != 0) {
                 vfs_close(fd);
                 return -1;
             }
@@ -321,9 +339,23 @@ int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
                 break;
             }
         }
+        if (r->dev[0] == 'f' && r->dev[1] == 'd') {
+            int tries;
+            int drive = (r->dev[2] == '1') ? 1 : 0;
+            for (tries = 0; tries < 10 && !floppy_present(drive); tries++) {
+                uint32_t start = via_get_ticks();
+                while ((via_get_ticks() - start) < 12U)
+                    ;
+            }
+        }
         if (vfs_format(r->dev, r->fstype, r->label) != 0) {
-            kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
-            return -1;
+            uint32_t start = via_get_ticks();
+            while ((via_get_ticks() - start) < 20U)
+                ;
+            if (vfs_format(r->dev, r->fstype, r->label) != 0) {
+                kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
+                return -1;
+            }
         }
         if (floppy_sync() != 0) {
             kprintf("disk: format sync %s failed\n", r->dev);

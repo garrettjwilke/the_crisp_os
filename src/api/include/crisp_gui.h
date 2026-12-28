@@ -88,6 +88,9 @@ int      ui_win_raise(int win);
 int      ui_win_front(void);
 int      ui_win_begin_draw(int win);
 int      ui_win_begin_scroll(int win);
+/* Widget events already repaint with ui_win_begin_scroll(). After a widget
+ * handles an event, ui_win_begin_draw() skips a redundant full-window paint
+ * unless the app invalidated damage. */
 int      ui_win_more_draw(int win);
 int      ui_win_end_draw(void);
 int      ui_win_order(int *ids, int max);

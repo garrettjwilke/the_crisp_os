@@ -8,6 +8,8 @@
 #include "vfs.h"
 #include "kstring.h"
 #include "kalloc.h"
+#include "floppy.h"
+#include "blk.h"
 
 #define HFS_SIG        0x4244
 #define HFS_MAX_MOUNTS 8
@@ -47,6 +49,12 @@ static hfs_state_t  g_hfs[HFS_MAX_MOUNTS];
 static bool         g_hfs_used[HFS_MAX_MOUNTS];
 static hfs_icache_t g_hic[HFS_ICACHE];
 static uint8_t      g_hsec[512];
+static uint32_t     g_hfs_next_cnid = 16;
+
+static void hic_clear(void)
+{
+    kmemset(g_hic, 0, sizeof(g_hic));
+}
 
 static uint16_t be16(const uint8_t *p)
 {
@@ -104,6 +112,10 @@ static hfs_icache_t *hic_put(uint32_t cnid, uint32_t parent, uint16_t mode,
                              const char *name)
 {
     int i, slot = 0;
+    for (i = 0; i < HFS_ICACHE; i++) {
+        if (g_hic[i].used && g_hic[i].cnid == cnid)
+            return &g_hic[i];
+    }
     for (i = 0; i < HFS_ICACHE; i++) {
         if (!g_hic[i].used) {
             slot = i;
@@ -321,6 +333,7 @@ static int hfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     }
     if (slot < 0)
         return -1;
+    hic_clear();
     h = &g_hfs[slot];
     kmemset(h, 0, sizeof(*h));
     h->dev = dev;
@@ -334,6 +347,8 @@ static int hfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     h->xt_start = be16(g_hsec + 134);
     h->cat_count = be32(g_hsec + 146) / h->al_blk_siz;
     h->cat_start = be16(g_hsec + 150);
+    if (be32(g_hsec + 30) >= 16U)
+        g_hfs_next_cnid = be32(g_hsec + 30);
     nlen = g_hsec[36];
     if (nlen > 27)
         nlen = 27;
@@ -344,17 +359,7 @@ static int hfs_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     return 0;
 }
 
-static int hfs_umount(vfs_mount_t *mnt)
-{
-    int i;
-    for (i = 0; i < HFS_MAX_MOUNTS; i++) {
-        if (g_hfs_used[i] && mnt->fs_data == &g_hfs[i]) {
-            g_hfs_used[i] = false;
-            return 0;
-        }
-    }
-    return 0;
-}
+static int hfs_cat_update_file(hfs_state_t *h, hfs_icache_t *ic);
 
 static int hfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
 {
@@ -453,6 +458,36 @@ static int hfs_bm_alloc(hfs_state_t *h, uint16_t *out)
     return -1;
 }
 
+static int hfs_extend(hfs_state_t *h, hfs_icache_t *ic)
+{
+    uint16_t al;
+    int i;
+
+    if (hfs_bm_alloc(h, &al) != 0)
+        return -1;
+    if (ic->ext[0].count == 0) {
+        ic->ext[0].start = al;
+        ic->ext[0].count = 1;
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {
+        if (ic->ext[i].count == 0)
+            continue;
+        if ((uint16_t)(ic->ext[i].start + ic->ext[i].count) == al) {
+            ic->ext[i].count++;
+            return 0;
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        if (ic->ext[i].count == 0) {
+            ic->ext[i].start = al;
+            ic->ext[i].count = 1;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static int hfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len)
 {
     hfs_state_t *h = (hfs_state_t *)mnt->fs_data;
@@ -465,15 +500,8 @@ static int hfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
     while (done < len) {
         uint32_t lba, soff, chunk;
         if (hfs_map_byte(h, ic, offset + done, &lba, &soff) != 0) {
-            uint16_t al;
-            if (ic->ext[0].count == 0) {
-                if (hfs_bm_alloc(h, &al) != 0)
-                    return done ? (int)done : -1;
-                ic->ext[0].start = al;
-                ic->ext[0].count = 1;
-            } else {
+            if (hfs_extend(h, ic) != 0)
                 return done ? (int)done : -1;
-            }
             continue;
         }
         if (blk_read(h->dev, lba, 1, g_hsec) != 0)
@@ -491,7 +519,50 @@ static int hfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
     return (int)done;
 }
 
-static uint32_t g_hfs_next_cnid = 16;
+static int hfs_flush_dev(hfs_state_t *h)
+{
+    if (h && h->dev && h->dev->scsi_id == 0xFF)
+        return floppy_sync();
+    return 0;
+}
+
+static int hfs_sync(vfs_mount_t *mnt)
+{
+    hfs_state_t *h = (hfs_state_t *)mnt->fs_data;
+    uint8_t mdb[512];
+    int i;
+
+    if (!h)
+        return -1;
+    for (i = 0; i < HFS_ICACHE; i++) {
+        if (g_hic[i].used && !S_ISDIR(g_hic[i].mode))
+            hfs_cat_update_file(h, &g_hic[i]);
+    }
+    if (blk_read(h->dev, 2, 1, mdb) == 0 && be16(mdb) == HFS_SIG) {
+        put_be32(mdb + 30, g_hfs_next_cnid);
+        if (blk_write(h->dev, 2, 1, mdb) != 0)
+            return -1;
+        if (h->dev->num_sectors >= 2U &&
+            blk_write(h->dev, h->dev->num_sectors - 2U, 1, mdb) != 0)
+            return -1;
+    }
+    return hfs_flush_dev(h);
+}
+
+static int hfs_umount(vfs_mount_t *mnt)
+{
+    int i;
+
+    hfs_sync(mnt);
+    hic_clear();
+    for (i = 0; i < HFS_MAX_MOUNTS; i++) {
+        if (g_hfs_used[i] && mnt->fs_data == &g_hfs[i]) {
+            g_hfs_used[i] = false;
+            return 0;
+        }
+    }
+    return 0;
+}
 
 static int hfs_cat_append(hfs_state_t *h, uint32_t parent, const char *name,
                           uint8_t typ, uint32_t cnid, uint16_t al_start)
@@ -554,6 +625,111 @@ static int hfs_cat_append(hfs_state_t *h, uint32_t parent, const char *name,
     return 0;
 }
 
+static int hfs_cat_append_thread(hfs_state_t *h, uint32_t cnid, uint32_t parent,
+                                 const char *name)
+{
+    uint8_t node[512];
+    uint8_t key[8];
+    uint8_t rec[46];
+    uint8_t nlen = (uint8_t)kstrlen(name);
+    uint16_t recs, free_off, need;
+    uint32_t leaf = 1;
+
+    if (nlen == 0 || nlen > 31)
+        return -1;
+    if (hfs_cat_read_node(h, 0, node) != 0)
+        return -1;
+    leaf = be32(node + 28);
+    if (leaf == 0)
+        leaf = 1;
+    if (hfs_cat_read_node(h, leaf, node) != 0)
+        return -1;
+    recs = be16(node + 10);
+    free_off = be16(node + 512 - 2 * (recs + 1));
+    kmemset(key, 0, sizeof(key));
+    key[0] = 6;
+    put_be32(key + 2, cnid);
+    kmemset(rec, 0, sizeof(rec));
+    rec[0] = 3;
+    put_be32(rec + 10, parent);
+    rec[14] = nlen;
+    kmemcpy(rec + 15, name, nlen);
+    need = (uint16_t)(8 + 46 + 2);
+    if ((uint32_t)free_off + need + 2U * (recs + 2) >= 512U)
+        return -1;
+    kmemcpy(node + free_off, key, 8);
+    kmemcpy(node + free_off + 8, rec, 46);
+    recs++;
+    put_be16(node + 10, recs);
+    put_be16(node + 512 - 2 * recs, free_off);
+    put_be16(node + 512 - 2 * (recs + 1), (uint16_t)(free_off + 8 + 46));
+    {
+        uint32_t spb = h->al_blk_siz / 512U;
+        uint32_t al = h->cat_start + (leaf / spb);
+        uint32_t off = leaf % spb;
+        if (hfs_write_al(h, al, off, node) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int hfs_cat_update_file(hfs_state_t *h, hfs_icache_t *ic)
+{
+    uint8_t node[512];
+    uint32_t n, first, last, recs, i;
+    uint32_t py;
+
+    if (!h || !ic)
+        return -1;
+    if (hfs_cat_read_node(h, 0, node) != 0)
+        return -1;
+    first = be32(node + 24);
+    last = be32(node + 28);
+    n = first ? first : 1;
+    py = ic->size;
+    if (h->al_blk_siz)
+        py = ((ic->size + h->al_blk_siz - 1U) / h->al_blk_siz) * h->al_blk_siz;
+    while (n) {
+        if (hfs_cat_read_node(h, n, node) != 0)
+            return -1;
+        recs = be16(node + 10);
+        for (i = 0; i < recs; i++) {
+            uint16_t off = be16(node + 512 - 2 * (i + 1));
+            uint8_t *key, *rec;
+            uint8_t klen;
+            if (off < 14 || off >= 500)
+                continue;
+            key = node + off;
+            klen = key[0];
+            rec = key + 1 + klen;
+            if (((1 + klen) & 1) != 0)
+                rec++;
+            if (rec[0] != 2 || be32(rec + 20) != ic->cnid)
+                continue;
+            put_be32(rec + 26, ic->size);
+            put_be32(rec + 30, py);
+            put_be16(rec + 74, ic->ext[0].start);
+            put_be16(rec + 76, ic->ext[0].count);
+            put_be16(rec + 78, ic->ext[1].start);
+            put_be16(rec + 80, ic->ext[1].count);
+            put_be16(rec + 82, ic->ext[2].start);
+            put_be16(rec + 84, ic->ext[2].count);
+            {
+                uint32_t spb = h->al_blk_siz / 512U;
+                if (hfs_write_al(h, h->cat_start + (n / spb), n % spb, node) != 0)
+                    return -1;
+            }
+            return 0;
+        }
+        if (n == last)
+            break;
+        n = be32(node + 0);
+        if (n == 0)
+            break;
+    }
+    return -1;
+}
+
 static int hfs_split_parent(const char *rel, uint32_t *parent, char *leaf, hfs_state_t *h)
 {
     char copy[VFS_MAX_PATH];
@@ -599,8 +775,12 @@ static int hfs_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t
     }
     if (hfs_cat_append(h, parent, leaf, typ, cnid, al) != 0)
         return -1;
+    if (typ == 1 && hfs_cat_append_thread(h, cnid, parent, leaf) != 0)
+        return -1;
     hic_put(cnid, parent, S_ISDIR(mode) ? (S_IFDIR | 0755) : (S_IFREG | 0644),
             0, 0, ext, leaf);
+    if (hfs_sync(mnt) != 0)
+        return -1;
     if (out_ino)
         *out_ino = cnid;
     return 0;
@@ -836,4 +1016,5 @@ const fs_ops_t hfs_ops = {
     .statfs   = hfs_statfs,
     .format   = hfs_format,
     .label    = hfs_label,
+    .sync     = hfs_sync,
 };

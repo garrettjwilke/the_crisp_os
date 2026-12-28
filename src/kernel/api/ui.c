@@ -163,6 +163,7 @@ typedef struct {
     uint8_t    count;
     uint8_t    redraw_queued;
     uint8_t    redraw_live;
+    uint8_t    widget_fast;
     uint8_t    attached;
     uint8_t    waiting;
     uint16_t   pid;
@@ -777,6 +778,7 @@ static int ev_pop(ui_event_t *out)
     c->tail = (uint8_t)((c->tail + 1U) % UI_EV_QDEPTH);
     c->count--;
     irq_restore(sr);
+    c->widget_fast = 0;
     if (out->type == UI_EV_REDRAW) {
         c->redraw_queued = 0;
         c->redraw_live = 1;
@@ -3890,15 +3892,21 @@ int ui_win_begin_draw(int win)
         return 0;
     }
 
-    /* Direct full content draw outside UI_EV_REDRAW: always cover the full
-     * visible content (or full window if chrome is dirty) so stale partial
-     * damage never clips out newly typed content. */
+    /* Widget events already paint with the fast in-place path. A later
+     * ui_win_begin_draw() in the same event must not wipe that work with a
+     * full-window redraw unless the app marked damage. */
     if (w->chrome_dirty) {
         gfx_rect_t wr;
         win_damage_rect(w, &wr);
         w->dirty = wr;
         w->dirty_on = 1;
         g_piece_n = build_visible_pieces(win, &w->dirty);
+    } else if (w->dirty_on) {
+        g_piece_n = build_visible_pieces(win, &w->dirty);
+    } else if (ui_client_cur() && ui_client_cur()->widget_fast) {
+        gfx_extent_end(0);
+        ui_gui_unlock();
+        return -1;
     } else {
         g_piece_n = build_visible_pieces(win, &sr);
     }
@@ -3916,6 +3924,13 @@ int ui_win_begin_draw(int win)
  * Succeeds when the window is clean and not covered by another app.
  * Desktop chrome may overlap; those pixels are saved and restored.
  * Callers fall back to ui_win_invalidate() when this returns -1. */
+void ui_note_widget_fast(void)
+{
+    ui_client_t *c = ui_client_cur();
+    if (c)
+        c->widget_fast = 1;
+}
+
 int ui_win_begin_scroll(int win)
 {
     ui_win_t *w = win_get(win);

@@ -21,6 +21,7 @@
 #include <dirent.h>
 #include "syscall.h"
 #include <crisp_disk.h>
+#include <crisp_config.h>
 
 extern int32_t sys_call1(uint32_t num, uint32_t a1);
 extern int32_t sys_call2(uint32_t num, uint32_t a1, uint32_t a2);
@@ -53,8 +54,17 @@ static int g_disk_ask_pending;
 static int g_ctx_icon = -1;
 static int16_t g_ptr_x;
 static int16_t g_ptr_y;
+static char g_disk_label[32];
 
-enum { DI_DISK = 0, DI_HOME, DI_TRASH, DI_COUNT };
+enum { DI_HOME = 0, DI_DISK, DI_TRASH, DI_COUNT };
+
+static int16_t g_icon_x[DI_COUNT];
+static int16_t g_icon_y[DI_COUNT];
+static uint8_t g_icon_placed[DI_COUNT];
+static int g_icon_drag;
+static int g_icon_drag_id = -1;
+static int16_t g_icon_dx;
+static int16_t g_icon_dy;
 enum { DESK_FILE_MAX = 8 };
 
 static char g_desk_files[DESK_FILE_MAX][64];
@@ -137,7 +147,90 @@ static const char *desk_icon_name(int i)
         return "Home";
     if (i == DI_TRASH)
         return "Trash";
+    if (g_disk_label[0])
+        return g_disk_label;
     return "Disk";
+}
+
+static void desk_icon_defaults(const gfx_rect_t *c)
+{
+    int dock = dock_height() + 10;
+    int iy;
+
+    if (!g_icon_placed[DI_HOME]) {
+        g_icon_x[DI_HOME] = (int16_t)(c->w - 48);
+        g_icon_y[DI_HOME] = 16;
+    }
+    if (!g_icon_placed[DI_DISK]) {
+        g_icon_x[DI_DISK] = g_icon_x[DI_HOME];
+        g_icon_y[DI_DISK] = (int16_t)(g_icon_y[DI_HOME] + 56);
+    }
+    if (!g_icon_placed[DI_TRASH]) {
+        iy = c->h - dock - 50;
+        if (iy < 128)
+            iy = 128;
+        g_icon_x[DI_TRASH] = (int16_t)(c->w - 48);
+        g_icon_y[DI_TRASH] = (int16_t)iy;
+    }
+}
+
+static void desk_icons_path(char *out, size_t cap)
+{
+    if (crisp_config_app_path("desktop", "icons", out, cap) != 0)
+        out[0] = '\0';
+}
+
+static void desk_icons_load(void)
+{
+    char path[256];
+    FILE *fp;
+    char line[64];
+
+    desk_icons_path(path, sizeof(path));
+    if (!path[0])
+        return;
+    fp = fopen(path, "r");
+    if (!fp)
+        return;
+    while (fgets(line, (int)sizeof(line), fp)) {
+        char name[16];
+        int x, y;
+        int id = -1;
+        if (sscanf(line, "%15s %d %d", name, &x, &y) != 3)
+            continue;
+        if (!strcmp(name, "home"))
+            id = DI_HOME;
+        else if (!strcmp(name, "disk"))
+            id = DI_DISK;
+        else if (!strcmp(name, "trash"))
+            id = DI_TRASH;
+        if (id < 0)
+            continue;
+        g_icon_x[id] = (int16_t)x;
+        g_icon_y[id] = (int16_t)y;
+        g_icon_placed[id] = 1;
+    }
+    fclose(fp);
+}
+
+static void desk_icons_save(void)
+{
+    char path[256];
+    FILE *fp;
+
+    desk_icons_path(path, sizeof(path));
+    if (!path[0])
+        return;
+    fp = fopen(path, "w");
+    if (!fp)
+        return;
+    fprintf(fp, "home %d %d\n", g_icon_x[DI_HOME], g_icon_y[DI_HOME]);
+    fprintf(fp, "disk %d %d\n", g_icon_x[DI_DISK], g_icon_y[DI_DISK]);
+    fprintf(fp, "trash %d %d\n", g_icon_x[DI_TRASH], g_icon_y[DI_TRASH]);
+    fclose(fp);
+    g_icon_placed[DI_HOME] = 1;
+    g_icon_placed[DI_DISK] = 1;
+    g_icon_placed[DI_TRASH] = 1;
 }
 
 static const gfx_icon_set_t *desk_icon_set(int i)
@@ -152,24 +245,13 @@ static const gfx_icon_set_t *desk_icon_set(int i)
 static void desk_icon_geom(int i, const gfx_rect_t *c, gfx_rect_t *icon,
                            int *cx, int *ly)
 {
-    int dock = dock_height() + 10;
-    int iy;
-
-    icon->x = (int16_t)(c->w - 48);
+    desk_icon_defaults(c);
+    icon->x = g_icon_x[i];
+    icon->y = g_icon_y[i];
     icon->w = 32;
     icon->h = 32;
-    if (i == DI_DISK)
-        iy = 16;
-    else if (i == DI_HOME)
-        iy = g_disk_shown ? 72 : 16;
-    else {
-        iy = c->h - dock - 50;
-        if (iy < 128)
-            iy = 128;
-    }
-    icon->y = (int16_t)iy;
-    *cx = c->w - 32;
-    *ly = iy + 34;
+    *cx = icon->x + 16;
+    *ly = icon->y + 34;
 }
 
 static int desk_icon_hit(int i, const gfx_rect_t *c, int x, int y)
@@ -332,6 +414,7 @@ static int floppy_media_in_drive(void)
 }
 
 static char g_disk_mp[64];
+static int g_disk_miss;
 
 static int desk_find_floppy_vol(char *mp, int cap, char *label, int lcap)
 {
@@ -343,8 +426,13 @@ static int desk_find_floppy_vol(char *mp, int cap, char *label, int lcap)
         if (!strcmp(vols[i].dev, "fd0") || !strcmp(vols[i].dev, "im0")) {
             if (mp)
                 strncpy(mp, vols[i].path, (size_t)cap - 1);
-            if (label)
-                strncpy(label, vols[i].label, (size_t)lcap - 1);
+            if (label) {
+                strncpy(label, vols[i].label[0] ? vols[i].label : vols[i].dev,
+                        (size_t)lcap - 1);
+                label[lcap - 1] = '\0';
+            }
+            if (mp)
+                mp[cap - 1] = '\0';
             return 1;
         }
     }
@@ -360,6 +448,7 @@ static void desk_floppy_eject(void)
     g_disk_asked_format = 0;
     g_disk_ask_pending = 0;
     g_disk_mp[0] = '\0';
+    g_disk_label[0] = '\0';
     g_disk_shown = 0;
     g_dsel_mask &= ~(1u << DI_DISK);
     desk_refresh_ctx();
@@ -421,49 +510,70 @@ static void desk_floppy_poll(void)
     int media = boot ? 1 : floppy_media_in_drive();
     int shown = g_disk_shown;
     int inserted;
+    int was_mounted = g_disk_mounted;
+    char old_label[32];
+
+    strncpy(old_label, g_disk_label, sizeof(old_label) - 1);
+    old_label[sizeof(old_label) - 1] = '\0';
 
     if (boot) {
         g_disk_boot = 1;
         g_disk_mounted = 0;
         g_disk_blank = 0;
         g_disk_shown = 1;
+        g_disk_miss = 0;
+        strcpy(g_disk_label, "Disk");
     } else if (media) {
         char fs[12];
+        g_disk_miss = 0;
         inserted = !shown;
         g_disk_boot = 0;
         g_disk_shown = 1;
-        if (inserted && g_desk > 0)
-            ui_win_invalidate(g_desk, 0);
-        g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp), 0, 0);
-        if (!g_disk_mounted && (inserted || !g_disk_blank)) {
+        g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp),
+                                              g_disk_label, (int)sizeof(g_disk_label));
+        if (!g_disk_mounted) {
             /* Probe only the floppy. A full automount of every disk is
              * unnecessary here and used to stall the desktop on blank media. */
-            if (disk_probe("fd0", fs, sizeof(fs)) == 0) {
-                g_disk_blank = 0;
-                disk_automount();
-                g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp), 0, 0);
-            } else {
-                g_disk_blank = 1;
-                g_disk_mounted = 0;
-                if (inserted)
-                    g_disk_ask_pending = 1;
+            if (inserted || !g_disk_blank) {
+                if (disk_probe("fd0", fs, sizeof(fs)) == 0) {
+                    g_disk_blank = 0;
+                    disk_automount();
+                    g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp),
+                                                          g_disk_label, (int)sizeof(g_disk_label));
+                } else {
+                    g_disk_blank = 1;
+                    g_disk_mounted = 0;
+                    g_disk_label[0] = '\0';
+                    if (inserted)
+                        g_disk_ask_pending = 1;
+                }
             }
-        } else if (g_disk_mounted) {
+        } else {
             g_disk_blank = 0;
         }
+        if (!g_disk_mounted && !g_disk_label[0])
+            strcpy(g_disk_label, "Disk");
     } else {
-        if (g_disk_mounted && g_disk_mp[0])
-            vol_eject(g_disk_mp);
-        g_disk_boot = 0;
-        g_disk_mounted = 0;
-        g_disk_blank = 0;
-        g_disk_asked_format = 0;
-        g_disk_ask_pending = 0;
-        g_disk_mp[0] = '\0';
-        g_disk_shown = 0;
-        g_dsel_mask &= ~(1u << DI_DISK);
+        /* One missed sense read during a save must not eject the disk. */
+        if (g_disk_shown && g_disk_miss < 2) {
+            g_disk_miss++;
+        } else {
+            if (g_disk_mounted && g_disk_mp[0])
+                vol_eject(g_disk_mp);
+            g_disk_boot = 0;
+            g_disk_mounted = 0;
+            g_disk_blank = 0;
+            g_disk_asked_format = 0;
+            g_disk_ask_pending = 0;
+            g_disk_mp[0] = '\0';
+            g_disk_label[0] = '\0';
+            g_disk_shown = 0;
+            g_disk_miss = 0;
+            g_dsel_mask &= ~(1u << DI_DISK);
+        }
     }
-    if (shown != g_disk_shown && g_desk > 0)
+    if (g_desk > 0 && (shown != g_disk_shown || was_mounted != g_disk_mounted ||
+                       strcmp(old_label, g_disk_label) != 0))
         ui_win_invalidate(g_desk, 0);
     desk_refresh_ctx();
     if (g_desk > 0)
@@ -569,14 +679,21 @@ static void desk_open_icon(int i)
     if (i == DI_DISK) {
         if (g_disk_boot)
             desk_open_files("/");
-        else if (g_disk_mounted && g_disk_mp[0])
-            desk_open_files(g_disk_mp);
         else {
-            char fs[12];
-            if (disk_probe("fd0", fs, sizeof(fs)) == 0)
-                ui_alert("Disk", "The floppy could not be mounted.");
-            else if (ui_confirm_ex("Disk", "Format disk?", "Format", "Cancel"))
-                desk_open_disk_utility();
+            if (!g_disk_mounted || !g_disk_mp[0]) {
+                disk_automount();
+                g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp),
+                                                      g_disk_label, (int)sizeof(g_disk_label));
+            }
+            if (g_disk_mounted && g_disk_mp[0])
+                desk_open_files(g_disk_mp);
+            else {
+                char fs[12];
+                if (disk_probe("fd0", fs, sizeof(fs)) == 0)
+                    ui_alert("Disk", "The floppy could not be mounted.");
+                else if (ui_confirm_ex("Disk", "Format disk?", "Format", "Cancel"))
+                    desk_open_disk_utility();
+            }
         }
     }
     else if (i == DI_HOME) {
@@ -721,6 +838,38 @@ void desk_event(const ui_event_t *ev)
         g_ctx_icon = desk_hit_icon(ev->x, ev->y);
         desk_refresh_ctx();
         dock_clear_hot();
+        if (g_icon_drag && g_icon_drag_id >= 0) {
+            int nx, ny;
+            if (!(ev->buttons & 1)) {
+                ui_capture_release();
+                g_icon_drag = 0;
+                g_icon_drag_id = -1;
+                return;
+            }
+            if (ui_win_content(g_desk, &c) != 0)
+                return;
+            nx = ev->x - g_icon_dx;
+            ny = ev->y - g_icon_dy;
+            if (nx < 4)
+                nx = 4;
+            if (ny < 4)
+                ny = 4;
+            if (nx > c.w - 36)
+                nx = c.w - 36;
+            if (ny > c.h - 48)
+                ny = c.h - 48;
+            if (!g_drag_moved &&
+                (nx - g_icon_x[g_icon_drag_id] > 2 || g_icon_x[g_icon_drag_id] - nx > 2 ||
+                 ny - g_icon_y[g_icon_drag_id] > 2 || g_icon_y[g_icon_drag_id] - ny > 2))
+                g_drag_moved = 1;
+            if (g_drag_moved) {
+                desk_invalidate_icon(g_icon_drag_id);
+                g_icon_x[g_icon_drag_id] = (int16_t)nx;
+                g_icon_y[g_icon_drag_id] = (int16_t)ny;
+                desk_invalidate_icon(g_icon_drag_id);
+            }
+            return;
+        }
         if (g_drag_sel) {
             gfx_rect_t box;
             uint32_t mask;
@@ -753,6 +902,19 @@ void desk_event(const ui_event_t *ev)
         return;
     }
     if (ev->type == UI_EV_MOUSE_UP) {
+        if (g_icon_drag) {
+            int drop;
+            ui_capture_release();
+            drop = desk_hit_icon(ev->x, ev->y);
+            if (g_drag_moved && g_icon_drag_id == DI_DISK && drop == DI_TRASH)
+                desk_floppy_eject();
+            else if (g_drag_moved)
+                desk_icons_save();
+            g_icon_drag = 0;
+            g_icon_drag_id = -1;
+            g_drag_moved = 0;
+            return;
+        }
         if (g_drag_sel) {
             gfx_rect_t c;
             int drop;
@@ -821,13 +983,20 @@ void desk_event(const ui_event_t *ev)
                 desk_set_mask(g_dsel_mask ^ (1u << hit));
             else
                 desk_set_mask(1u << hit);
-            if (hit == DI_DISK) {
-                g_drag_sel = 1;
-                g_drag_moved = 0;
-                g_drag_x0 = ev->x;
-                g_drag_y0 = ev->y;
-                ui_capture_set(g_desk);
+            g_icon_drag = 1;
+            g_icon_drag_id = hit;
+            g_drag_moved = 0;
+            if (ui_win_content(g_desk, &c) == 0) {
+                gfx_rect_t icon;
+                int cx, ly;
+                desk_icon_geom(hit, &c, &icon, &cx, &ly);
+                g_icon_dx = (int16_t)(ev->x - icon.x);
+                g_icon_dy = (int16_t)(ev->y - icon.y);
+            } else {
+                g_icon_dx = 16;
+                g_icon_dy = 16;
             }
+            ui_capture_set(g_desk);
             return;
         }
         g_drag_sel = 1;
@@ -1079,6 +1248,7 @@ int main(int argc, char **argv)
     ui_get_metrics(&g_m);
     gfx_get_info(&g_fb);
     desk_prefs_reload(1);
+    desk_icons_load();
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DESKTOP;

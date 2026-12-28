@@ -8,6 +8,8 @@
 #include "vfs.h"
 #include "kstring.h"
 #include "kalloc.h"
+#include "floppy.h"
+#include "blk.h"
 
 typedef struct {
     blk_dev_t *dev;
@@ -1437,6 +1439,15 @@ static int fat_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
     return 0;
 }
 
+static int fat_sync(vfs_mount_t *mnt)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+
+    if (f && f->dev && f->dev->scsi_id == 0xFF)
+        return floppy_sync();
+    return 0;
+}
+
 const fs_ops_t fat_ops = {
     .name     = "fat",
     .mount    = fat_mount,
@@ -1454,6 +1465,7 @@ const fs_ops_t fat_ops = {
     .symlink  = NULL,
     .readlink = NULL,
     .statfs   = fat_statfs,
+    .sync     = fat_sync,
     .retain   = fat_retain,
     .release  = fat_release,
     .format   = fat_format,
