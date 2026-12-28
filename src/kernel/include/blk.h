@@ -9,7 +9,7 @@
 #include <stdbool.h>
 
 #define BLK_SECTOR_SIZE  512U
-#define BLK_MAX_DEVS     8
+#define BLK_MAX_DEVS     16
 
 typedef struct blk_dev {
     char     name[12];       /* e.g. "sd0", "sd0p4", "sd1", "root" */
@@ -19,10 +19,15 @@ typedef struct blk_dev {
     uint32_t num_sectors;    /* size in 512-byte sectors */
     uint8_t *ram_base;       /* non-NULL for RAM-backed block devices */
     char     vendor[28];     /* INQUIRY vendor/product */
+    int      image_fd;       /* >=0 for file-backed image devices */
+    uint8_t  removable;
+    uint8_t  image;
 } blk_dev_t;
 
 void       scsi_init(void);
 int        blk_register_ramdisk(const char *name, void *base, uint32_t num_sectors);
+int        blk_register_image(const char *name, int fd, uint32_t num_sectors, int removable);
+int        blk_unregister(const char *name);
 int        blk_count(void);
 blk_dev_t *blk_get(int index);
 blk_dev_t *blk_find(const char *name);

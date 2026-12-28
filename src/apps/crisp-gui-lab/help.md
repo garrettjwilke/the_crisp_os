@@ -14,7 +14,7 @@
 
 - **Settings** is a Settings-style mock: toolbar, breadcrumbs, sidebar, closable tabs, split pane, disclosure, text view, and table. The bottom buttons still toggle title-bar button side and open a system modal.
 
-- Ctrl-click in the Document content area to open its context menu. **More** cascades to Inspect and Clear. Choose an item to record the command in the Document header and the launcher status line.
+- Right-click or Ctrl-click in the Document content area to open its context menu. **More** cascades to Inspect and Clear. Choose an item to record the command in the Document header and the launcher status line. The scroll wheel scrolls lists, tables, text views, and scrollbars.
 
 - Close a test window with its close box. Close the main window, choose Lab > Quit, or press `Esc` or `q`, to leave. The text console is restored.
 

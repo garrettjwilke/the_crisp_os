@@ -131,6 +131,15 @@ void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
                               (it->header ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
                 draw_body(inner.x + (it->header ? 3 : 8), y + (rh - fh) / 2, it->label, -1, st);
             }
+            if (it && (it->flags & UI_SB_EJECT) && inner.w > 16) {
+                int ex = inner.x + inner.w - 12;
+                int ey = y + 4;
+                gfx_hline(ex, ey + 6, 8);
+                gfx_vline(ex + 3, ey, 5);
+                gfx_hline(ex + 1, ey + 1, 5);
+                if (sel)
+                    gfx_invert_rect(ex, ey, 8, 8);
+            }
         }
         gfx_pop_clip();
     }
@@ -140,7 +149,7 @@ void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
         ui_w_focus_ring(r);
 }
 
-int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
+static int sidebar_event_impl(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
 {
     gfx_rect_t sbr, tbtn;
     int rh = 16;
@@ -182,6 +191,9 @@ int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *
         int idx = (int)sb->sb.pos + ((int)ev->y - (top_y + 2)) / rh;
         if (idx >= 0 && idx < (int)sb->count && sb->items && !sb->items[idx].header) {
             sb->selected = (int16_t)idx;
+            if ((sb->items[idx].flags & UI_SB_EJECT) &&
+                ev->x >= r->x + r->w - UI_SCROLLBAR_W - 14)
+                return UI_SIDEBAR_EV_EJECT;
             return 1;
         }
     }
@@ -199,6 +211,136 @@ int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *
         }
     }
     return 0;
+}
+
+static int w2_fast_begin(uint16_t win, const gfx_rect_t *r)
+{
+    if (!win || !r)
+        return -1;
+    if (ui_win_begin_scroll((int)win) == 0)
+        return 0;
+    ui_win_invalidate((int)win, r);
+    return -1;
+}
+
+static void sidebar_draw_rows(const gfx_rect_t *inner, ui_sidebar_t *sb, int rh,
+                              int y0, int y1)
+{
+    int fh = body_font_h();
+    int i, y;
+
+    if (!inner || !sb || inner->w <= 0 || inner->h <= 0)
+        return;
+    if (gfx_push_clip(inner) != 0)
+        return;
+    y = inner->y;
+    for (i = (int)sb->sb.pos; i < (int)sb->count && y < inner->y + inner->h; i++, y += rh) {
+        const ui_sidebar_item_t *it = sb->items ? &sb->items[i] : 0;
+        int sel = (!it || it->header) ? 0 : (i == (int)sb->selected);
+        if (y + rh <= y0 || y >= y1)
+            continue;
+        if (sel)
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_BLACK);
+        else
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_WHITE);
+        if (it && it->label) {
+            uint32_t st = sel ? GFX_TEXT_INVERT :
+                          (it->header ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
+            draw_body(inner->x + (it->header ? 3 : 8), y + (rh - fh) / 2, it->label, -1, st);
+        }
+        if (it && (it->flags & UI_SB_EJECT) && inner->w > 16) {
+            int ex = inner->x + inner->w - 12;
+            int ey = y + 4;
+            gfx_hline(ex, ey + 6, 8);
+            gfx_vline(ex + 3, ey, 5);
+            gfx_hline(ex + 1, ey + 1, 5);
+            if (sel)
+                gfx_invert_rect(ex, ey, 8, 8);
+        }
+    }
+    gfx_pop_clip();
+}
+
+static void sidebar_fast_redraw(uint16_t win, const gfx_rect_t *r, ui_sidebar_t *sb,
+                                int32_t old_pos, int16_t old_sel)
+{
+    gfx_rect_t inner, sbr, strip;
+    int rh = 16;
+    int collapsible, top_y, drows, dy, ady, y0, y1;
+
+    if (!r || !sb)
+        return;
+    if (w2_fast_begin(win, r) != 0)
+        return;
+
+    collapsible = (sb->flags & UI_W_COLLAPSIBLE) != 0;
+    if ((sb->flags & UI_W_COLLAPSED) || r->w < 24) {
+        ui_w_sidebar_draw(r, sb);
+        ui_win_end_draw();
+        return;
+    }
+
+    top_y = r->y;
+    if (collapsible)
+        top_y = r->y + SB_HDR_H + 1;
+    sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sbr.y = (int16_t)top_y;
+    sbr.w = UI_SCROLLBAR_W;
+    sbr.h = (int16_t)(r->y + r->h - top_y);
+    inner.x = (int16_t)(r->x + 2);
+    inner.y = (int16_t)(top_y + 2);
+    inner.w = (int16_t)(r->w - UI_SCROLLBAR_W - 2);
+    inner.h = (int16_t)(r->y + r->h - top_y - 4);
+    sb->sb.content = sb->count;
+    sb->sb.viewport = inner.h / rh;
+    if (sb->sb.viewport < 1) sb->sb.viewport = 1;
+
+    drows = (int)(sb->sb.pos - old_pos);
+    ady = drows < 0 ? -drows : drows;
+    dy = ady * rh;
+    if (drows != 0 && old_sel == sb->selected && inner.w > 0 && inner.h > 0 &&
+        dy > 0 && dy < inner.h) {
+        gfx_scroll_rect(&inner, 0, -drows * rh);
+        strip = inner;
+        if (drows > 0) {
+            strip.y = (int16_t)(inner.y + inner.h - dy);
+            strip.h = (int16_t)dy;
+        } else {
+            strip.h = (int16_t)dy;
+        }
+        gfx_fill_rect(strip.x, strip.y, strip.w, strip.h, GFX_PAT_WHITE);
+        y0 = strip.y;
+        y1 = strip.y + strip.h;
+        if (y0 < inner.y)
+            y0 = inner.y;
+        if (y1 > inner.y + inner.h)
+            y1 = inner.y + inner.h;
+        sidebar_draw_rows(&inner, sb, rh, y0, y1);
+        if (inner.h > rh)
+            sidebar_draw_rows(&inner, sb, rh, inner.y + inner.h - rh, inner.y + inner.h);
+        if (sbr.h > 16)
+            ui_draw_scrollbar(&sbr, &sb->sb);
+        if ((sb->flags & UI_W_FOCUSED) && !(sb->flags & UI_W_DISABLED))
+            ui_w_focus_ring(r);
+    } else {
+        ui_w_sidebar_draw(r, sb);
+    }
+    ui_win_end_draw();
+}
+
+int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
+{
+    int32_t old_pos = sb ? sb->sb.pos : 0;
+    int16_t old_sel = sb ? sb->selected : -1;
+    int rc = sidebar_event_impl(r, sb, ev);
+
+    if (rc && ev) {
+        if (rc == UI_SIDEBAR_EV_TOGGLE)
+            ui_win_invalidate((int)ev->win, r);
+        else
+            sidebar_fast_redraw(ev->win, r, sb, old_pos, old_sel);
+    }
+    return rc;
 }
 
 /* ---- Tabs ---- */
@@ -316,7 +458,7 @@ void ui_w_tabs_draw(const gfx_rect_t *r, ui_tabs_t *tb)
     }
 }
 
-int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
+static int tabs_event_impl(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
 {
     int i, x, n, limit, avail;
     if (!r || !tb || !ev || (tb->flags & UI_W_DISABLED))
@@ -359,6 +501,17 @@ int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
             return UI_TABS_EV_ADD;
     }
     return 0;
+}
+
+int ui_w_tabs_event(const gfx_rect_t *r, ui_tabs_t *tb, const ui_event_t *ev)
+{
+    int rc = tabs_event_impl(r, tb, ev);
+
+    if (rc && ev && w2_fast_begin(ev->win, r) == 0) {
+        ui_w_tabs_draw(r, tb);
+        ui_win_end_draw();
+    }
+    return rc;
 }
 
 /* ---- Split ---- */
@@ -447,7 +600,7 @@ void ui_w_toolbar_draw(const gfx_rect_t *r, const ui_toolbar_t *tb)
     }
 }
 
-int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev)
+static int toolbar_event_impl(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev)
 {
     int i, x, n;
     if (!r || !tb || !ev)
@@ -472,6 +625,17 @@ int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *
         return hit + 2; /* 2.. = button index + 2 so 0/1 stay unused */
     }
     return 0;
+}
+
+int ui_w_toolbar_event(const gfx_rect_t *r, ui_toolbar_t *tb, const ui_event_t *ev)
+{
+    int rc = toolbar_event_impl(r, tb, ev);
+
+    if (rc && ev && w2_fast_begin(ev->win, r) == 0) {
+        ui_w_toolbar_draw(r, tb);
+        ui_win_end_draw();
+    }
+    return rc;
 }
 
 void ui_w_statusbar_draw(const gfx_rect_t *r, const ui_statusbar_t *st)
@@ -513,7 +677,7 @@ void ui_w_breadcrumb_draw(const gfx_rect_t *r, const ui_breadcrumb_t *bc)
     }
 }
 
-int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
+static int breadcrumb_event_impl(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
 {
     int i, x, n;
     int sp_w = measure_body(" ");
@@ -542,6 +706,18 @@ int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_eve
     return 0;
 }
 
+int ui_w_breadcrumb_event(const gfx_rect_t *r, ui_breadcrumb_t *bc, const ui_event_t *ev)
+{
+    int rc = breadcrumb_event_impl(r, bc, ev);
+
+    if (rc && ev && w2_fast_begin(ev->win, r) == 0) {
+        gfx_fill_rect(r->x, r->y, r->w, r->h, GFX_PAT_WHITE);
+        ui_w_breadcrumb_draw(r, bc);
+        ui_win_end_draw();
+    }
+    return rc;
+}
+
 void ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds)
 {
     int fh = body_font_h();
@@ -565,7 +741,7 @@ void ui_w_disclose_draw(const gfx_rect_t *r, const ui_disclose_t *ds)
                   (ds->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_BOLD);
 }
 
-int ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev)
+static int disclose_event_impl(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev)
 {
     if (!r || !ds || !ev || (ds->flags & UI_W_DISABLED))
         return 0;
@@ -579,6 +755,17 @@ int ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t
         return 1;
     }
     return 0;
+}
+
+int ui_w_disclose_event(const gfx_rect_t *r, ui_disclose_t *ds, const ui_event_t *ev)
+{
+    int rc = disclose_event_impl(r, ds, ev);
+
+    if (rc && ev && w2_fast_begin(ev->win, r) == 0) {
+        ui_w_disclose_draw(r, ds);
+        ui_win_end_draw();
+    }
+    return rc;
 }
 
 int ui_w_pages_set(ui_pages_t *p, int idx)

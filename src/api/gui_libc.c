@@ -812,6 +812,12 @@ int ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems)
                           (uint32_t)(uintptr_t)items, (uint32_t)nitems);
 }
 
+int ui_win_popup_context(int win, int16_t x, int16_t y)
+{
+    return (int)api_call3(API_UI_WIN_POPUP_CTX, (uint32_t)win,
+                          (uint32_t)(uint16_t)x, (uint32_t)(uint16_t)y);
+}
+
 int ui_w_term_reset(ui_term_t *t, int cols, int rows)
 {
     return (int)api_call3(API_UI_W_TERM_RESET, (uint32_t)(uintptr_t)t,

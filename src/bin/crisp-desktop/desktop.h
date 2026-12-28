@@ -12,6 +12,7 @@
 #define DESK_TIMER_PANEL    6
 #define DESK_TIMER_NETSTART 7
 #define DESK_TIMER_NETPOLL  8
+#define DESK_TIMER_FLOPPY   9
 
 #define LAUNCH_ROWS 7
 #define LAUNCH_QMAX 40

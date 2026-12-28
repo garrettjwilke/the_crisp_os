@@ -309,7 +309,6 @@ int main(int argc, char **argv)
     ui_win_geom_watch(g_win, "monitor");
     ui_win_geom_apply(g_win, "monitor");
     ui_win_set_menu(g_win, g_menus, 1, 0);
-    ui_win_menu_show(g_win, 1);
     ui_timer_set(g_win, TIMER_REFRESH, 1000);
 
     for (;;) {
@@ -337,6 +336,8 @@ int main(int argc, char **argv)
             continue;
         }
         if (g_tabs.selected == TAB_PROC) {
+            int32_t old_pos = g_table.sb.pos;
+            int16_t old_sel = g_table.selected;
             int tr = ui_w_table_event(&page, &g_table, &ev);
             if (tr == UI_TABLE_EV_SORT) {
                 uint16_t keep = (g_table.selected >= 0 && g_table.selected < g_nproc)
@@ -345,6 +346,8 @@ int main(int argc, char **argv)
                 ui_win_invalidate(g_win, &page);
                 continue;
             }
+            if (tr == 1 && g_table.selected == old_sel && g_table.sb.pos != old_pos)
+                continue;
             if (tr) {
                 ui_win_invalidate(g_win, &page);
                 continue;
@@ -352,7 +355,7 @@ int main(int argc, char **argv)
             {
                 int br = ui_w_button_event(&killb, &g_kill, &ev);
                 if (br == 1) {
-                    ui_win_invalidate(g_win, &killb);
+                    /* Pressed state is painted by the button API. */
                 } else if (br == 2) {
                     if (g_table.selected >= 0 && g_table.selected < g_nproc) {
                         uint16_t pid = g_procs[g_table.selected].pid;

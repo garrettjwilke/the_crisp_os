@@ -259,13 +259,52 @@ size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
         fmt++;
         char tmp[16];
         const char *out = tmp;
+        static const char *const mon_abbr[] = {
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        };
+        static const char *const mon_full[] = {
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        };
+        static const char *const wday_abbr[] = {
+            "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+        };
+        static const char *const wday_full[] = {
+            "Sunday", "Monday", "Tuesday", "Wednesday",
+            "Thursday", "Friday", "Saturday"
+        };
+        int mon = tm->tm_mon;
+        int wday = tm->tm_wday;
+        int hour12;
+
+        if (mon < 0)
+            mon = 0;
+        if (mon > 11)
+            mon = 11;
+        if (wday < 0)
+            wday = 0;
+        if (wday > 6)
+            wday = 6;
+        hour12 = tm->tm_hour % 12;
+        if (hour12 == 0)
+            hour12 = 12;
         switch (*fmt) {
         case 'Y': snprintf(tmp, sizeof(tmp), "%d", tm->tm_year + 1900); break;
+        case 'y': snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100); break;
         case 'm': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1); break;
         case 'd': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday); break;
+        case 'e': snprintf(tmp, sizeof(tmp), "%2d", tm->tm_mday); break;
         case 'H': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour); break;
+        case 'I': snprintf(tmp, sizeof(tmp), "%02d", hour12); break;
         case 'M': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min); break;
         case 'S': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec); break;
+        case 'p': out = (tm->tm_hour < 12) ? "AM" : "PM"; break;
+        case 'b':
+        case 'h': out = mon_abbr[mon]; break;
+        case 'B': out = mon_full[mon]; break;
+        case 'a': out = wday_abbr[wday]; break;
+        case 'A': out = wday_full[wday]; break;
         case '%': tmp[0] = '%'; tmp[1] = 0; break;
         default: tmp[0] = *fmt; tmp[1] = 0; break;
         }

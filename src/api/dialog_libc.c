@@ -268,7 +268,6 @@ static int dlg_run(const char *title, const char *msg, int confirm,
                     result = 0;
                     break;
                 }
-                ui_win_invalidate(win, 0);
             }
         }
         if (ev.type == UI_EV_REDRAW && ui_win_begin_draw(win) == 0) {
@@ -627,12 +626,14 @@ static int file_dialog(char *path, int cap, int save)
                              (ev.type == UI_EV_MOUSE_DOWN ||
                               ev.type == UI_EV_DOUBLE_CLICK ||
                               ev.type == UI_EV_KEY);
+                int entered = 0;
                 if (row_ev && list.selected >= 0 && list.selected < list.count) {
                     if (lr == 2) {
                         if (strcmp(dlg_names[list.selected], "..") == 0 ||
                             S_ISDIR(dlg_modes[list.selected])) {
                             dlg_enter_dir(dir, &list, &tf, path,
                                           dlg_names[list.selected]);
+                            entered = 1;
                         } else if (!save) {
                             dlg_join(path, cap, dir, dlg_names[list.selected]);
                             result = 0;
@@ -646,15 +647,24 @@ static int file_dialog(char *path, int cap, int save)
                         dlg_clear_field(&tf, path);
                     }
                 }
-                ui_win_invalidate(win, 0);
+                if (entered) {
+                    ui_win_invalidate(win, 0);
+                } else if (row_ev) {
+                    if (ui_win_begin_scroll(win) == 0) {
+                        ui_w_textfield_draw(&tf_r, &tf);
+                        ui_win_end_draw();
+                    } else {
+                        ui_win_invalidate(win, &tf_r);
+                    }
+                }
             } else if (ui_w_checkbox_event(&hid_r, &hid, &ev)) {
                 if (ev.type == UI_EV_MOUSE_UP) {
                     ui_set_show_hidden_files(hid.checked);
                     dlg_reset_list(&list, dlg_load_dir(dir));
+                    ui_win_invalidate(win, &list_r);
                 }
-                ui_win_invalidate(win, 0);
             } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
-                ui_win_invalidate(win, &tf_r);
+                /* Field paint is handled by the text-field API. */
             } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
                 if (dlg_accept_or_enter(dir, &list, &tf, path, cap, save)) {
                     result = 0;
@@ -807,9 +817,14 @@ int ui_save_file_in_dir(const char *title, const char *dir,
                 tf.len = (uint16_t)strlen(name_buf);
                 tf.cursor = tf.len;
                 tf.sel = tf.cursor;
-                ui_win_invalidate(win, 0);
+                if (ui_win_begin_scroll(win) == 0) {
+                    ui_w_textfield_draw(&tf_r, &tf);
+                    ui_win_end_draw();
+                } else {
+                    ui_win_invalidate(win, &tf_r);
+                }
             } else if (ui_w_textfield_event(&tf_r, &tf, &ev)) {
-                ui_win_invalidate(win, &tf_r);
+                /* Field paint is handled by the text-field API. */
             } else if (ui_w_button_event(&ok, &okb, &ev) == 2) {
                 try_save = 1;
             } else if (ui_w_button_event(&cancel, &cab, &ev) == 2) {

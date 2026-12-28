@@ -5,6 +5,8 @@
 #include "vfs.h"
 #include "kstring.h"
 #include "proc.h"
+#include "floppy.h"
+#include "blk.h"
 
 typedef struct {
     bool         used;
@@ -142,17 +144,115 @@ static vfs_mount_t *find_mount(const char *abs_path, const char **rel_out)
     return best;
 }
 
+static const fs_ops_t *g_fs_reg[8];
+static int g_fs_n;
+
+static void vfs_register_fs(const fs_ops_t *ops)
+{
+    if (!ops || g_fs_n >= 8)
+        return;
+    g_fs_reg[g_fs_n++] = ops;
+}
+
+static void vfs_fs_init(void)
+{
+    if (g_fs_n)
+        return;
+    vfs_register_fs(&crispfs_ops);
+    vfs_register_fs(&hfs_ops);
+    vfs_register_fs(&hfsplus_ops);
+    vfs_register_fs(&fat_ops);
+}
+
+const fs_ops_t *vfs_fs_ops(int index)
+{
+    vfs_fs_init();
+    if (index < 0 || index >= g_fs_n)
+        return NULL;
+    return g_fs_reg[index];
+}
+
+int vfs_fs_count(void)
+{
+    vfs_fs_init();
+    return g_fs_n;
+}
+
 static const fs_ops_t *lookup_fs_ops(const char *fs_type)
 {
+    int i;
+
+    vfs_fs_init();
     if (!fs_type)
         return NULL;
-    if (kstrcmp(fs_type, "crispfs") == 0)
-        return &crispfs_ops;
     if (kstrcmp(fs_type, "devfs") == 0)
         return &devfs_ops;
-    if (kstrcmp(fs_type, "fat") == 0)
+    if (kstrcmp(fs_type, "fat12") == 0 || kstrcmp(fs_type, "fat16") == 0 ||
+        kstrcmp(fs_type, "fat32") == 0)
         return &fat_ops;
+    if (kstrcmp(fs_type, "hfs+") == 0)
+        return &hfsplus_ops;
+    for (i = 0; i < g_fs_n; i++) {
+        if (kstrcmp(fs_type, g_fs_reg[i]->name) == 0)
+            return g_fs_reg[i];
+    }
     return NULL;
+}
+
+static uint8_t g_probe_sec[512];
+
+static int vfs_fat_bpb(const uint8_t *sec)
+{
+    uint16_t bps;
+    uint8_t spc;
+    uint16_t rsvd;
+    uint8_t nfats;
+
+    if (sec[510] != 0x55 || sec[511] != 0xAA)
+        return 0;
+    bps = (uint16_t)sec[11] | ((uint16_t)sec[12] << 8);
+    spc = sec[13];
+    rsvd = (uint16_t)sec[14] | ((uint16_t)sec[15] << 8);
+    nfats = sec[16];
+    return bps == 512 && spc != 0 && (spc & (spc - 1)) == 0 &&
+           rsvd != 0 && nfats != 0;
+}
+
+static int vfs_identify_fs(blk_dev_t *dev, char *fs_out, uint32_t cap)
+{
+    if (!dev || blk_read(dev, 0, 1, g_probe_sec) != 0)
+        return -1;
+    if (kmemcmp(g_probe_sec, "CRSPFS02", 8) == 0) {
+        if (fs_out && cap) {
+            kstrncpy(fs_out, "crispfs", cap - 1);
+            fs_out[cap - 1] = '\0';
+        }
+        return 0;
+    }
+    if (vfs_fat_bpb(g_probe_sec)) {
+        if (fs_out && cap) {
+            kstrncpy(fs_out, "fat", cap - 1);
+            fs_out[cap - 1] = '\0';
+        }
+        return 0;
+    }
+    if (blk_read(dev, 2, 1, g_probe_sec) != 0)
+        return -1;
+    if (g_probe_sec[0] == 'B' && g_probe_sec[1] == 'D') {
+        if (fs_out && cap) {
+            kstrncpy(fs_out, "hfs", cap - 1);
+            fs_out[cap - 1] = '\0';
+        }
+        return 0;
+    }
+    if (g_probe_sec[0] == 'H' && g_probe_sec[1] == '+') {
+        if (fs_out && cap) {
+            kstrncpy(fs_out, "hfs+", cap - 1);
+            fs_out[cap - 1] = '\0';
+        }
+        return 0;
+    }
+    return -1;
 }
 
 int vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type)
@@ -183,26 +283,38 @@ int vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type)
     kstrcpy(slot->path, mp);
     slot->dev = dev;
 
-    /* Explicit fs_type or auto-probe crispfs then fat */
-    if (fs_type && fs_type[0] != '\0') {
+    /* Explicit fs_type or auto-probe the registered filesystem table */
+    vfs_fs_init();
+    if (fs_type && fs_type[0] != '\0' && kstrcmp(fs_type, "auto") != 0) {
         const fs_ops_t *ops = lookup_fs_ops(fs_type);
-        if (!ops)
+        if (!ops) {
+            kmemset(slot, 0, sizeof(*slot));
             return -1;
+        }
         slot->ops = ops;
-        if (ops->mount(slot, dev) != 0)
+        if (ops->mount(slot, dev) != 0) {
+            kmemset(slot, 0, sizeof(*slot));
             return -1;
+        }
     } else {
-        const fs_ops_t *candidates[2] = { &crispfs_ops, &fat_ops };
         bool ok = false;
-        for (int i = 0; i < 2; i++) {
-            slot->ops = candidates[i];
-            if (candidates[i]->mount(slot, dev) == 0) {
+        int i;
+        if (dev && vfs_identify_fs(dev, NULL, 0) != 0) {
+            kmemset(slot, 0, sizeof(*slot));
+            return -1;
+        }
+        for (i = 0; i < g_fs_n; i++) {
+            slot->ops = g_fs_reg[i];
+            slot->fs_data = NULL;
+            if (g_fs_reg[i]->mount(slot, dev) == 0) {
                 ok = true;
                 break;
             }
         }
-        if (!ok)
+        if (!ok) {
+            kmemset(slot, 0, sizeof(*slot));
             return -1;
+        }
     }
 
     slot->active = true;
@@ -273,6 +385,91 @@ const vfs_mount_t *vfs_get_mount(int index)
     if (index < 0 || index >= VFS_MAX_MOUNTS || !g_mounts[index].active)
         return NULL;
     return &g_mounts[index];
+}
+
+int vfs_mount_busy(const char *mountpoint)
+{
+    char mp[VFS_MAX_PATH];
+    int i;
+
+    vfs_resolve_path(mountpoint, mp, sizeof(mp));
+    for (i = 0; i < VFS_MAX_FDS; i++) {
+        if (g_fds[i].used && g_fds[i].mnt &&
+            kstrcmp(g_fds[i].mnt->path, mp) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+int vfs_vol_label(const char *mountpoint, char *out, uint32_t cap)
+{
+    char mp[VFS_MAX_PATH];
+    int i;
+
+    if (!out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    vfs_resolve_path(mountpoint, mp, sizeof(mp));
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mp) == 0) {
+            if (g_mounts[i].ops && g_mounts[i].ops->label)
+                return g_mounts[i].ops->label(&g_mounts[i], out, cap);
+            if (g_mounts[i].dev)
+                kstrncpy(out, g_mounts[i].dev->name, cap - 1);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int vfs_probe(const char *dev_name, char *fs_out, uint32_t cap)
+{
+    blk_dev_t *dev = blk_find(dev_name);
+    int i;
+
+    if (!dev || !fs_out || cap == 0)
+        return -1;
+    vfs_fs_init();
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].active && g_mounts[i].dev == dev &&
+            g_mounts[i].ops && g_mounts[i].ops->name) {
+            kstrncpy(fs_out, g_mounts[i].ops->name, cap - 1);
+            fs_out[cap - 1] = '\0';
+            return 0;
+        }
+    }
+    /* Identify from volume signatures. A full mount is unnecessary here
+     * and is expensive on floppy media. */
+    return vfs_identify_fs(dev, fs_out, cap);
+}
+
+int vfs_format(const char *dev_name, const char *fs_type, const char *label)
+{
+    blk_dev_t *dev = blk_find(dev_name);
+    const fs_ops_t *ops = lookup_fs_ops(fs_type);
+    int i;
+
+    if (!dev || !ops || !ops->format)
+        return -1;
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].active && g_mounts[i].dev == dev)
+            return -1;
+    }
+    /* crispfs is available on every drive. Other types follow media size. */
+    if (kstrcmp(ops->name, "crispfs") != 0) {
+        uint32_t secs = dev->num_sectors;
+        if (kstrcmp(ops->name, "fat") == 0) {
+            if (secs > 2880U)
+                return -1;
+        } else if (kstrcmp(ops->name, "hfs") == 0) {
+            if (secs != 1600U && secs != 2880U)
+                return -1;
+        } else if (kstrcmp(ops->name, "hfs+") == 0) {
+            if (secs <= 2880U)
+                return -1;
+        }
+    }
+    return ops->format(dev, label);
 }
 
 bool vfs_is_mounted(const char *mountpoint)

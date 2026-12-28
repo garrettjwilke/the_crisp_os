@@ -9,6 +9,13 @@
 #include "ui_theme.h"
 #include "kstring.h"
 
+static void widget_fast_redraw_checkbox(uint16_t win, const gfx_rect_t *r,
+                                        const ui_checkbox_t *cb);
+static void widget_fast_redraw_radio(uint16_t win, const gfx_rect_t *r,
+                                     const ui_radio_t *rb, int16_t group_val);
+static void widget_fast_redraw_button(uint16_t win, const gfx_rect_t *r,
+                                      const ui_button_t *bt);
+
 /* OS-wide multi-click tracker for text fields and text views */
 static const void *g_txt_click_obj;
 static uint32_t    g_txt_click_tick;
@@ -170,7 +177,7 @@ void ui_w_checkbox_draw(const gfx_rect_t *r, const ui_checkbox_t *cb)
         ui_w_focus_ring(r);
 }
 
-int ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev)
+static int checkbox_event_impl(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev)
 {
     if (!r || !cb || !ev || (cb->flags & UI_W_DISABLED))
         return 0;
@@ -192,6 +199,15 @@ int ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t
         }
     }
     return 0;
+}
+
+int ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev)
+{
+    int rc = checkbox_event_impl(r, cb, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_checkbox(ev->win, r, cb);
+    return rc;
 }
 
 /* ---- Radio Button ---- */
@@ -245,7 +261,7 @@ void ui_w_radio_draw(const gfx_rect_t *r, const ui_radio_t *rb, int16_t group_va
         ui_w_focus_ring(r);
 }
 
-int ui_w_radio_event(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, const ui_event_t *ev)
+static int radio_event_impl(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, const ui_event_t *ev)
 {
     if (!r || !rb || !group_val || !ev || (rb->flags & UI_W_DISABLED))
         return 0;
@@ -267,6 +283,15 @@ int ui_w_radio_event(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, co
         }
     }
     return 0;
+}
+
+int ui_w_radio_event(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, const ui_event_t *ev)
+{
+    int rc = radio_event_impl(r, rb, group_val, ev);
+
+    if (rc && ev && group_val)
+        widget_fast_redraw_radio(ev->win, r, rb, *group_val);
+    return rc;
 }
 
 /* ---- Single-Line Text Field ---- */
@@ -347,7 +372,71 @@ void ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf)
         ui_w_focus_ring(r);
 }
 
-int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event_t *ev)
+static void widget_fast_redraw_field(uint16_t win, const gfx_rect_t *r,
+                                    const ui_textfield_t *tf)
+{
+    if (!win || !r || !tf || r->w < 12 || r->h < 14)
+        return;
+    if (ui_win_begin_scroll((int)win) == 0) {
+        ui_w_textfield_draw(r, tf);
+        ui_win_end_draw();
+    } else {
+        ui_win_invalidate((int)win, r);
+    }
+}
+
+static void widget_fast_redraw_view(uint16_t win, const gfx_rect_t *r, ui_textview_t *tv)
+{
+    if (!win || !r || !tv)
+        return;
+    if (ui_win_begin_scroll((int)win) == 0) {
+        ui_w_textview_draw(r, tv);
+        ui_win_end_draw();
+    } else {
+        ui_win_invalidate((int)win, r);
+    }
+}
+
+/* Begin a preserve-draw, or invalidate r when the fast path is unavailable.
+ * Returns 0 when the caller should paint and call ui_win_end_draw(). */
+static int widget_fast_begin(uint16_t win, const gfx_rect_t *r)
+{
+    if (!win || !r)
+        return -1;
+    if (ui_win_begin_scroll((int)win) == 0)
+        return 0;
+    ui_win_invalidate((int)win, r);
+    return -1;
+}
+
+static void widget_fast_redraw_checkbox(uint16_t win, const gfx_rect_t *r,
+                                        const ui_checkbox_t *cb)
+{
+    if (!cb || widget_fast_begin(win, r) != 0)
+        return;
+    ui_w_checkbox_draw(r, cb);
+    ui_win_end_draw();
+}
+
+static void widget_fast_redraw_radio(uint16_t win, const gfx_rect_t *r,
+                                     const ui_radio_t *rb, int16_t group_val)
+{
+    if (!rb || widget_fast_begin(win, r) != 0)
+        return;
+    ui_w_radio_draw(r, rb, group_val);
+    ui_win_end_draw();
+}
+
+static void widget_fast_redraw_button(uint16_t win, const gfx_rect_t *r,
+                                      const ui_button_t *bt)
+{
+    if (!bt || widget_fast_begin(win, r) != 0)
+        return;
+    ui_w_button_draw(r, bt);
+    ui_win_end_draw();
+}
+
+static int textfield_event_impl(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event_t *ev)
 {
     uint16_t i;
 
@@ -595,6 +684,15 @@ int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event
     return 0;
 }
 
+int ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event_t *ev)
+{
+    int rc = textfield_event_impl(r, tf, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_field(ev->win, r, tf);
+    return rc;
+}
+
 /* ---- Scrollable List ---- */
 
 static void list_geom(const gfx_rect_t *r, ui_list_t *list,
@@ -635,11 +733,38 @@ static void list_scroll_to_sel(ui_list_t *list)
         list->sb.pos = 0;
 }
 
+static void list_draw_rows(const gfx_rect_t *inner, ui_list_t *list, int rh, int y0, int y1)
+{
+    int fh = body_font_h();
+    int i, y;
+
+    if (!inner || !list || inner->w <= 0 || inner->h <= 0)
+        return;
+    if (gfx_push_clip(inner) != 0)
+        return;
+    y = inner->y;
+    for (i = (int)list->sb.pos;
+         i < (int)list->count && y < inner->y + inner->h;
+         i++, y += rh) {
+        int sel = (i == (int)list->selected);
+        uint32_t st = sel ? GFX_TEXT_INVERT :
+                      ((list->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
+        if (y + rh <= y0 || y >= y1)
+            continue;
+        if (sel)
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_BLACK);
+        else
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_WHITE);
+        if (list->items && list->items[i])
+            draw_body(inner->x + 4, y + (rh - fh) / 2, list->items[i], -1, st);
+    }
+    gfx_pop_clip();
+}
+
 void ui_w_list_draw(const gfx_rect_t *r, ui_list_t *list)
 {
     gfx_rect_t box_r, sb_r, inner;
-    int rh, i, y;
-    int fh = body_font_h();
+    int rh;
 
     if (!r || !list || r->w < UI_SCROLLBAR_W + 8 || r->h < 18)
         return;
@@ -651,28 +776,14 @@ void ui_w_list_draw(const gfx_rect_t *r, ui_list_t *list)
     inner.w = (int16_t)(box_r.w - 4);
     inner.h = (int16_t)(box_r.h - 4);
 
-    if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
-        y = inner.y;
-        for (i = (int)list->sb.pos;
-             i < (int)list->count && y < inner.y + inner.h;
-             i++, y += rh) {
-            int sel = (i == (int)list->selected);
-            uint32_t st = sel ? GFX_TEXT_INVERT :
-                          ((list->flags & UI_W_DISABLED) ? GFX_TEXT_DIM : GFX_TEXT_NORMAL);
-            if (sel)
-                gfx_fill_rect(inner.x, y, inner.w, rh, GFX_PAT_BLACK);
-            if (list->items && list->items[i])
-                draw_body(inner.x + 4, y + (rh - fh) / 2, list->items[i], -1, st);
-        }
-        gfx_pop_clip();
-    }
+    list_draw_rows(&inner, list, rh, inner.y, inner.y + inner.h);
 
     ui_draw_scrollbar(&sb_r, &list->sb);
     if ((list->flags & UI_W_FOCUSED) && !(list->flags & UI_W_DISABLED))
         ui_w_focus_ring(r);
 }
 
-int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
+static int list_event_impl(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
 {
     gfx_rect_t box_r, sb_r;
     int rh;
@@ -683,6 +794,20 @@ int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
 
     if (ui_scrollbar_event(&sb_r, &list->sb, ev))
         return 1;
+    if (ev->type == UI_EV_MOUSE_WHEEL && pt_in(r, ev->x, ev->y)) {
+        int16_t delta = (int16_t)ev->key;
+        int32_t step = list->sb.step > 0 ? list->sb.step : 1;
+        if (delta > 0)
+            list->sb.pos -= step * (int32_t)delta;
+        else
+            list->sb.pos += step * (int32_t)(-delta);
+        if (list->sb.pos < 0)
+            list->sb.pos = 0;
+        if (list->sb.content > list->sb.viewport &&
+            list->sb.pos > list->sb.content - list->sb.viewport)
+            list->sb.pos = list->sb.content - list->sb.viewport;
+        return 1;
+    }
 
     if ((ev->type == UI_EV_MOUSE_DOWN || ev->type == UI_EV_DOUBLE_CLICK) &&
         pt_in(&box_r, ev->x, ev->y)) {
@@ -723,6 +848,68 @@ int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
         }
     }
     return 0;
+}
+
+static void widget_fast_redraw_list(uint16_t win, const gfx_rect_t *r, ui_list_t *list,
+                                    int32_t old_pos, int16_t old_sel)
+{
+    gfx_rect_t box_r, sb_r, inner, strip;
+    int rh, drows, dy, ady;
+    int y0, y1;
+
+    if (!r || !list || r->w < UI_SCROLLBAR_W + 8 || r->h < 18)
+        return;
+    if (widget_fast_begin(win, r) != 0)
+        return;
+
+    list_geom(r, list, &box_r, &sb_r, &rh);
+    inner.x = (int16_t)(box_r.x + 2);
+    inner.y = (int16_t)(box_r.y + 2);
+    inner.w = (int16_t)(box_r.w - 4);
+    inner.h = (int16_t)(box_r.h - 4);
+    drows = (int)(list->sb.pos - old_pos);
+    ady = drows < 0 ? -drows : drows;
+    dy = ady * rh;
+
+    if (drows != 0 && old_sel == list->selected && inner.w > 0 && inner.h > 0 &&
+        dy > 0 && dy < inner.h) {
+        gfx_scroll_rect(&inner, 0, -drows * rh);
+        strip = inner;
+        if (drows > 0) {
+            strip.y = (int16_t)(inner.y + inner.h - dy);
+            strip.h = (int16_t)dy;
+        } else {
+            strip.h = (int16_t)dy;
+        }
+        gfx_fill_rect(strip.x, strip.y, strip.w, strip.h, GFX_PAT_WHITE);
+        y0 = strip.y;
+        y1 = strip.y + strip.h;
+        if (y0 < inner.y)
+            y0 = inner.y;
+        if (y1 > inner.y + inner.h)
+            y1 = inner.y + inner.h;
+        list_draw_rows(&inner, list, rh, y0, y1);
+        /* Partial last row can shift even when it is outside the exposed strip. */
+        if (inner.h > rh)
+            list_draw_rows(&inner, list, rh, inner.y + inner.h - rh, inner.y + inner.h);
+        ui_draw_scrollbar(&sb_r, &list->sb);
+        if ((list->flags & UI_W_FOCUSED) && !(list->flags & UI_W_DISABLED))
+            ui_w_focus_ring(r);
+    } else {
+        ui_w_list_draw(r, list);
+    }
+    ui_win_end_draw();
+}
+
+int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
+{
+    int32_t old_pos = list ? list->sb.pos : 0;
+    int16_t old_sel = list ? list->selected : -1;
+    int rc = list_event_impl(r, list, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_list(ev->win, r, list, old_pos, old_sel);
+    return rc;
 }
 
 /* ---- Progress Bar ---- */
@@ -838,7 +1025,7 @@ void ui_w_dropdown_draw_popup(const gfx_rect_t *r, const ui_dropdown_t *dd)
     }
 }
 
-int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev)
+static int dropdown_event_impl(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev)
 {
     gfx_rect_t pop;
 
@@ -893,6 +1080,48 @@ int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t
     return 0;
 }
 
+static void widget_fast_redraw_dropdown(uint16_t win, const gfx_rect_t *r,
+                                        ui_dropdown_t *dd, int was_open)
+{
+    gfx_rect_t pop, dirty;
+
+    if (!r || !dd)
+        return;
+    dd_popup_rect(r, dd, &pop);
+    dirty = pop;
+    dirty.w = (int16_t)(dirty.w + 2);
+    dirty.h = (int16_t)(dirty.h + 2);
+    if (r->y < dirty.y)
+        dirty.y = r->y;
+    dirty.h = (int16_t)((pop.y + pop.h + 2) - dirty.y);
+    if (r->x < dirty.x)
+        dirty.x = r->x;
+    if (r->x + r->w > dirty.x + dirty.w)
+        dirty.w = (int16_t)(r->x + r->w - dirty.x);
+
+    if (was_open && !dd->open) {
+        /* Closing uncovers whatever sat under the popup. */
+        ui_win_invalidate((int)win, &dirty);
+        return;
+    }
+    if (widget_fast_begin(win, &dirty) != 0)
+        return;
+    ui_w_dropdown_draw(r, dd);
+    if (dd->open)
+        ui_w_dropdown_draw_popup(r, dd);
+    ui_win_end_draw();
+}
+
+int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev)
+{
+    int was_open = dd ? dd->open : 0;
+    int rc = dropdown_event_impl(r, dd, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_dropdown(ev->win, r, dd, was_open);
+    return rc;
+}
+
 /* ---- Retained Button ---- */
 
 void ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt)
@@ -913,7 +1142,7 @@ void ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt)
         ui_w_focus_ring(r);
 }
 
-int ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev)
+static int button_event_impl(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev)
 {
     if (!r || !bt || !ev || (bt->flags & UI_W_DISABLED))
         return 0;
@@ -938,6 +1167,15 @@ int ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev
         }
     }
     return 0;
+}
+
+int ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev)
+{
+    int rc = button_event_impl(r, bt, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_button(ev->win, r, bt);
+    return rc;
 }
 
 /* ---- Multiline Text View ---- */
@@ -1294,7 +1532,7 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
     g_tv_cache.valid = 1;
 }
 
-int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
+static int textview_event_impl(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
 {
     gfx_rect_t box, sb, inner;
     int lh = tv_line_h();
@@ -1314,6 +1552,21 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
     inner.h = (int16_t)(box.h - 4);
 
     if (ui_scrollbar_event(&sb, &tv->sb, ev)) {
+        tv->scroll_y = tv->sb.pos * lh;
+        return 1;
+    }
+    if (ev->type == UI_EV_MOUSE_WHEEL && pt_in(r, ev->x, ev->y)) {
+        int16_t delta = (int16_t)ev->key;
+        int32_t step = tv->sb.step > 0 ? tv->sb.step : 1;
+        if (delta > 0)
+            tv->sb.pos -= step * (int32_t)delta;
+        else
+            tv->sb.pos += step * (int32_t)(-delta);
+        if (tv->sb.pos < 0)
+            tv->sb.pos = 0;
+        if (tv->sb.content > tv->sb.viewport &&
+            tv->sb.pos > tv->sb.content - tv->sb.viewport)
+            tv->sb.pos = tv->sb.content - tv->sb.viewport;
         tv->scroll_y = tv->sb.pos * lh;
         return 1;
     }
@@ -1429,7 +1682,7 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
                 tf.sel = tf.cursor;
             rc = 1;
         } else {
-            rc = ui_w_textfield_event(&fake, &tf, ev);
+            rc = textfield_event_impl(&fake, &tf, ev);
         }
         tv->len = tf.len;
         tv->cursor = tf.cursor;
@@ -1439,6 +1692,15 @@ int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t
             tv_ensure_caret(tv, inner.w, inner.h);
         return rc;
     }
+}
+
+int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
+{
+    int rc = textview_event_impl(r, tv, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_view(ev->win, r, tv);
+    return rc;
 }
 
 /* ---- Table ---- */
@@ -1478,10 +1740,41 @@ static void table_draw_sort_arrow(int x, int y, int desc)
     }
 }
 
+static void table_draw_rows(const gfx_rect_t *inner, ui_table_t *tb, int rh,
+                            int cols, int cw, int y0, int y1)
+{
+    int fh = body_font_h();
+    int i, c, y;
+
+    if (!inner || !tb || inner->w <= 0 || inner->h <= 0)
+        return;
+    if (gfx_push_clip(inner) != 0)
+        return;
+    y = inner->y;
+    for (i = (int)tb->sb.pos; i < (int)tb->rows && y < inner->y + inner->h; i++, y += rh) {
+        int sel = (i == (int)tb->selected);
+        if (y + rh <= y0 || y >= y1)
+            continue;
+        if (sel)
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_BLACK);
+        else
+            gfx_fill_rect(inner->x, y, inner->w, rh, GFX_PAT_WHITE);
+        for (c = 0; c < cols; c++) {
+            const char *cell = 0;
+            if (tb->cells)
+                cell = tb->cells[i * tb->cols + c];
+            if (cell)
+                draw_body(inner->x + 2 + c * cw, y + (rh - fh) / 2, cell, -1,
+                          sel ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL);
+        }
+    }
+    gfx_pop_clip();
+}
+
 void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
 {
     gfx_rect_t box, sb, inner;
-    int rh, hh, i, c, y, cols, cw;
+    int rh, hh, c, cols, cw;
     int fh = body_font_h();
     int sortable;
 
@@ -1530,29 +1823,13 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
     inner.y = (int16_t)(box.y + 2 + hh);
     inner.w = (int16_t)(box.w - 4);
     inner.h = (int16_t)(box.h - 4 - hh);
-    if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
-        y = inner.y;
-        for (i = (int)tb->sb.pos; i < (int)tb->rows && y < inner.y + inner.h; i++, y += rh) {
-            int sel = (i == (int)tb->selected);
-            if (sel)
-                gfx_fill_rect(inner.x, y, inner.w, rh, GFX_PAT_BLACK);
-            for (c = 0; c < cols; c++) {
-                const char *cell = 0;
-                if (tb->cells)
-                    cell = tb->cells[i * tb->cols + c];
-                if (cell)
-                    draw_body(inner.x + 2 + c * cw, y + (rh - fh) / 2, cell, -1,
-                              sel ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL);
-            }
-        }
-        gfx_pop_clip();
-    }
+    table_draw_rows(&inner, tb, rh, cols, cw, inner.y, inner.y + inner.h);
     ui_draw_scrollbar(&sb, &tb->sb);
     if ((tb->flags & UI_W_FOCUSED) && !(tb->flags & UI_W_DISABLED))
         ui_w_focus_ring(r);
 }
 
-int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
+static int table_event_impl(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
 {
     gfx_rect_t box, sb;
     int rh, hh, cols, cw;
@@ -1562,6 +1839,20 @@ int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
     table_geom(r, tb, &box, &sb, &rh, &hh);
     if (ui_scrollbar_event(&sb, &tb->sb, ev))
         return 1;
+    if (ev->type == UI_EV_MOUSE_WHEEL && pt_in(r, ev->x, ev->y)) {
+        int16_t delta = (int16_t)ev->key;
+        int32_t step = tb->sb.step > 0 ? tb->sb.step : 1;
+        if (delta > 0)
+            tb->sb.pos -= step * (int32_t)delta;
+        else
+            tb->sb.pos += step * (int32_t)(-delta);
+        if (tb->sb.pos < 0)
+            tb->sb.pos = 0;
+        if (tb->sb.content > tb->sb.viewport &&
+            tb->sb.pos > tb->sb.content - tb->sb.viewport)
+            tb->sb.pos = tb->sb.content - tb->sb.viewport;
+        return 1;
+    }
     cols = tb->cols;
     if (cols < 1) cols = 1;
     if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
@@ -1609,6 +1900,72 @@ int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
             return 2;
     }
     return 0;
+}
+
+static void widget_fast_redraw_table(uint16_t win, const gfx_rect_t *r, ui_table_t *tb,
+                                     int32_t old_pos, int16_t old_sel)
+{
+    gfx_rect_t box, sb, inner, strip;
+    int rh, hh, cols, cw, drows, dy, ady;
+    int y0, y1;
+
+    if (!r || !tb || r->w < UI_SCROLLBAR_W + 16 || r->h < 24)
+        return;
+    if (widget_fast_begin(win, r) != 0)
+        return;
+
+    table_geom(r, tb, &box, &sb, &rh, &hh);
+    cols = tb->cols;
+    if (cols < 1) cols = 1;
+    if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
+    cw = (box.w - 4) / cols;
+    inner.x = (int16_t)(box.x + 2);
+    inner.y = (int16_t)(box.y + 2 + hh);
+    inner.w = (int16_t)(box.w - 4);
+    inner.h = (int16_t)(box.h - 4 - hh);
+    drows = (int)(tb->sb.pos - old_pos);
+    ady = drows < 0 ? -drows : drows;
+    dy = ady * rh;
+
+    if (drows != 0 && old_sel == tb->selected && inner.w > 0 && inner.h > 0 &&
+        dy > 0 && dy < inner.h) {
+        gfx_scroll_rect(&inner, 0, -drows * rh);
+        strip = inner;
+        if (drows > 0) {
+            strip.y = (int16_t)(inner.y + inner.h - dy);
+            strip.h = (int16_t)dy;
+        } else {
+            strip.h = (int16_t)dy;
+        }
+        gfx_fill_rect(strip.x, strip.y, strip.w, strip.h, GFX_PAT_WHITE);
+        y0 = strip.y;
+        y1 = strip.y + strip.h;
+        if (y0 < inner.y)
+            y0 = inner.y;
+        if (y1 > inner.y + inner.h)
+            y1 = inner.y + inner.h;
+        table_draw_rows(&inner, tb, rh, cols, cw, y0, y1);
+        if (inner.h > rh)
+            table_draw_rows(&inner, tb, rh, cols, cw, inner.y + inner.h - rh,
+                            inner.y + inner.h);
+        ui_draw_scrollbar(&sb, &tb->sb);
+        if ((tb->flags & UI_W_FOCUSED) && !(tb->flags & UI_W_DISABLED))
+            ui_w_focus_ring(r);
+    } else {
+        ui_w_table_draw(r, tb);
+    }
+    ui_win_end_draw();
+}
+
+int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
+{
+    int32_t old_pos = tb ? tb->sb.pos : 0;
+    int16_t old_sel = tb ? tb->selected : -1;
+    int rc = table_event_impl(r, tb, ev);
+
+    if (rc && ev)
+        widget_fast_redraw_table(ev->win, r, tb, old_pos, old_sel);
+    return rc;
 }
 
 /* ---- Terminal (VT100 cell grid, Terminus 8x14) ---- */

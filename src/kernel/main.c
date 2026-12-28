@@ -13,6 +13,7 @@
 #include "netif.h"
 #include "gui.h"
 #include "floppy.h"
+#include "disk.h"
 
 /* Parse /etc/mounts: simple lines of "<device> <mountpoint> [fstype]" */
 static void mount_from_etc_mounts(void)
@@ -352,6 +353,8 @@ void kmain(void)
 
     /* Auto-mount disks listed in /etc/mounts (e.g. HD20_the_crisp_home.hda -> /home) */
     mount_from_etc_mounts();
+    vfs_mkdir("/media");
+    disk_automount_all();
 
     /* Initialize user home directory & XDG env (runs /bin/setup on fresh home disk) */
     init_home_and_xdg();

@@ -167,18 +167,42 @@ static void poll_snow_absolute(void)
 void mouse_adb_report(const uint8_t *data, int len)
 {
     int dx, dy;
+    uint16_t buttons = 0;
+
     if (!data || len < 2)
         return;
-    /* Byte 0: bit7 = button (0=down), bits6-0 = Y; byte 1: bits6-0 = X */
-    if (data[0] & 0x80)
-        g_buttons &= (uint16_t)~1U;
-    else
-        g_buttons |= 1U;
+    /* Classic: byte0 bit7 = left (0=down), bits6-0 = Y;
+     * byte1 bit7 = right (0=down), bits6-0 = X.
+     * Extended handler 4 adds button pairs in later bytes. */
+    if (!(data[0] & 0x80))
+        buttons |= UI_BTN_LEFT;
+    if (!(data[1] & 0x80))
+        buttons |= UI_BTN_RIGHT;
+    if (len >= 3) {
+        if (!(data[2] & 0x80))
+            buttons |= UI_BTN_MIDDLE;
+        if (!(data[2] & 0x08))
+            buttons |= 8U;
+    }
+    if (len >= 4) {
+        if (!(data[3] & 0x80))
+            buttons |= 16U;
+        if (!(data[3] & 0x08))
+            buttons |= 32U;
+    }
+    g_buttons = buttons;
     dy = scale_delta(signed7(data[0]));
     dx = scale_delta(signed7(data[1]));
     g_x = (int16_t)(g_x + dx);
     g_y = (int16_t)(g_y + dy);
     clamp_pos();
+}
+
+void mouse_add_wheel(int delta)
+{
+    if (!delta)
+        return;
+    ui_on_wheel(g_x, g_y, delta);
 }
 
 void mouse_init(bool use_adb)

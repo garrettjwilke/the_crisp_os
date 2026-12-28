@@ -10,7 +10,7 @@
 
 - Open the Status Panel by clicking the small 8x8 button above Edit on the dock, or with the configured `Cmd` shortcut (default `Cmd-/`). The panel card still appears in the screen corner chosen in Settings → Status Panel. When the dock is hidden, reveal it from the bottom-center band or use the shortcut.
 
-- The Status Panel Quick tab has a Network On/Off button, shortcuts to Settings, Network, and Display, and any pinned quick settings. Theme and Title double-click open a choice list. Click the value you want. Checkboxes still toggle in one click. Wallpaper, dock size, and mouse speed are in Settings. Apps open from the dock and launcher.
+- The Status Panel Quick tab has a Network On/Off button, a Network settings button, and any pinned quick settings. Theme and Title double-click open a choice list. Click the value you want. Checkboxes still toggle in one click. Wallpaper, dock size, and mouse speed are in Settings. Apps open from the dock and launcher. The panel clock starts on 12-hour time and follows Settings → Date & Time for 12-hour or 24-hour time and the date format. Click the clock to open that page.
 
 - Open the app launcher:
 `Cmd-Space`
@@ -18,12 +18,14 @@
 - Quit the focused app:
 `Cmd-Q`
 
-- Return to the TTY shell from the Status Panel **TTY shell** button, to the left of **Reboot** and **Shut Down**.
+- **System Settings** sits above the Status Panel footer. Return to the TTY shell from **TTY shell**, to the left of **Reboot** and **Shut Down**.
 
 - The dock sits at the bottom center and grows with the number of pinned and running apps. Hover an icon to see its name. Dock icons launch or raise apps. Terminal, Files, Editor, and Settings are pinned by default. GUI Lab stays in the launcher. The Status Panel button sits above Edit and does not take an icon slot. Fullscreen always autohides the dock, even when Smart auto-hide and Hide dock when maximized are off. Other apps can still open and come to the front while an app stays fullscreen. When the dock is hidden, move the pointer to the bottom-center band of the screen to show it, or open the Status Panel with the shortcut.
 
 - Click Edit on the dock label strip to change pins. Select an icon, drag it to a new slot or use Move Left / Move Right, and Remove to unpin it. Click + to add an app. Save keeps the new pins; Cancel leaves them unchanged.
 
-- Desktop icons: Disk, Home, and Trash. Click an icon to highlight it. Double-click to open it. Click the wallpaper to clear the selection. Disk opens `/`, Home opens your home folder, and Trash opens the Trash.
+- Desktop icons: Home and Trash stay on the desktop. Disk appears only when a floppy is in the drive. Click an icon to highlight it. Double-click to open it. Click the wallpaper to clear the selection. Disk opens the floppy at its `/media` mount path (or `/` when the machine booted from that floppy). If a newly inserted floppy is blank or unreadable, Disk appears and the desktop asks **Format disk?** and can open Disk Utility with that floppy selected. Disk Utility is launched as the 68000 app on an SE or Classic. The rest of the desktop stays usable while that check runs. Home opens your home folder, and Trash opens the Trash. Extra hard-disk volumes stay in Files. Files dropped on the desktop are copied into `~/Desktop` and shown as icons. Drop files on Disk to copy them onto that volume, or on Trash to move them to Trash. Drag Disk onto Trash to eject it.
+
+- Right-click or Ctrl-click the wallpaper or an icon for Open. A mounted floppy also offers Eject. The scroll wheel scrolls lists and other scrolling views. A Wombat USB-to-ADB adapter can keep its default right-click (Control-click) and wheel-as-arrow-keys modes, or use NeXT / RIGHT CLICK mode for a true second button.
 
 - Desktop preferences live in `~/.config/desktop/`.

@@ -185,12 +185,14 @@ int ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
                 fp.list.selected--;
                 if (fp.list.selected < fp.list.sb.pos)
                     fp.list.sb.pos = fp.list.selected;
-                ui_win_invalidate(win, 0);
+                ui_win_invalidate(win, &list_r);
+                ui_win_invalidate(win, &prev_r);
             } else if (ev.key == UI_KEY_DOWN && fp.list.selected + 1 < fp.count) {
                 fp.list.selected++;
                 if (fp.list.selected >= fp.list.sb.pos + 7)
                     fp.list.sb.pos = fp.list.selected - 6;
-                ui_win_invalidate(win, 0);
+                ui_win_invalidate(win, &list_r);
+                ui_win_invalidate(win, &prev_r);
             }
             continue;
         }
@@ -198,9 +200,13 @@ int ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
             applied = 1;
             break;
         }
-        if (ui_w_list_event(&list_r, &fp.list, &ev)) {
-            ui_win_invalidate(win, 0);
-            continue;
+        {
+            int16_t old_sel = fp.list.selected;
+            if (ui_w_list_event(&list_r, &fp.list, &ev)) {
+                if (fp.list.selected != old_sel)
+                    ui_win_invalidate(win, &prev_r);
+                continue;
+            }
         }
         if (ev.type == UI_EV_MOUSE_UP) {
             if (gfx_rect_contains(&bcancel, ev.x, ev.y))
@@ -383,7 +389,7 @@ int ui_choice_picker(const char *title, const char *const *items, int count,
                 chosen = cp.list.selected;
                 break;
             }
-            ui_win_invalidate(win, 0);
+            /* List paint is handled by the list API. */
         }
     }
 
@@ -767,7 +773,15 @@ int ui_settings_run(const ui_settings_desc_t *desc)
             continue;
         }
         if (psb_r.w > 0 && ui_scrollbar_event(&psb_r, &sw.page_sb, &ev)) {
-            ui_win_invalidate(sw.win, 0);
+            if (ui_win_begin_scroll(sw.win) == 0) {
+                gfx_fill_rect(&page_r, GFX_PAT_WHITE);
+                set_draw_page(&sw, &page_r);
+                ui_draw_scrollbar(&psb_r, &sw.page_sb);
+                ui_win_end_draw();
+            } else {
+                ui_win_invalidate(sw.win, &page_r);
+                ui_win_invalidate(sw.win, &psb_r);
+            }
             continue;
         }
         if (ui_w_sidebar_event(&sb_r, &sw.sb, &ev)) {
@@ -778,8 +792,17 @@ int ui_settings_run(const ui_settings_desc_t *desc)
         if (ev.type == UI_EV_MOUSE_UP) {
             if (gfx_rect_contains(&done_r, ev.x, ev.y))
                 break;
-            if (set_hit_page(&sw, &page_r, ev.x, ev.y))
-                ui_win_invalidate(sw.win, 0);
+            if (set_hit_page(&sw, &page_r, ev.x, ev.y)) {
+                if (ui_win_begin_scroll(sw.win) == 0) {
+                    gfx_fill_rect(&page_r, GFX_PAT_WHITE);
+                    set_draw_page(&sw, &page_r);
+                    if (psb_r.w > 0)
+                        ui_draw_scrollbar(&psb_r, &sw.page_sb);
+                    ui_win_end_draw();
+                } else {
+                    ui_win_invalidate(sw.win, &page_r);
+                }
+            }
         }
     }
 

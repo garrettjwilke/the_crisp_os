@@ -83,7 +83,8 @@ KERNEL_ASM_SRCS := \
 	src/kernel/arch/m68k/asm_fb.S \
 	src/kernel/arch/m68k/asm_cursor.S \
 	src/kernel/arch/m68k/asm_net.S \
-	src/kernel/lib/asm_string.S
+	src/kernel/lib/asm_string.S \
+	src/kernel/drivers/floppy_iwm.S
 
 KERNEL_C_SRCS := \
 	src/kernel/main.c \
@@ -122,6 +123,9 @@ KERNEL_C_SRCS := \
 	src/kernel/fs/devfs.c \
 	src/kernel/fs/crispfs.c \
 	src/kernel/fs/fat.c \
+	src/kernel/fs/hfs.c \
+	src/kernel/fs/hfsplus.c \
+	src/kernel/fs/disk.c \
 	src/kernel/net/net.c \
 	src/kernel/net/sock.c
 
@@ -419,6 +423,10 @@ $(OBJROOT)/src/api/icon_libc.o: src/api/icon_libc.c src/api/include/crisp_gui.h 
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
+$(OBJROOT)/src/api/disk_libc.o: src/api/disk_libc.c src/api/include/crisp_disk.h src/kernel/include/disk.h | $(OBJROOT)
+	@mkdir -p $(dir $@)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
 $(OBJROOT)/src/api/posix_ext.o: src/api/posix_ext.c | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -443,7 +451,7 @@ $(OBJROOT)/gen/gen_icons.o: $(GEN_DIR)/gen_icons.c $(GEN_DIR)/gen_icons.h src/ke
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/netcfg_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o
+$(LIBCRISP): $(OBJROOT)/src/api/posix_libc.o $(OBJROOT)/src/api/posix_ext.o $(OBJROOT)/src/api/disk_libc.o $(OBJROOT)/src/api/net_libc.o $(OBJROOT)/src/api/netcfg_libc.o $(OBJROOT)/src/api/tui.o $(OBJROOT)/src/api/gui_libc.o $(OBJROOT)/src/api/icon_libc.o $(OBJROOT)/src/api/xdg_libc.o $(OBJROOT)/src/api/dialog_libc.o $(OBJROOT)/src/api/settings_libc.o $(OBJROOT)/src/api/desktop_libc.o $(OBJROOT)/src/api/asm_mem.o $(OBJROOT)/src/api/asm_str.o $(OBJROOT)/src/api/asm_fast.o $(OBJROOT)/src/api/asm_setjmp.o
 	$(AR) rcs $@ $^
 
 # ---- Base OS binaries (src/bin/<name>/ -> HD00:/bin) ----

@@ -135,6 +135,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_set_context_menu((int)a1,
                                        (const ui_menu_item_t *)(uintptr_t)a2,
                                        (int)a3);
+    case API_UI_WIN_POPUP_CTX:
+        return ui_win_popup_context((int)a1, (int16_t)a2, (int16_t)a3);
 
     case API_GFX_GET_INFO:
         gfx_get_info((gfx_info_t *)(uintptr_t)a1);

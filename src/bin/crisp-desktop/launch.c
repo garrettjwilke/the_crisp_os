@@ -264,8 +264,19 @@ void launch_event(const ui_event_t *ev)
         }
     }
     if (ui_w_textfield_event(&tf, &g_tf, ev)) {
+        gfx_rect_t c, list;
+
         launch_sync_query();
-        ui_win_invalidate(g_launch, 0);
+        if (ui_win_content(g_launch, &c) == 0) {
+            list.x = 0;
+            list.y = 26;
+            list.w = c.w;
+            list.h = (int16_t)(c.h - 26);
+            if (list.h > 0)
+                ui_win_invalidate(g_launch, &list);
+        } else {
+            ui_win_invalidate(g_launch, 0);
+        }
         return;
     }
     if (ev->type == UI_EV_MOUSE_UP) {

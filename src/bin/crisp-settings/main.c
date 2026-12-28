@@ -25,7 +25,6 @@ enum {
     PG_TIME,
     PG_MOUSE,
     PG_SOUND,
-    PG_DISPLAY,
     PG_NET,
     PG_COUNT
 };
@@ -39,7 +38,6 @@ static const ui_sidebar_item_t g_items[] = {
     { "Date & Time", 0, 0 },
     { "Mouse", 0, 0 },
     { "Sound", 0, 0 },
-    { "Display", 0, 0 },
     { "Network", 0, 0 }
 };
 
@@ -68,9 +66,20 @@ static crisp_desk_prefs_t g_prefs;
 static char g_user[24];
 static ui_textfield_t g_user_tf;
 static char g_user_buf[24];
-static int g_time_field; /* 0=hour 1=min 2=year 3=mon 4=day */
+enum {
+    TF_HOUR = 0,
+    TF_MIN,
+    TF_SEC,
+    TF_YEAR,
+    TF_MON,
+    TF_DAY,
+    TF_COUNT
+};
 static int g_time_dirty;
+static int g_time_focus; /* -1 = none, else TF_* */
 static struct tm g_tm;
+static ui_textfield_t g_time_tf[TF_COUNT];
+static char g_time_buf[TF_COUNT][8];
 static char g_panel_pins[CRISP_PANEL_PIN_MAX][CRISP_PANEL_ID_MAX];
 static int g_npanel_pins;
 static int g_capturing_key;
@@ -84,6 +93,13 @@ static char g_themes[THEME_LIST_MAX][CRISP_THEME_NAME_MAX];
 static const char *g_theme_ptrs[THEME_LIST_MAX];
 static int g_nthemes;
 static ui_list_t g_theme_list;
+static const char *const g_date_fmt_labs[] = {
+    "Dec 27", "27 Dec", "12/27", "27/12", "2026-12-27"
+};
+static ui_dropdown_t g_date_dd;
+static int g_date_dd_hold;
+
+#define THEME_LIST_H 48
 
 static void reload_custom_pats(void)
 {
@@ -225,12 +241,16 @@ static void save_user(void)
     int fd;
     if (!g_user_buf[0])
         return;
+    if (strcmp(g_user_buf, g_user) == 0)
+        return;
     fd = open("/home/.crisp_user", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
     write(fd, g_user_buf, strlen(g_user_buf));
     write(fd, "\n", 1);
     close(fd);
+    strncpy(g_user, g_user_buf, sizeof(g_user) - 1);
+    g_user[sizeof(g_user) - 1] = '\0';
 }
 
 static void save_prefs(void)
@@ -284,6 +304,303 @@ static void draw_check(int x, int y, const char *label, int checked)
     ui_w_checkbox_draw(&r, &cb);
 }
 
+static int days_in_month(int year, int mon)
+{
+    static const int mdays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int d;
+
+    if (mon < 0)
+        mon = 0;
+    if (mon > 11)
+        mon = 11;
+    d = mdays[mon];
+    if (mon == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0))
+        d = 29;
+    return d;
+}
+
+static int hour_display(void)
+{
+    int h;
+
+    if (g_prefs.clock_24)
+        return g_tm.tm_hour;
+    h = g_tm.tm_hour % 12;
+    return h ? h : 12;
+}
+
+static void time_field_set_text(int i, const char *s)
+{
+    ui_textfield_t *tf = &g_time_tf[i];
+
+    strncpy(g_time_buf[i], s, sizeof(g_time_buf[i]) - 1);
+    g_time_buf[i][sizeof(g_time_buf[i]) - 1] = '\0';
+    tf->len = (uint16_t)strlen(g_time_buf[i]);
+    tf->cursor = tf->len;
+    tf->sel = tf->cursor;
+}
+
+static void time_sync_fields(void)
+{
+    char s[8];
+    int i;
+
+    snprintf(s, sizeof(s), "%d", hour_display());
+    time_field_set_text(TF_HOUR, s);
+    snprintf(s, sizeof(s), "%02d", g_tm.tm_min);
+    time_field_set_text(TF_MIN, s);
+    snprintf(s, sizeof(s), "%02d", g_tm.tm_sec);
+    time_field_set_text(TF_SEC, s);
+    snprintf(s, sizeof(s), "%d", g_tm.tm_year + 1900);
+    time_field_set_text(TF_YEAR, s);
+    snprintf(s, sizeof(s), "%d", g_tm.tm_mon + 1);
+    time_field_set_text(TF_MON, s);
+    snprintf(s, sizeof(s), "%d", g_tm.tm_mday);
+    time_field_set_text(TF_DAY, s);
+    for (i = 0; i < TF_COUNT; i++) {
+        if (i == g_time_focus) {
+            g_time_tf[i].flags |= UI_W_FOCUSED;
+            g_time_tf[i].caret_on = 1;
+        } else {
+            g_time_tf[i].flags &= (uint16_t)~UI_W_FOCUSED;
+            g_time_tf[i].caret_on = 0;
+        }
+    }
+}
+
+static int parse_field_int(int i, int fallback)
+{
+    const char *s = g_time_buf[i];
+    int v = 0;
+    int any = 0;
+
+    if (!s)
+        return fallback;
+    while (*s == ' ')
+        s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        any = 1;
+        s++;
+    }
+    return any ? v : fallback;
+}
+
+static void time_clamp_day(void)
+{
+    int maxd = days_in_month(g_tm.tm_year + 1900, g_tm.tm_mon);
+
+    if (g_tm.tm_mday < 1)
+        g_tm.tm_mday = 1;
+    if (g_tm.tm_mday > maxd)
+        g_tm.tm_mday = maxd;
+}
+
+static void time_commit_fields(void)
+{
+    int hour = parse_field_int(TF_HOUR, hour_display());
+    int year = parse_field_int(TF_YEAR, g_tm.tm_year + 1900);
+    int mon = parse_field_int(TF_MON, g_tm.tm_mon + 1);
+    int day = parse_field_int(TF_DAY, g_tm.tm_mday);
+    int min = parse_field_int(TF_MIN, g_tm.tm_min);
+    int sec = parse_field_int(TF_SEC, g_tm.tm_sec);
+
+    if (g_prefs.clock_24) {
+        if (hour < 0)
+            hour = 0;
+        if (hour > 23)
+            hour = 23;
+        g_tm.tm_hour = hour;
+    } else {
+        int pm = g_tm.tm_hour >= 12;
+        if (hour < 1)
+            hour = 1;
+        if (hour > 12)
+            hour = 12;
+        if (hour == 12)
+            g_tm.tm_hour = pm ? 12 : 0;
+        else
+            g_tm.tm_hour = pm ? hour + 12 : hour;
+    }
+    if (min < 0)
+        min = 0;
+    if (min > 59)
+        min = 59;
+    if (sec < 0)
+        sec = 0;
+    if (sec > 59)
+        sec = 59;
+    if (year < 1970)
+        year = 1970;
+    if (year > 2099)
+        year = 2099;
+    if (mon < 1)
+        mon = 1;
+    if (mon > 12)
+        mon = 12;
+    g_tm.tm_min = min;
+    g_tm.tm_sec = sec;
+    g_tm.tm_year = year - 1900;
+    g_tm.tm_mon = mon - 1;
+    g_tm.tm_mday = day;
+    time_clamp_day();
+    time_sync_fields();
+}
+
+static void time_focus_field(int i)
+{
+    if (g_time_focus >= 0 && g_time_focus != i)
+        time_commit_fields();
+    g_time_focus = i;
+    g_time_dirty = 1;
+    time_sync_fields();
+    if (i >= 0 && i < TF_COUNT) {
+        g_time_tf[i].sel = 0;
+        g_time_tf[i].cursor = g_time_tf[i].len;
+        g_time_tf[i].flags |= UI_W_FOCUSED;
+        g_time_tf[i].caret_on = 1;
+    }
+}
+
+static void time_nudge_field(int i, int dir)
+{
+    time_commit_fields();
+    if (i == TF_HOUR)
+        g_tm.tm_hour = (g_tm.tm_hour + dir + 24) % 24;
+    else if (i == TF_MIN)
+        g_tm.tm_min = (g_tm.tm_min + dir + 60) % 60;
+    else if (i == TF_SEC)
+        g_tm.tm_sec = (g_tm.tm_sec + dir + 60) % 60;
+    else if (i == TF_YEAR) {
+        g_tm.tm_year += dir;
+        if (g_tm.tm_year < 70)
+            g_tm.tm_year = 70;
+        if (g_tm.tm_year > 199)
+            g_tm.tm_year = 199;
+    } else if (i == TF_MON)
+        g_tm.tm_mon = (g_tm.tm_mon + dir + 12) % 12;
+    else if (i == TF_DAY) {
+        int maxd = days_in_month(g_tm.tm_year + 1900, g_tm.tm_mon);
+        g_tm.tm_mday += dir;
+        if (g_tm.tm_mday < 1)
+            g_tm.tm_mday = maxd;
+        if (g_tm.tm_mday > maxd)
+            g_tm.tm_mday = 1;
+    }
+    time_clamp_day();
+    g_time_dirty = 1;
+    g_time_focus = i;
+    time_sync_fields();
+}
+
+static int time_page_y_time(void)
+{
+    return 4 + (int)g_m.header_font_h + 6;
+}
+
+static int time_page_y_time_labs(void)
+{
+    return time_page_y_time() + 12;
+}
+
+static int time_page_y_date(void)
+{
+    return time_page_y_time_labs() + 28;
+}
+
+static int time_page_y_date_labs(void)
+{
+    return time_page_y_date() + 12;
+}
+
+static int time_page_y_set(void)
+{
+    return time_page_y_date_labs() + 28;
+}
+
+static int time_page_y_clock(void)
+{
+    return time_page_y_set() + (int)g_m.button_h + 8;
+}
+
+static void time_date_dd_geom(const gfx_rect_t *page, gfx_rect_t *r)
+{
+    r->x = (int16_t)(page->x + 40);
+    r->y = (int16_t)(page->y + time_page_y_clock() + 34);
+    r->w = 118;
+    r->h = 16;
+}
+
+static void theme_list_rect(const gfx_rect_t *page, gfx_rect_t *lr)
+{
+    lr->x = page->x;
+    lr->y = (int16_t)(page->y + 4 + g_m.header_font_h + 4);
+    lr->w = (int16_t)(page->w - 4);
+    lr->h = THEME_LIST_H;
+}
+
+static int theme_swatch_y(const gfx_rect_t *page)
+{
+    return page->y + 4 + g_m.header_font_h + 4 + THEME_LIST_H + 6;
+}
+
+static int theme_font_y(const gfx_rect_t *page)
+{
+    return theme_swatch_y(page) + 34;
+}
+
+static void time_field_geom(const gfx_rect_t *page, int i,
+                            gfx_rect_t *tf, gfx_rect_t *up, gfx_rect_t *dn)
+{
+    int col = i % 3;
+    int row = i / 3;
+    int col_w = page->w / 3;
+    int x = page->x + col * col_w;
+    int y = page->y + (row ? time_page_y_date_labs() : time_page_y_time_labs()) + 12;
+    int fw = (i == TF_YEAR) ? 36 : 26;
+
+    tf->x = (int16_t)x;
+    tf->y = (int16_t)y;
+    tf->w = (int16_t)fw;
+    tf->h = 16;
+    up->x = (int16_t)(x + fw + 1);
+    up->y = (int16_t)y;
+    up->w = 14;
+    up->h = 16;
+    dn->x = (int16_t)(x + fw + 16);
+    dn->y = (int16_t)y;
+    dn->w = 14;
+    dn->h = 16;
+}
+
+static void time_ampm_geom(const gfx_rect_t *page, gfx_rect_t *r)
+{
+    gfx_rect_t tf, up, dn;
+
+    time_field_geom(page, TF_HOUR, &tf, &up, &dn);
+    r->x = (int16_t)(dn.x + dn.w + 2);
+    r->y = dn.y;
+    r->w = 26;
+    r->h = 16;
+}
+
+static int time_apply_set(void)
+{
+    time_t t;
+
+    time_commit_fields();
+    g_tm.tm_isdst = -1;
+    t = mktime(&g_tm);
+    if (t > 0) {
+        crisp_set_time(t);
+        g_time_dirty = 0;
+        g_time_focus = -1;
+        time_sync_fields();
+        return 1;
+    }
+    return 0;
+}
+
 static void on_theme_pat_picked(const char *new_ref, void *ctx)
 {
     int slot = *(int *)ctx;
@@ -311,28 +628,28 @@ static void draw_page(const gfx_rect_t *page)
     case PG_THEME: {
         static const char *const slot_lbls[4] = { "Desk", "Active", "Inact", "Slim" };
         char ftmp[24];
-        gfx_rect_t lr = { page->x, (int16_t)(page->y + 4 + g_m.header_font_h + 4),
-                          (int16_t)(page->w - 4), 60 };
+        gfx_rect_t lr;
         int sy, fy, bw;
 
+        theme_list_rect(page, &lr);
         gfx_draw_header(page->x, page->y + y, "Themes");
         ui_w_list_draw(&lr, &g_theme_list);
 
         /* 4 pattern preview swatches */
-        sy = lr.y + lr.h + 6;
+        sy = theme_swatch_y(page);
         bw = (page->w - 16) / 4;
         for (i = 0; i < 4; i++) {
             gfx_rect_t sr;
             sr.x = (int16_t)(page->x + i * (bw + 4));
             sr.y = (int16_t)sy;
             sr.w = (int16_t)bw;
-            sr.h = 20;
+            sr.h = 18;
             draw_pat_swatch_ref(&sr, pat_target_ref(i), 0);
-            gfx_draw_text(sr.x + 2, sr.y + 22, slot_lbls[i]);
+            gfx_draw_text(sr.x + 2, sr.y + 20, slot_lbls[i]);
         }
 
         /* UI Font selectors */
-        fy = sy + 38;
+        fy = theme_font_y(page);
         gfx_draw_text(page->x, fy + 2, "Body:");
         snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.body_font, UI_FONT_BODY, ftmp, sizeof(ftmp)));
@@ -340,21 +657,21 @@ static void draw_page(const gfx_rect_t *page)
         r.w = (int16_t)(page->w - 60); r.h = 16;
         ui_draw_button(&r, line, 0);
 
-        fy += 19;
+        fy += 18;
         gfx_draw_text(page->x, fy + 2, "Header:");
         snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.header_font, UI_FONT_HEADER, ftmp, sizeof(ftmp)));
         r.y = (int16_t)fy;
         ui_draw_button(&r, line, 0);
 
-        fy += 19;
+        fy += 18;
         gfx_draw_text(page->x, fy + 2, "Title:");
         snprintf(line, sizeof(line), "%s...",
                  font_display_name(g_prefs.chrome_font, UI_FONT_CHROME, ftmp, sizeof(ftmp)));
         r.y = (int16_t)fy;
         ui_draw_button(&r, line, 0);
 
-        fy += 22;
+        fy += 20;
         draw_check(page->x, fy, "Thin titlebars", g_prefs.thin_title);
 
         /* Save Theme... button */
@@ -467,22 +784,84 @@ static void draw_page(const gfx_rect_t *page)
         y += 18;
         gfx_draw_text(page->x, page->y + y, "Takes effect on next boot.");
         break;
-    case PG_TIME:
+    case PG_TIME: {
+        static const char *const labs[TF_COUNT] = {
+            "Hour", "Min", "Sec", "Year", "Month", "Day"
+        };
+        static const char *const mon_abbr[] = {
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        };
+        int col2 = page->x + page->w / 2;
+        time_t nowt;
+        struct tm live;
+        int fi;
+
         gfx_draw_header(page->x, page->y + y, "Date & Time");
-        y += g_m.header_font_h + 8;
-        strftime(line, sizeof(line), "%Y-%m-%d  %H:%M:%S", &g_tm);
-        gfx_draw_text(page->x, page->y + y, line);
+        nowt = time(NULL);
+        if (localtime(&nowt)) {
+            live = *localtime(&nowt);
+            if (g_prefs.clock_24) {
+                strftime(line, sizeof(line), "%H:%M:%S", &live);
+            } else {
+                int hour12 = live.tm_hour % 12;
+                if (hour12 == 0)
+                    hour12 = 12;
+                snprintf(line, sizeof(line), "%d:%02d:%02d %s",
+                         hour12, live.tm_min, live.tm_sec,
+                         live.tm_hour < 12 ? "AM" : "PM");
+            }
+            gfx_draw_text(page->x + page->w - gfx_measure_text(line) - 4,
+                          page->y + y + 2, line);
+        }
+
+        y = time_page_y_time();
+        gfx_draw_bold(page->x, page->y + y, "Time");
+        y = time_page_y_date();
+        gfx_draw_bold(page->x, page->y + y, "Date");
+        for (fi = 0; fi < TF_COUNT; fi++) {
+            gfx_rect_t tf, up, dn;
+            int col = fi % 3;
+            int lab_y = page->y + ((fi < 3) ? time_page_y_time_labs() : time_page_y_date_labs());
+
+            time_field_geom(page, fi, &tf, &up, &dn);
+            gfx_draw_text(page->x + col * (page->w / 3), lab_y, labs[fi]);
+            if (fi == TF_MON) {
+                int mon = g_tm.tm_mon;
+                if (mon < 0)
+                    mon = 0;
+                if (mon > 11)
+                    mon = 11;
+                gfx_draw_text(page->x + col * (page->w / 3) + 38, lab_y, mon_abbr[mon]);
+            }
+            ui_w_textfield_draw(&tf, &g_time_tf[fi]);
+            ui_draw_button(&up, "+", 0);
+            ui_draw_button(&dn, "-", 0);
+        }
+        if (!g_prefs.clock_24) {
+            gfx_rect_t ap;
+            time_ampm_geom(page, &ap);
+            ui_draw_button(&ap, g_tm.tm_hour < 12 ? "AM" : "PM", 0);
+        }
+
+        r.x = page->x;
+        r.y = (int16_t)(page->y + time_page_y_set());
+        r.w = 80;
+        r.h = g_m.button_h;
+        ui_draw_button(&r, "Set Time", g_time_dirty ? UI_BUTTON_DEFAULT : 0);
+
+        y = time_page_y_clock();
+        gfx_draw_text(page->x, page->y + y, "Clock:");
+        y += 14;
+        draw_radio(page->x, page->y + y, "12-hour", 0, (int16_t)g_prefs.clock_24);
+        draw_radio(col2, page->y + y, "24-hour", 1, (int16_t)g_prefs.clock_24);
         y += 20;
-        gfx_draw_text(page->x, page->y + y, "Left/Right field, Up/Down change");
-        y += 16;
-        snprintf(line, sizeof(line), "Field: %s",
-                 g_time_field == 0 ? "Hour" : g_time_field == 1 ? "Min" :
-                 g_time_field == 2 ? "Year" : g_time_field == 3 ? "Month" : "Day");
-        gfx_draw_text(page->x, page->y + y, line);
-        y += 20;
-        r.x = page->x; r.y = (int16_t)(page->y + y); r.w = 64; r.h = g_m.button_h;
-        ui_draw_button(&r, "Set", 0);
+        gfx_draw_text(page->x, page->y + y + 3, "Date:");
+        time_date_dd_geom(page, &r);
+        g_date_dd.selected = (int16_t)g_prefs.date_fmt;
+        ui_w_dropdown_draw(&r, &g_date_dd);
         break;
+    }
     case PG_MOUSE:
         gfx_draw_header(page->x, page->y + y, "Mouse speed");
         y += g_m.header_font_h + 8;
@@ -501,25 +880,6 @@ static void draw_page(const gfx_rect_t *page)
         r.x = page->x; r.y = (int16_t)(page->y + y); r.w = 72; r.h = g_m.button_h;
         ui_draw_button(&r, "Test", 0);
         break;
-    case PG_DISPLAY: {
-        gfx_info_t gi;
-        gfx_rect_t wa;
-        gfx_draw_header(page->x, page->y + y, "Display");
-        y += g_m.header_font_h + 8;
-        memset(&gi, 0, sizeof(gi));
-        gfx_get_info(&gi);
-        ui_get_work_area(&wa);
-        snprintf(line, sizeof(line), "Screen: %ux%u  %u bpp",
-                 (unsigned)gi.width, (unsigned)gi.height, (unsigned)gi.bpp);
-        gfx_draw_text(page->x, page->y + y, line);
-        y += 16;
-        snprintf(line, sizeof(line), "Work area: %d x %d", (int)wa.w, (int)wa.h);
-        gfx_draw_text(page->x, page->y + y, line);
-        y += 16;
-        snprintf(line, sizeof(line), "Origin: %d, %d", (int)wa.x, (int)wa.y);
-        gfx_draw_text(page->x, page->y + y, line);
-        break;
-    }
     case PG_NET:
         settings_net_draw(page);
         break;
@@ -544,6 +904,11 @@ static void draw(void)
         gfx_fill_rect(&c, GFX_PAT_WHITE);
         ui_w_sidebar_draw(&side, &g_sb);
         draw_page(&page);
+        if (g_sb.selected == PG_TIME && g_date_dd.open) {
+            gfx_rect_t dd;
+            time_date_dd_geom(&page, &dd);
+            ui_w_dropdown_draw_popup(&dd, &g_date_dd);
+        }
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
 }
@@ -551,6 +916,29 @@ static void draw(void)
 void settings_redraw_parent(void)
 {
     draw();
+}
+
+static void settings_fast_page(void)
+{
+    gfx_rect_t c, side, page;
+
+    if (ui_win_content(g_win, &c) != 0) {
+        ui_win_invalidate(g_win, 0);
+        return;
+    }
+    layout(&c, &side, &page);
+    if (ui_win_begin_scroll(g_win) == 0) {
+        gfx_fill_rect(&page, GFX_PAT_WHITE);
+        draw_page(&page);
+        if (g_sb.selected == PG_TIME && g_date_dd.open) {
+            gfx_rect_t dd;
+            time_date_dd_geom(&page, &dd);
+            ui_w_dropdown_draw_popup(&dd, &g_date_dd);
+        }
+        ui_win_end_draw();
+    } else {
+        ui_win_invalidate(g_win, &page);
+    }
 }
 
 static int hit_radio_col(const gfx_rect_t *page, int x, int y, int y0, int n, int row_h)
@@ -562,6 +950,69 @@ static int hit_radio_col(const gfx_rect_t *page, int x, int y, int y0, int n, in
             return i;
     }
     return -1;
+}
+
+static int time_page_event(const gfx_rect_t *page, const ui_event_t *ev)
+{
+    int i;
+
+    if (!page || !ev)
+        return 0;
+
+    if (ev->type == UI_EV_MOUSE_DOWN) {
+        for (i = 0; i < TF_COUNT; i++) {
+            gfx_rect_t tf, up, dn;
+            time_field_geom(page, i, &tf, &up, &dn);
+            if (gfx_rect_contains(&tf, ev->x, ev->y)) {
+                time_focus_field(i);
+                ui_w_textfield_event(&tf, &g_time_tf[i], ev);
+                g_time_tf[i].sel = 0;
+                g_time_tf[i].cursor = g_time_tf[i].len;
+                return 1;
+            }
+        }
+        if (g_time_focus >= 0) {
+            time_commit_fields();
+            g_time_focus = -1;
+            time_sync_fields();
+            return 1;
+        }
+        return 0;
+    }
+
+    if (ev->type == UI_EV_KEY && g_time_focus >= 0) {
+        gfx_rect_t tf, up, dn;
+        int rc;
+
+        if (ev->key == UI_KEY_TAB) {
+            int next = g_time_focus + ((ev->mods & UI_MOD_SHIFT) ? TF_COUNT - 1 : 1);
+            time_focus_field(next % TF_COUNT);
+            return 1;
+        }
+        if (ev->key == UI_KEY_UP) {
+            time_nudge_field(g_time_focus, 1);
+            return 1;
+        }
+        if (ev->key == UI_KEY_DOWN) {
+            time_nudge_field(g_time_focus, -1);
+            return 1;
+        }
+        if (ev->key == UI_KEY_ENTER || ev->key == '\n') {
+            time_apply_set();
+            return 1;
+        }
+        if (ev->key >= 32 && ev->key < 127 &&
+            (ev->key < '0' || ev->key > '9') &&
+            !(ev->mods & UI_MOD_CMD))
+            return 1;
+        time_field_geom(page, g_time_focus, &tf, &up, &dn);
+        rc = ui_w_textfield_event(&tf, &g_time_tf[g_time_focus], ev);
+        if (rc) {
+            g_time_dirty = 1;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int click_page(const gfx_rect_t *page, int x, int y)
@@ -577,17 +1028,16 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             "Inactive Title Pattern",
             "Slim Title Pattern"
         };
-        int lr_y = page->y + 4 + g_m.header_font_h + 4;
-        int sy = lr_y + 60 + 6;
+        int sy = theme_swatch_y(page);
         int bw = (page->w - 16) / 4;
-        int fy = sy + 38;
+        int fy = theme_font_y(page);
         gfx_rect_t r;
 
         for (i = 0; i < 4; i++) {
             r.x = (int16_t)(page->x + i * (bw + 4));
             r.y = (int16_t)sy;
             r.w = (int16_t)bw;
-            r.h = 34;
+            r.h = 32;
             if (gfx_rect_contains(&r, x, y)) {
                 int slot = i;
                 char tmp_ref[CRISP_PAT_REF_MAX];
@@ -614,7 +1064,7 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             ui_win_invalidate(g_win, 0);
             return 1;
         }
-        r.y = (int16_t)(fy + 19);
+        r.y = (int16_t)(fy + 18);
         if (gfx_rect_contains(&r, x, y)) {
             if (font_pick_target("Header Font", g_prefs.header_font,
                                  (int)sizeof(g_prefs.header_font), UI_FONT_HEADER)) {
@@ -624,7 +1074,7 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             ui_win_invalidate(g_win, 0);
             return 1;
         }
-        r.y = (int16_t)(fy + 38);
+        r.y = (int16_t)(fy + 36);
         if (gfx_rect_contains(&r, x, y)) {
             if (font_pick_target("Title Font", g_prefs.chrome_font,
                                  (int)sizeof(g_prefs.chrome_font), UI_FONT_CHROME)) {
@@ -634,7 +1084,7 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             ui_win_invalidate(g_win, 0);
             return 1;
         }
-        if (y >= fy + 60 && y < fy + 76 &&
+        if (y >= fy + 56 && y < fy + 72 &&
             x >= page->x && x < page->x + 120) {
             g_prefs.thin_title = !g_prefs.thin_title;
             strcpy(g_prefs.theme_name, "Custom");
@@ -820,16 +1270,50 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         }
         return 0;
     case PG_TIME: {
-        int by = page->y + 4 + g_m.header_font_h + 8 + 20 + 16 + 20;
-        if (y >= by && y < by + g_m.button_h && x >= page->x && x < page->x + 64) {
-            time_t t;
-            g_tm.tm_isdst = -1;
-            t = mktime(&g_tm);
-            if (t > 0) {
-                crisp_set_time(t);
-                g_time_dirty = 0;
+        int col2 = page->x + page->w / 2;
+        int y0;
+        int fi;
+        int by = page->y + time_page_y_set();
+
+        for (fi = 0; fi < TF_COUNT; fi++) {
+            gfx_rect_t tf, up, dn;
+            time_field_geom(page, fi, &tf, &up, &dn);
+            if (gfx_rect_contains(&up, x, y)) {
+                time_nudge_field(fi, 1);
+                return 1;
             }
+            if (gfx_rect_contains(&dn, x, y)) {
+                time_nudge_field(fi, -1);
+                return 1;
+            }
+        }
+        if (!g_prefs.clock_24) {
+            gfx_rect_t ap;
+            time_ampm_geom(page, &ap);
+            if (gfx_rect_contains(&ap, x, y)) {
+                time_commit_fields();
+                g_tm.tm_hour = (g_tm.tm_hour + 12) % 24;
+                g_time_dirty = 1;
+                time_sync_fields();
+                return 1;
+            }
+        }
+        if (y >= by && y < by + g_m.button_h && x >= page->x && x < page->x + 80) {
+            time_apply_set();
             return 1;
+        }
+        y0 = time_page_y_clock() + 14;
+        i = hit_radio_col(page, x, y, y0, 1, 18);
+        if (i >= 0) {
+            int want = (x < col2) ? 0 : 1;
+            if (g_prefs.clock_24 != want) {
+                time_commit_fields();
+                g_prefs.clock_24 = want;
+                save_prefs();
+                time_sync_fields();
+                return 1;
+            }
+            return 0;
         }
         return 0;
     }
@@ -848,25 +1332,6 @@ static int click_page(const gfx_rect_t *page, int x, int y)
             return ext_page_click(g_sb.selected - PG_COUNT, page, x, y);
         return 0;
     }
-}
-
-static void time_nudge(int dir)
-{
-    if (g_time_field == 0)
-        g_tm.tm_hour = (g_tm.tm_hour + dir + 24) % 24;
-    else if (g_time_field == 1)
-        g_tm.tm_min = (g_tm.tm_min + dir + 60) % 60;
-    else if (g_time_field == 2)
-        g_tm.tm_year += dir;
-    else if (g_time_field == 3)
-        g_tm.tm_mon = (g_tm.tm_mon + dir + 12) % 12;
-    else
-        g_tm.tm_mday = g_tm.tm_mday + dir;
-    if (g_tm.tm_mday < 1)
-        g_tm.tm_mday = 1;
-    if (g_tm.tm_mday > 31)
-        g_tm.tm_mday = 31;
-    g_time_dirty = 1;
 }
 
 static void select_page_by_name(const char *name)
@@ -891,8 +1356,6 @@ static void select_page_by_name(const char *name)
         g_sb.selected = PG_MOUSE;
     else if (strcmp(name, "sound") == 0)
         g_sb.selected = PG_SOUND;
-    else if (strcmp(name, "display") == 0)
-        g_sb.selected = PG_DISPLAY;
     else {
         int ei = ext_page_find_by_id(name);
         if (ei >= 0)
@@ -925,6 +1388,16 @@ int main(int argc, char **argv)
     now = time(NULL);
     if (localtime(&now))
         g_tm = *localtime(&now);
+    g_time_focus = -1;
+    {
+        int ti;
+        for (ti = 0; ti < TF_COUNT; ti++) {
+            memset(&g_time_tf[ti], 0, sizeof(g_time_tf[ti]));
+            g_time_tf[ti].buf = g_time_buf[ti];
+            g_time_tf[ti].cap = sizeof(g_time_buf[ti]);
+        }
+        time_sync_fields();
+    }
 
     {
         int pi;
@@ -952,10 +1425,15 @@ int main(int argc, char **argv)
     g_user_tf.sel = g_user_tf.cursor;
     g_user_tf.flags = UI_W_FOCUSED;
 
+    memset(&g_date_dd, 0, sizeof(g_date_dd));
+    g_date_dd.items = g_date_fmt_labs;
+    g_date_dd.count = 5;
+    g_date_dd.selected = (int16_t)g_prefs.date_fmt;
+
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_SETTINGS;
-    d.w = 440;
-    d.h = 300;
+    d.w = 380;
+    d.h = 252;
     if (d.w > wa.w - 12)
         d.w = (int16_t)(wa.w - 12);
     if (d.h > wa.h - 12)
@@ -970,7 +1448,6 @@ int main(int argc, char **argv)
     }
     ui_win_set_icon(g_win, crisp_app_icon("settings"));
     ui_win_set_menu(g_win, g_menus, 1, 0);
-    ui_win_menu_show(g_win, 1);
 
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
@@ -991,8 +1468,10 @@ int main(int argc, char **argv)
         if (ev.type == UI_EV_REDRAW) {
             if (g_sb.selected == PG_TIME && !g_time_dirty) {
                 now = time(NULL);
-                if (localtime(&now))
+                if (localtime(&now)) {
                     g_tm = *localtime(&now);
+                    time_sync_fields();
+                }
             }
             draw();
             continue;
@@ -1002,21 +1481,59 @@ int main(int argc, char **argv)
         layout(&c, &side, &page);
         if (ui_w_sidebar_event(&side, &g_sb, &ev)) {
             g_capturing_key = 0;
+            g_time_focus = -1;
+            g_date_dd.open = 0;
+            g_date_dd_hold = 0;
             ui_win_invalidate(g_win, 0);
             continue;
         }
+        if (g_sb.selected == PG_TIME) {
+            gfx_rect_t dd;
+            int16_t before = g_date_dd.selected;
+            time_date_dd_geom(&page, &dd);
+            if (g_date_dd_hold && ev.type == UI_EV_MOUSE_UP) {
+                g_date_dd_hold = 0;
+                continue;
+            }
+            if (ui_w_dropdown_event(&dd, &g_date_dd, &ev)) {
+                if (g_date_dd.selected != before &&
+                    g_date_dd.selected >= 0 &&
+                    g_date_dd.selected <= CRISP_DATE_FMT_MAX) {
+                    g_prefs.date_fmt = g_date_dd.selected;
+                    save_prefs();
+                }
+                if (ev.type == UI_EV_MOUSE_DOWN)
+                    g_date_dd_hold = 1;
+                /* Closing uncovers the page under the popup. */
+                if (!g_date_dd.open)
+                    settings_fast_page();
+                continue;
+            }
+        }
+        if (g_sb.selected == PG_TIME && time_page_event(&page, &ev)) {
+            /* Typing is painted by the text-field API. Other edits still
+             * need the page redrawn for focus rings, steppers, and Set Time. */
+            if (!(ev.type == UI_EV_KEY && g_time_focus >= 0 &&
+                  ev.key != UI_KEY_TAB && ev.key != UI_KEY_UP &&
+                  ev.key != UI_KEY_DOWN && ev.key != UI_KEY_ENTER &&
+                  ev.key != '\n'))
+                settings_fast_page();
+            continue;
+        }
         if (g_sb.selected == PG_THEME) {
-            gfx_rect_t lr = { page.x, (int16_t)(page.y + 4 + g_m.header_font_h + 4),
-                              (int16_t)(page.w - 4), 60 };
+            gfx_rect_t lr;
+            int16_t old_sel = g_theme_list.selected;
+            theme_list_rect(&page, &lr);
             if (ui_w_list_event(&lr, &g_theme_list, &ev)) {
-                if (g_theme_list.selected >= 0 && g_theme_list.selected < g_nthemes) {
+                if (g_theme_list.selected != old_sel &&
+                    g_theme_list.selected >= 0 && g_theme_list.selected < g_nthemes) {
                     crisp_theme_t th;
                     if (crisp_theme_load(g_themes[g_theme_list.selected], &th) == 0) {
                         crisp_theme_to_prefs(&th, &g_prefs);
                         save_prefs();
                     }
+                    ui_win_invalidate(g_win, 0);
                 }
-                ui_win_invalidate(g_win, 0);
                 continue;
             }
         }
@@ -1025,19 +1542,21 @@ int main(int argc, char **argv)
                               (int16_t)(page.w - 8), 16 };
             if (ui_w_textfield_event(&tf, &g_user_tf, &ev)) {
                 save_user();
-                ui_win_invalidate(g_win, 0);
                 continue;
             }
         }
         if (g_sb.selected == PG_NET && ev.win == (uint16_t)g_win) {
             if (settings_net_event(&page, &ev)) {
-                ui_win_invalidate(g_win, 0);
+                if (!(ev.type == UI_EV_KEY && ev.key != UI_KEY_ENTER &&
+                      ev.key != '\n' && ev.key != UI_KEY_TAB &&
+                      ev.key != UI_KEY_ESC))
+                    settings_fast_page();
                 continue;
             }
         }
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
             if (click_page(&page, ev.x, ev.y))
-                ui_win_invalidate(g_win, &page);
+                settings_fast_page();
         }
         if (ev.type == UI_EV_KEY && g_sb.selected == PG_PANEL && g_capturing_key) {
             if (ev.key == UI_KEY_ESC) {
@@ -1059,18 +1578,8 @@ int main(int argc, char **argv)
             ui_win_invalidate(g_win, 0);
             continue;
         }
-        if (ev.type == UI_EV_KEY && g_sb.selected == PG_TIME) {
-            if (ev.key == UI_KEY_LEFT)
-                g_time_field = (g_time_field + 4) % 5;
-            else if (ev.key == UI_KEY_RIGHT)
-                g_time_field = (g_time_field + 1) % 5;
-            else if (ev.key == UI_KEY_UP)
-                time_nudge(1);
-            else if (ev.key == UI_KEY_DOWN)
-                time_nudge(-1);
-            ui_win_invalidate(g_win, 0);
-        }
-        if (ev.type == UI_EV_KEY && (ev.key == UI_KEY_ESC || ev.key == 'q'))
+        if (ev.type == UI_EV_KEY && (ev.key == UI_KEY_ESC ||
+            (ev.key == 'q' && g_time_focus < 0)))
             break;
     }
     ui_win_destroy(g_win);

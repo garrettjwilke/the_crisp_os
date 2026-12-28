@@ -261,21 +261,6 @@ static void draw(void)
     ui_win_end_draw();
 }
 
-static void draw_fast(void)
-{
-    gfx_rect_t c, view;
-
-    if (ui_win_begin_scroll(g_win) != 0) {
-        draw();
-        return;
-    }
-    if (ui_win_content(g_win, &c) == 0) {
-        view_rect(&c, &view);
-        ui_w_textview_draw(&view, &g_tv);
-    }
-    ui_win_end_draw();
-}
-
 int main(int argc, char **argv)
 {
     ui_win_desc_t d;
@@ -378,7 +363,6 @@ int main(int argc, char **argv)
                      ((ev.key >= 32 && ev.key < 127) ||
                       ev.key == UI_KEY_ENTER || ev.key == UI_KEY_TAB)))
                     mark_dirty();
-                draw_fast();
                 continue;
             }
         }

@@ -105,14 +105,14 @@ static int devfs_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
             return 0;
         }
     }
-    if (kstrcmp(rel, "fd0") == 0 && floppy_present(0)) {
+    if (kstrcmp(rel, "fd0") == 0 && floppy_drive_present(0)) {
         st->ino = DEV_INO_FD0;
         st->mode = S_IFBLK | 0660U;
         st->links = 1;
         st->size = 1600U * 512U;
         return 0;
     }
-    if (kstrcmp(rel, "fd1") == 0 && floppy_present(1)) {
+    if (kstrcmp(rel, "fd1") == 0 && floppy_drive_present(1)) {
         st->ino = DEV_INO_FD1;
         st->mode = S_IFBLK | 0660U;
         st->links = 1;

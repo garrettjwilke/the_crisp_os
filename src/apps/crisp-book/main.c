@@ -1261,91 +1261,6 @@ static void draw(void)
     ui_win_end_draw();
 }
 
-/* Fast 68k ASM strip-scroll for the TOC sidebar without redrawing the book pane */
-static void scroll_toc_fast(const gfx_rect_t *toc_r, int32_t old_pos)
-{
-    int top_y = toc_r->y + 17; /* SB_HDR_H (16) + 1 */
-    gfx_rect_t inner, sbr, strip;
-    int rh = 16;
-    int delta = (int)(g_toc.sb.pos - old_pos);
-    int adelta = delta < 0 ? -delta : delta;
-    int dy = adelta * rh;
-
-    if (ui_win_begin_scroll(g_win) != 0) {
-        draw();
-        return;
-    }
-
-    sbr.x = (int16_t)(toc_r->x + toc_r->w - g_m.scrollbar_w);
-    sbr.y = (int16_t)top_y;
-    sbr.w = (int16_t)g_m.scrollbar_w;
-    sbr.h = (int16_t)(toc_r->y + toc_r->h - top_y);
-
-    inner.x = (int16_t)(toc_r->x + 2);
-    inner.y = (int16_t)(top_y + 2);
-    inner.w = (int16_t)(toc_r->w - g_m.scrollbar_w - 2);
-    inner.h = (int16_t)(toc_r->y + toc_r->h - top_y - 4);
-
-    if (delta != 0 && inner.w > 0 && inner.h > 0 && dy < inner.h) {
-        int fh = g_m.font_h > 0 ? g_m.font_h : 10;
-        int first_row, last_row, r;
-
-        gfx_scroll_rect(&inner, 0, -delta * rh);
-
-        strip.x = inner.x;
-        strip.w = inner.w;
-        if (delta > 0) {
-            strip.y = (int16_t)(inner.y + inner.h - dy);
-            strip.h = (int16_t)dy;
-            first_row = (inner.h - dy) / rh;
-            last_row = (inner.h - 1) / rh;
-        } else {
-            strip.y = inner.y;
-            strip.h = (int16_t)dy;
-            first_row = 0;
-            last_row = (dy - 1) / rh;
-        }
-
-        if (gfx_push_clip(&strip) == 0) {
-            gfx_fill_rect(&strip, GFX_PAT_WHITE);
-            for (r = first_row; r <= last_row; r++) {
-                int idx = (int)g_toc.sb.pos + r;
-                int y = inner.y + r * rh;
-                if (idx < 0 || idx >= (int)g_toc.count)
-                    continue;
-                {
-                    const ui_sidebar_item_t *it = &g_toc.items[idx];
-                    int sel = (!it->header && idx == (int)g_toc.selected);
-                    gfx_rect_t rr;
-                    if (sel) {
-                        rr.x = inner.x;
-                        rr.y = (int16_t)y;
-                        rr.w = inner.w;
-                        rr.h = (int16_t)rh;
-                        gfx_fill_rect(&rr, GFX_PAT_BLACK);
-                    }
-                    if (it->label) {
-                        uint32_t st = sel ? GFX_TEXT_INVERT :
-                                      (it->header ? GFX_TEXT_BOLD : GFX_TEXT_NORMAL);
-                        gfx_draw_text_ex(inner.x + (it->header ? 3 : 8),
-                                         y + (rh - fh) / 2,
-                                         it->label, -1, UI_FONT_BODY, st);
-                    }
-                }
-            }
-            gfx_pop_clip();
-        }
-        if (sbr.h > 16)
-            ui_draw_scrollbar(&sbr, &g_toc.sb);
-    } else if (delta != 0) {
-        ui_w_sidebar_draw(toc_r, &g_toc);
-    } else if (sbr.h > 16) {
-        ui_draw_scrollbar(&sbr, &g_toc.sb);
-    }
-
-    ui_win_end_draw();
-}
-
 /* Lightweight scrollbar + status-bar-only update during rapid deferred scrolling */
 static void draw_scroll_preview(const gfx_rect_t *sb_r, const gfx_rect_t *status_r)
 {
@@ -1833,7 +1748,6 @@ int main(int argc, char **argv)
                 g_lib_sel = g_list.selected;
                 if (ev.type == UI_EV_DOUBLE_CLICK && g_lib_sel >= 0 && g_lib_sel < g_nlib)
                     open_book(g_lib[g_lib_sel].path);
-                draw();
             } else if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ENTER &&
                        g_list.selected >= 0 && g_list.selected < g_nlib) {
                 open_book(g_lib[g_list.selected].path);
@@ -1852,7 +1766,6 @@ int main(int argc, char **argv)
 
         if (toc_r.w > 0) {
             int old_sel = g_toc.selected;
-            int32_t old_pos = g_toc.sb.pos;
             int sres = ui_w_sidebar_event(&toc_r, &g_toc, &ev);
             if (sres == UI_SIDEBAR_EV_TOGGLE) {
                 draw();
@@ -1863,8 +1776,6 @@ int main(int argc, char **argv)
                     g_toc.selected < g_toc.count && g_toc_ch_map[g_toc.selected] >= 0) {
                     load_chapter(g_toc_ch_map[g_toc.selected]);
                     draw();
-                } else {
-                    scroll_toc_fast(&toc_r, old_pos);
                 }
                 continue;
             }

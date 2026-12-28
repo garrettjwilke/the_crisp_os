@@ -8,9 +8,11 @@
  */
 #include "crisp.h"
 #include "blk.h"
+#include "floppy.h"
 #include "proc.h"
 #include "kstring.h"
 #include "net.h"
+#include "vfs.h"
 
 /* NCR 5380 registers */
 #define S_RD(r)   (*(volatile uint8_t *)(0x00580000UL + ((uint32_t)(r) << 4)))
@@ -721,6 +723,35 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         return 0;
     }
 
+    if (dev->image && dev->image_fd >= 0) {
+        uint8_t bounce[512];
+        uint8_t *dst = (uint8_t *)buf;
+        uint32_t i;
+        for (i = 0; i < count; i++) {
+            /* Nested crispfs I/O restores g_sec_buf on leave, so copy the
+             * sector into the caller buffer only after that restore. */
+            crispfs_io_enter();
+            if (vfs_lseek(dev->image_fd, (int32_t)((lba + i) * 512U), SEEK_SET) < 0 ||
+                vfs_read(dev->image_fd, bounce, 512) != 512) {
+                crispfs_io_leave();
+                return -1;
+            }
+            crispfs_io_leave();
+            kmemcpy(dst + i * 512U, bounce, 512);
+        }
+        return 0;
+    }
+
+    if (dev->scsi_id == 0xFF) {
+        uint8_t *dst = (uint8_t *)buf;
+        int drive = (dev->name[2] == '1') ? 1 : 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (floppy_read(drive, lba + i, dst + i * 512U) != 0)
+                return -1;
+        }
+        return 0;
+    }
+
     uint8_t *dst = (uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
 
@@ -775,6 +806,33 @@ int blk_write(blk_dev_t *dev, uint32_t lba, uint32_t count, const void *buf)
 
     if (dev->ram_base) {
         kmemcpy(dev->ram_base + lba * 512U, buf, count * 512U);
+        return 0;
+    }
+
+    if (dev->image && dev->image_fd >= 0) {
+        uint8_t bounce[512];
+        const uint8_t *src = (const uint8_t *)buf;
+        uint32_t i;
+        crispfs_io_enter();
+        for (i = 0; i < count; i++) {
+            kmemcpy(bounce, src + i * 512U, 512);
+            if (vfs_lseek(dev->image_fd, (int32_t)((lba + i) * 512U), SEEK_SET) < 0 ||
+                vfs_write(dev->image_fd, bounce, 512) != 512) {
+                crispfs_io_leave();
+                return -1;
+            }
+        }
+        crispfs_io_leave();
+        return 0;
+    }
+
+    if (dev->scsi_id == 0xFF) {
+        const uint8_t *src = (const uint8_t *)buf;
+        int drive = (dev->name[2] == '1') ? 1 : 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (floppy_write(drive, lba + i, src + i * 512U) != 0)
+                return -1;
+        }
         return 0;
     }
 
@@ -955,6 +1013,45 @@ int blk_register_ramdisk(const char *name, void *base, uint32_t num_sectors)
     return 0;
 }
 
+int blk_register_image(const char *name, int fd, uint32_t num_sectors, int removable)
+{
+    blk_dev_t *d;
+    if (!name || !name[0] || fd < 0 || num_sectors == 0)
+        return -1;
+    if (g_dev_count >= BLK_MAX_DEVS)
+        return -1;
+    if (blk_find(name))
+        return -1;
+    d = &g_devs[g_dev_count++];
+    kmemset(d, 0, sizeof(*d));
+    kstrncpy(d->name, name, sizeof(d->name) - 1);
+    d->present = true;
+    d->num_sectors = num_sectors;
+    d->scsi_id = 0xFE;
+    d->image_fd = fd;
+    d->image = 1;
+    d->removable = removable ? 1 : 0;
+    kstrcpy(d->vendor, "Disk image");
+    return 0;
+}
+
+int blk_unregister(const char *name)
+{
+    int i;
+    if (!name)
+        return -1;
+    for (i = 0; i < g_dev_count; i++) {
+        if (kstrcmp(g_devs[i].name, name) == 0) {
+            if (g_devs[i].image && g_devs[i].image_fd >= 0)
+                vfs_close(g_devs[i].image_fd);
+            g_devs[i].present = false;
+            g_devs[i].name[0] = '\0';
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int blk_count(void)
 {
     return g_dev_count;
@@ -977,5 +1074,9 @@ blk_dev_t *blk_find(const char *name)
         if (kstrcmp(g_devs[i].name, name) == 0)
             return &g_devs[i];
     }
+    if (kstrcmp(name, "fd0") == 0)
+        return floppy_blk(0);
+    if (kstrcmp(name, "fd1") == 0)
+        return floppy_blk(1);
     return NULL;
 }

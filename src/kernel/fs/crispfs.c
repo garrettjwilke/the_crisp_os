@@ -39,6 +39,7 @@ typedef struct {
     uint32_t data_start_blk;
     uint32_t free_blocks;
     uint32_t free_inodes;
+    char     label[32];
 } crisp_sb_t;
 
 typedef struct {
@@ -60,7 +61,7 @@ typedef struct {
     uint32_t    last_alloc_ino;
 } crisp_state_t;
 
-#define CRISPFS_MAX_MOUNTS  4
+#define CRISPFS_MAX_MOUNTS  12
 
 static crisp_state_t g_crisp_states[CRISPFS_MAX_MOUNTS];
 static bool          g_crisp_used[CRISPFS_MAX_MOUNTS];
@@ -72,9 +73,11 @@ static uint8_t       g_ino_buf[512];
 static blk_dev_t    *g_ino_dev;
 static uint32_t      g_ino_blk;
 static uint8_t       g_bm_cache[512];
+static blk_dev_t    *g_bm_dev;
 static uint32_t      g_bm_cache_blk;
 static int           g_bm_cache_valid;
 static int           g_bm_cache_dirty;
+static blk_dev_t    *g_fresh_dev;
 static uint32_t      g_fresh_blk;
 static int           g_ind_defer;
 static blk_dev_t    *g_ind_cache_dev;
@@ -135,34 +138,62 @@ static int write_inode(crisp_state_t *st, uint32_t ino, const crisp_inode_t *in)
     return blk_write(st->dev, blk, 1, g_ino_buf);
 }
 
-static void bm_cache_flush(crisp_state_t *st)
+static void bm_cache_flush(void)
 {
-    if (g_bm_cache_valid && g_bm_cache_dirty) {
-        blk_write(st->dev, g_bm_cache_blk, 1, g_bm_cache);
+    if (g_bm_cache_valid && g_bm_cache_dirty && g_bm_dev) {
+        blk_write(g_bm_dev, g_bm_cache_blk, 1, g_bm_cache);
         g_bm_cache_dirty = 0;
     }
 }
 
 static int bm_cache_load(crisp_state_t *st, uint32_t blk)
 {
-    if (g_bm_cache_valid && g_bm_cache_blk == blk)
+    if (g_bm_cache_valid && g_bm_dev == st->dev && g_bm_cache_blk == blk)
         return 0;
-    bm_cache_flush(st);
+    bm_cache_flush();
     if (blk_read(st->dev, blk, 1, g_bm_cache) != 0) {
         g_bm_cache_valid = 0;
+        g_bm_dev = 0;
         return -1;
     }
+    g_bm_dev = st->dev;
     g_bm_cache_blk = blk;
     g_bm_cache_valid = 1;
     g_bm_cache_dirty = 0;
     return 0;
 }
 
+static void crispfs_cache_drop(blk_dev_t *dev)
+{
+    if (!dev)
+        return;
+    if (g_bm_dev == dev) {
+        bm_cache_flush();
+        g_bm_cache_valid = 0;
+        g_bm_cache_dirty = 0;
+        g_bm_dev = 0;
+        g_bm_cache_blk = 0;
+    }
+    if (g_ino_dev == dev) {
+        g_ino_dev = 0;
+        g_ino_blk = 0;
+    }
+    if (g_fresh_dev == dev) {
+        g_fresh_dev = 0;
+        g_fresh_blk = 0;
+    }
+    if (g_ind_cache_dev == dev) {
+        g_ind_cache_dev = NULL;
+        g_ind_cache_blk = 0;
+        g_ind_cache_dirty = 0;
+    }
+}
+
 static int sb_flush(crisp_state_t *st)
 {
     if (!st)
         return -1;
-    bm_cache_flush(st);
+    bm_cache_flush();
     if (!st->sb_dirty)
         return 0;
     return sb_sync(st);
@@ -223,6 +254,7 @@ static uint32_t alloc_block(crisp_state_t *st)
         if (st->sb.free_blocks > 0)
             st->sb.free_blocks--;
         sb_mark(st);
+        g_fresh_dev = st->dev;
         g_fresh_blk = blk;
     }
     return blk;
@@ -230,7 +262,7 @@ static uint32_t alloc_block(crisp_state_t *st)
 
 static int read_block_or_fresh(crisp_state_t *st, uint32_t blk, void *buf)
 {
-    if (blk != 0 && blk == g_fresh_blk) {
+    if (blk != 0 && g_fresh_dev == st->dev && blk == g_fresh_blk) {
         kmemset(buf, 0, 512);
         return 0;
     }
@@ -240,8 +272,10 @@ static int read_block_or_fresh(crisp_state_t *st, uint32_t blk, void *buf)
 static int write_block(crisp_state_t *st, uint32_t blk, const void *buf)
 {
     int r = blk_write(st->dev, blk, 1, buf);
-    if (blk == g_fresh_blk)
+    if (g_fresh_dev == st->dev && blk == g_fresh_blk) {
+        g_fresh_dev = 0;
         g_fresh_blk = 0;
+    }
     return r;
 }
 
@@ -255,8 +289,10 @@ static void free_block(crisp_state_t *st, uint32_t blk)
 
 static void bulk_free_begin(void)
 {
+    bm_cache_flush();
     g_bm_cache_valid = 0;
     g_bm_cache_dirty = 0;
+    g_bm_dev = 0;
 }
 
 static void bulk_free_end(crisp_state_t *st)
@@ -383,8 +419,10 @@ static void ind_cache_mark_or_write(crisp_state_t *st, uint32_t blk)
 {
     if (g_ind_defer && g_ind_cache_dev == st->dev && g_ind_cache_blk == blk) {
         g_ind_cache_dirty = 1;
-        if (blk == g_fresh_blk)
+        if (g_fresh_dev == st->dev && blk == g_fresh_blk) {
+            g_fresh_dev = 0;
             g_fresh_blk = 0;
+        }
     } else {
         write_block(st, blk, g_ind_buf);
     }
@@ -840,6 +878,7 @@ static int crispfs_umount(vfs_mount_t *mnt)
     if (!st)
         return 0;
     sb_flush(st);
+    crispfs_cache_drop(st->dev);
     for (int i = 0; i < CRISPFS_MAX_MOUNTS; i++) {
         if (&g_crisp_states[i] == st) {
             g_crisp_used[i] = false;
@@ -1154,8 +1193,11 @@ static int crispfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const 
             }
             if (blk_write(st->dev, first_pblk, run, src + done) != 0)
                 break;
-            if (g_fresh_blk >= first_pblk && g_fresh_blk < first_pblk + run)
+            if (g_fresh_dev == st->dev &&
+                g_fresh_blk >= first_pblk && g_fresh_blk < first_pblk + run) {
+                g_fresh_dev = 0;
                 g_fresh_blk = 0;
+            }
             done += run << 9;
             continue;
         }
@@ -1187,7 +1229,7 @@ static int crispfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const 
     in.mtime = via_get_seconds();
     write_inode(st, ino, &in);
     sb_mark(st);
-    bm_cache_flush(st);
+    bm_cache_flush();
     return (int)done;
 }
 
@@ -1646,6 +1688,130 @@ static int crispfs_readlink(vfs_mount_t *mnt, const char *rel, char *buf, uint32
     return n;
 }
 
+static int crispfs_label(vfs_mount_t *mnt, char *out, uint32_t cap)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    if (!st || !out || cap == 0)
+        return -1;
+    if (st->sb.label[0])
+        kstrncpy(out, st->sb.label, cap - 1);
+    else if (st->dev)
+        kstrncpy(out, st->dev->name, cap - 1);
+    out[cap - 1] = '\0';
+    return 0;
+}
+
+static int crispfs_format(blk_dev_t *dev, const char *label)
+{
+    uint8_t sec[512];
+    crisp_sb_t sb;
+    crisp_inode_t ino;
+    uint32_t total, inodes, ibm_blks, bbm_blks, it_blks;
+    uint32_t ibm, bbm, itbl, data, b, i;
+    uint32_t free_blocks, free_inodes;
+
+    if (!dev || dev->num_sectors < 64)
+        return -1;
+    crispfs_cache_drop(dev);
+    total = dev->num_sectors;
+    inodes = total / 8U;
+    if (inodes < 32)
+        inodes = 32;
+    if (inodes > 512)
+        inodes = 512;
+    ibm = 1;
+    ibm_blks = (inodes + 4095U) / 4096U;
+    bbm = ibm + ibm_blks;
+    bbm_blks = (total + 4095U) / 4096U;
+    itbl = bbm + bbm_blks;
+    it_blks = (inodes + 7U) / 8U;
+    data = itbl + it_blks;
+    if (data + 2 >= total)
+        return -1;
+
+    kmemset(&sb, 0, sizeof(sb));
+    kmemcpy(sb.magic, CRISPFS_MAGIC, 8);
+    sb.total_blocks = total;
+    sb.inode_count = inodes;
+    sb.inode_bitmap_blk = ibm;
+    sb.block_bitmap_blk = bbm;
+    sb.inode_table_blk = itbl;
+    sb.data_start_blk = data;
+    free_blocks = total - data;
+    free_inodes = inodes - 1U;
+    sb.free_blocks = free_blocks;
+    sb.free_inodes = free_inodes;
+    if (label && label[0])
+        kstrncpy(sb.label, label, 31);
+
+    for (b = 0; b < total; b++) {
+        kmemset(sec, 0, 512);
+        if (blk_write(dev, b, 1, sec) != 0)
+            return -1;
+    }
+
+    kmemset(sec, 0, 512);
+    kmemcpy(sec, &sb, sizeof(sb));
+    if (blk_write(dev, 0, 1, sec) != 0)
+        return -1;
+
+    kmemset(sec, 0, 512);
+    sec[0] = 0x01; /* inode 1 */
+    if (blk_write(dev, ibm, 1, sec) != 0)
+        return -1;
+
+    for (i = 0; i < data; i++) {
+        uint32_t blk = bbm + (i / 4096U);
+        uint32_t bit = i % 4096U;
+        if (blk_read(dev, blk, 1, sec) != 0)
+            return -1;
+        sec[bit / 8U] |= (uint8_t)(1U << (bit % 8U));
+        if (blk_write(dev, blk, 1, sec) != 0)
+            return -1;
+    }
+
+    kmemset(&ino, 0, sizeof(ino));
+    ino.mode = S_IFDIR | 0755;
+    ino.links = 2;
+    ino.size = 0;
+    kmemset(sec, 0, 512);
+    kmemcpy(sec, &ino, sizeof(ino));
+    if (blk_write(dev, itbl, 1, sec) != 0)
+        return -1;
+
+    /* Root directory: "." and ".." */
+    kmemset(sec, 0, 512);
+    dirent_write(sec, 0, 8, 1, 2, ".", 1);
+    dirent_write(sec, 8, 8, 1, 2, "..", 2);
+    if (blk_write(dev, data, 1, sec) != 0)
+        return -1;
+
+    kmemset(&ino, 0, sizeof(ino));
+    ino.mode = S_IFDIR | 0755;
+    ino.links = 2;
+    ino.size = 16;
+    ino.direct[0] = data;
+    kmemset(sec, 0, 512);
+    kmemcpy(sec, &ino, sizeof(ino));
+    if (blk_write(dev, itbl, 1, sec) != 0)
+        return -1;
+
+    /* mark data block used */
+    {
+        uint32_t blk = bbm + (data / 4096U);
+        uint32_t bit = data % 4096U;
+        if (blk_read(dev, blk, 1, sec) != 0)
+            return -1;
+        sec[bit / 8U] |= (uint8_t)(1U << (bit % 8U));
+        if (blk_write(dev, blk, 1, sec) != 0)
+            return -1;
+    }
+    sb.free_blocks = total - data - 1U;
+    kmemset(sec, 0, 512);
+    kmemcpy(sec, &sb, sizeof(sb));
+    return blk_write(dev, 0, 1, sec);
+}
+
 static int crispfs_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
 {
     crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
@@ -1821,6 +1987,99 @@ static int op_sync(vfs_mount_t *mnt)
     return r;
 }
 
+#define CRISPFS_IO_NEST  2
+
+typedef struct {
+    uint8_t     sec[512];
+    uint8_t     ind[512];
+    uint8_t     dind[512];
+    uint8_t     tind[512];
+    uint8_t     ino[512];
+    uint8_t     bm[512];
+    blk_dev_t  *ino_dev;
+    uint32_t    ino_blk;
+    blk_dev_t  *bm_dev;
+    uint32_t    bm_blk;
+    int         bm_valid;
+    int         bm_dirty;
+    blk_dev_t  *fresh_dev;
+    uint32_t    fresh_blk;
+    int         ind_defer;
+    blk_dev_t  *ind_dev;
+    uint32_t    ind_blk;
+    int         ind_dirty;
+} crispfs_io_save_t;
+
+static crispfs_io_save_t g_io_save[CRISPFS_IO_NEST];
+static int               g_io_depth;
+
+void crispfs_io_enter(void)
+{
+    if (g_io_depth < CRISPFS_IO_NEST) {
+        crispfs_io_save_t *s = &g_io_save[g_io_depth];
+        kmemcpy(s->sec, g_sec_buf, 512);
+        kmemcpy(s->ind, g_ind_buf, 512);
+        kmemcpy(s->dind, g_dind_buf, 512);
+        kmemcpy(s->tind, g_tind_buf, 512);
+        kmemcpy(s->ino, g_ino_buf, 512);
+        kmemcpy(s->bm, g_bm_cache, 512);
+        s->ino_dev = g_ino_dev;
+        s->ino_blk = g_ino_blk;
+        s->bm_dev = g_bm_dev;
+        s->bm_blk = g_bm_cache_blk;
+        s->bm_valid = g_bm_cache_valid;
+        s->bm_dirty = g_bm_cache_dirty;
+        s->fresh_dev = g_fresh_dev;
+        s->fresh_blk = g_fresh_blk;
+        s->ind_defer = g_ind_defer;
+        s->ind_dev = g_ind_cache_dev;
+        s->ind_blk = g_ind_cache_blk;
+        s->ind_dirty = g_ind_cache_dirty;
+    }
+    g_io_depth++;
+    g_ino_dev = 0;
+    g_ino_blk = 0;
+    g_bm_cache_valid = 0;
+    g_bm_cache_dirty = 0;
+    g_bm_dev = 0;
+    g_fresh_dev = 0;
+    g_fresh_blk = 0;
+    g_ind_cache_dev = NULL;
+    g_ind_cache_blk = 0;
+    g_ind_cache_dirty = 0;
+}
+
+void crispfs_io_leave(void)
+{
+    if (g_io_depth <= 0)
+        return;
+    bm_cache_flush();
+    if (g_ind_cache_dirty && g_ind_cache_dev && g_ind_cache_blk != 0)
+        blk_write(g_ind_cache_dev, g_ind_cache_blk, 1, g_ind_buf);
+    g_io_depth--;
+    if (g_io_depth < CRISPFS_IO_NEST) {
+        crispfs_io_save_t *s = &g_io_save[g_io_depth];
+        kmemcpy(g_sec_buf, s->sec, 512);
+        kmemcpy(g_ind_buf, s->ind, 512);
+        kmemcpy(g_dind_buf, s->dind, 512);
+        kmemcpy(g_tind_buf, s->tind, 512);
+        kmemcpy(g_ino_buf, s->ino, 512);
+        kmemcpy(g_bm_cache, s->bm, 512);
+        g_ino_dev = s->ino_dev;
+        g_ino_blk = s->ino_blk;
+        g_bm_dev = s->bm_dev;
+        g_bm_cache_blk = s->bm_blk;
+        g_bm_cache_valid = s->bm_valid;
+        g_bm_cache_dirty = s->bm_dirty;
+        g_fresh_dev = s->fresh_dev;
+        g_fresh_blk = s->fresh_blk;
+        g_ind_defer = s->ind_defer;
+        g_ind_cache_dev = s->ind_dev;
+        g_ind_cache_blk = s->ind_blk;
+        g_ind_cache_dirty = s->ind_dirty;
+    }
+}
+
 const fs_ops_t crispfs_ops = {
     .name     = "crispfs",
     .mount    = op_mount,
@@ -1840,4 +2099,6 @@ const fs_ops_t crispfs_ops = {
     .readlink = op_readlink,
     .statfs   = op_statfs,
     .sync     = op_sync,
+    .format   = crispfs_format,
+    .label    = crispfs_label,
 };

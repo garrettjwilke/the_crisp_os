@@ -1,6 +1,6 @@
 bugs found in current implementation or new things we need:
 - [ ] some windows need the ability to not be able to be resized...
-- [ ] need padding for settings window
+- [x] need padding for settings window
 - [ ] connecting to wifi on actual hardware requires disconnect then connect and it works
 - [ ] remove "reconnect" from wifi settings
 - [ ] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
@@ -9,10 +9,10 @@ bugs found in current implementation or new things we need:
 
 new stuff needed:
 - [ ] a way for the agent to move mouse and click things with commands
-- [ ] mouse driver...need right click and scroll wheel...wombat has both
+- [x] mouse driver...need right click and scroll wheel...wombat has both
 - [ ] boot loader
 - [ ] os and app upgrade process...needs a repo
-- [ ] file manager doesn't really do much
+- [x] file manager doesn't really do much
 
 # the crisp OS — Roadmap & TODO
 
@@ -83,7 +83,7 @@ Before building a desktop environment or any GUI apps, we must design and build 
   - **Desktop & Panel Layers (`UI_WIN_DESKTOP`, `UI_WIN_PANEL`)**: reserved bottom (desktop wallpaper/icons) and dock layers that define the usable **work area** so maximized/new windows never overlap them.
 - [x] **`crisp-gui-lab` test coverage for every window type**: add a dedicated test window (and launcher button/menu item) in `/bin/crisp-gui-lab` for each window type above (Document/Resizable, Fixed Settings, Modal Alert, Floating Palette, Popup/Popover, Tooltip, Toast, Overlay, Fullscreen) to stress-test chrome, focus, z-order, clipping, resize, and dismissal before building the desktop.
 - [x] **Unified Event Loop**: `ui_poll_event()` / `ui_wait_event()` delivering key down/up, modifier state (Shift/Ctrl/Cmd/Option), mouse down/up/move/drag/double-click, mouse capture/grab, menu selection, context menu, window focus/resize/close/redraw, and timer ticks (`ui_timer_*`).
-- [x] **In-App Menus & Context Menus**: declarative per-window menu registration (File, Edit, …) drawn as a collapsible strip under the title bar. The WM automatically adds a title-bar up/down arrow when a window has a collapsible menu; windows with no menu get no strip and no arrow. Keyboard accelerators work while the strip is hidden. Context menus open on Ctrl-click. Menu items may nest into cascading submenus. There is no always-on system menu bar; a dock comes later with the desktop.
+- [x] **In-App Menus & Context Menus**: declarative per-window menu registration (File, Edit, …) drawn as a collapsible strip under the title bar. The WM automatically adds a title-bar up/down arrow when a window has a collapsible menu; windows with no menu get no strip and no arrow. Keyboard accelerators work while the strip is hidden. Context menus open on right-click or Ctrl-click. Menu items may nest into cascading submenus. There is no always-on system menu bar; a dock comes later with the desktop.
 
 #### C. Fast Text Engine, Scrolling & Rich Text Rendering (`text_*` / `rt_*`)
 > Text drawing, scrolling, and resize redraws are the #1 performance bottleneck on a 7.83 MHz 68000 / 16 MHz 68020 1-bit display. Designing text and scrolling for speed from day one ensures Terminal, Editor, Help, Files, and Readers feel instant.
@@ -290,7 +290,11 @@ Once **the crisp API** is complete and memory/CPU scheduling, shell/POSIX, and n
 - [x] Desktop shell (`desktop` / `/bin/desktop`): dithered/custom wallpaper, Trash, window manager chrome, dock for pinned and running apps, optional clock/network status, and quick app launcher (`Cmd-Space`). App File/Edit menus live in each window, not in a system menu bar.
 - [ ] **Core Desktop Apps** (all tiny CRX1 binaries calling `the crisp API`):
   - [x] **Terminal**: wraps `/bin/sh` with a pseudo-TTY (`/dev/ptmx`) inside a crisp window using Terminus.
-  - [x] **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views and copy/cut/paste/rename/delete. View > Show Hidden Files uses the shared `ui_show_hidden_files()` preference.
+  - [x] **Files**: Finder-like file manager browsing **the crisp filesystem** (`/`), FAT volumes (`/mnt`), and floppies, with icon/list views, multiple windows, New Folder, drag-and-drop, and copy/cut/paste/rename/delete. View > Show Hidden Files uses the shared `ui_show_hidden_files()` preference.
+  - [x] **Disk and volume API**: shared `disk_*` / `vol_*` calls for list, probe, format, automount, eject, image attach/write/read, and floppy swap. Readable filesystems are writable and formattable. crispfs is available on every drive.
+  - [x] **HFS, HFS+, and FAT12**: kernel drivers with auto-probe. 800K HFS, 1.4 MB FAT12/HFS, and larger HFS+ sit beside crispfs.
+  - [x] **Disk Utility** (`crisp-disk`): format, mount image, write/read image, eject, and read/write test. Loading uses the system app-critical busy box. The disk list appears from mounted volumes; formats fill in from volume signatures. A blank floppy is treated as unreadable so the probe returns. Format works on a present blank disk.
+  - [x] **Eject and desktop disk UX**: Files volume sidebar with eject glyphs, desktop Disk opens `/media/...`, drag Disk to Trash, drop files on the desktop. A blank floppy asks **Format disk?** and can open Disk Utility.
   - [x] **Open/Save dialogs**: start in the home folder, double-click to enter a directory, scrollbar navigation, `books/` visible, and a Show hidden files checkbox backed by `ui_show_hidden_files()` / `ui_set_show_hidden_files()`.
   - [x] **Text Editor**: GUI editor using shared text view + Open/Save dialogs.
   - [x] **System Monitor**: live CPU, RAM (`kalloc`), processes (`ps`), and disk usage.

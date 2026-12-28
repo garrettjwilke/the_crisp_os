@@ -1988,12 +1988,9 @@ int main(int argc, char **argv)
                     continue;
                 }
             } else if (g_pref_pages.selected == 1) {
-                if (ui_w_textview_event(&page, &g_pref_tv, &ev)) {
-                    ui_win_invalidate(g_wins[WT_SETTINGS], &page);
+                if (ui_w_textview_event(&page, &g_pref_tv, &ev))
                     continue;
-                }
             } else if (ui_w_table_event(&page, &g_pref_table, &ev)) {
-                ui_win_invalidate(g_wins[WT_SETTINGS], &page);
                 continue;
             }
         }
@@ -2309,19 +2306,15 @@ int main(int argc, char **argv)
             }
 
             if (ui_w_textfield_event(&cr.tf, &g_ctrl_tf, &ev)) {
-                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.tf);
                 handled = 1;
             } else if (ui_w_dropdown_event(&cr.dd, &g_ctrl_dd, &ev)) {
                 ui_win_invalidate(g_wins[WT_CONTROLS], 0);
                 handled = 1;
             } else if (ui_w_checkbox_event(&cr.cb1, &g_ctrl_cb1, &ev)) {
-                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.cb1);
                 handled = 1;
             } else if (ui_w_checkbox_event(&cr.cb2, &g_ctrl_cb2, &ev)) {
-                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.cb2);
                 handled = 1;
             } else if (ui_w_list_event(&cr.list, &g_ctrl_list, &ev)) {
-                ui_win_invalidate(g_wins[WT_CONTROLS], &cr.list);
                 ui_win_invalidate(g_wins[WT_CONTROLS], &cr.pb);
                 handled = 1;
             } else {
@@ -2378,10 +2371,31 @@ int main(int argc, char **argv)
             gfx_rect_t hdr;
             doc_layout(&c, &view, &sb_r);
             if (ui_scrollbar_event(&sb_r, &g_doc_sb, &ev)) {
-                hdr.x = 0; hdr.y = 0; hdr.w = c.w; hdr.h = (int16_t)g_m.font_h;
-                ui_win_invalidate(g_wins[WT_DOC], &hdr);
-                ui_win_invalidate(g_wins[WT_DOC], &view);
-                ui_win_invalidate(g_wins[WT_DOC], &sb_r);
+                if (ui_win_begin_scroll(g_wins[WT_DOC]) == 0) {
+                    gfx_rect_t inner;
+                    int line, y;
+                    int line_h = g_m.font_h + 2;
+                    gfx_box(&view, GFX_BOX_FRAME, GFX_PAT_WHITE);
+                    inner = gfx_rect_inset(&view, 4, 3);
+                    if (gfx_push_clip(&inner) == 0) {
+                        y = inner.y;
+                        for (line = (int)g_doc_sb.pos;
+                             line < (int)g_doc_sb.content && y < inner.y + inner.h;
+                             line++, y += line_h) {
+                            char row[44];
+                            snprintf(row, sizeof(row), "Line %02d: shared scrollbar & clip", line + 1);
+                            gfx_draw_text(inner.x, y, row);
+                        }
+                        gfx_pop_clip();
+                    }
+                    ui_draw_scrollbar(&sb_r, &g_doc_sb);
+                    ui_win_end_draw();
+                } else {
+                    hdr.x = 0; hdr.y = 0; hdr.w = c.w; hdr.h = (int16_t)g_m.font_h;
+                    ui_win_invalidate(g_wins[WT_DOC], &hdr);
+                    ui_win_invalidate(g_wins[WT_DOC], &view);
+                    ui_win_invalidate(g_wins[WT_DOC], &sb_r);
+                }
                 continue;
             }
         }
@@ -2393,8 +2407,36 @@ int main(int argc, char **argv)
             gfx_rect_t list_r, sb_r, spec_r, sbtns[6];
             font_layout(&c, &list_r, &sb_r, &spec_r, sbtns);
             if (ui_scrollbar_event(&sb_r, &g_font_sb, &ev)) {
-                ui_win_invalidate(g_wins[WT_FONTS], &list_r);
-                ui_win_invalidate(g_wins[WT_FONTS], &sb_r);
+                if (ui_win_begin_scroll(g_wins[WT_FONTS]) == 0) {
+                    gfx_rect_t inner;
+                    gfx_font_info_t fi;
+                    int nfonts = gfx_font_count();
+                    int row_h = 14;
+                    int i, y;
+                    gfx_box(&list_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
+                    inner = gfx_rect_inset(&list_r, 2, 2);
+                    if (gfx_push_clip(&inner) == 0) {
+                        y = inner.y;
+                        for (i = (int)g_font_sb.pos;
+                             i < nfonts && y < inner.y + inner.h;
+                             i++, y += row_h) {
+                            if (gfx_font_info(i, &fi) == 0) {
+                                gfx_rect_t rr = { inner.x, (int16_t)y, inner.w, (int16_t)row_h };
+                                uint32_t st = (i == g_font_sel) ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
+                                if (i == g_font_sel)
+                                    gfx_fill_rect(&rr, GFX_PAT_BLACK);
+                                gfx_draw_text_ex(inner.x + 3, y + 1, fi.name, -1,
+                                                 GFX_FONT_GENEVA_9, st);
+                            }
+                        }
+                        gfx_pop_clip();
+                    }
+                    ui_draw_scrollbar(&sb_r, &g_font_sb);
+                    ui_win_end_draw();
+                } else {
+                    ui_win_invalidate(g_wins[WT_FONTS], &list_r);
+                    ui_win_invalidate(g_wins[WT_FONTS], &sb_r);
+                }
                 continue;
             }
             if (ev.type == UI_EV_MOUSE_DOWN) {
@@ -2432,7 +2474,18 @@ int main(int argc, char **argv)
                 continue;
             }
             if (rt_handle_key(&g_rt_doc, ev.key, ev.mods)) {
-                ui_win_invalidate(g_wins[WT_RICHTEXT], 0);
+                gfx_rect_t box_r, view_r, sb_r;
+                if (ui_win_content(g_wins[WT_RICHTEXT], &c) == 0) {
+                    rt_win_layout(&c, &box_r, &view_r, &sb_r);
+                    if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
+                        rt_draw(&g_rt_doc, &view_r, g_rt_sb.pos);
+                        ui_win_end_draw();
+                    } else {
+                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
+                    }
+                    (void)box_r;
+                    (void)sb_r;
+                }
                 continue;
             }
         }

@@ -13,6 +13,7 @@
 #include "netif.h"
 #include "rand.h"
 #include "pty.h"
+#include "disk.h"
 
 /* Transitional hooks used by the in-kernel shell until /bin/sh takes over. */
 static const char *g_hook_in_buf;
@@ -582,6 +583,9 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         dst[pos] = '\0';
         return (int32_t)pos;
     }
+
+    case SYS_DISKCTL:
+        return disk_ctl(a1, a2, a3, a4);
 
     default:
         return -1;

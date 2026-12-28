@@ -4,18 +4,20 @@
 - Open Settings from the desktop dock or:
 `settings`
 
-- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Sound, Display, Network. Display reports the current screen and work-area size.
+- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Sound, Network.
+
+- Date & Time: each hour, minute, second, year, month, and day field is labeled. Click a field and type the value, or use + and −. Up and Down also change the focused field, and Tab moves to the next one. **Set Time** applies the edit. The clock starts on 12-hour time. Choose a 12-hour or 24-hour display, and pick the date format from the Date drop-down. The Status Panel clock uses those choices. Click the clock in the panel to open this page.
 
 - Themes: pick a preset, or edit patterns and fonts. Font buttons open the font picker. Pattern rotation opens a list of 0, 90, 180, and 270 degrees. New installs start on Compact, with **Thin titlebars** on. Thin titlebars use 14px titlebars that follow the active and inactive title patterns, with regular-sized buttons, and are saved with the theme. Palette windows keep their original slim chrome. Classic keeps the taller 19px titlebars.
 
 - Dock: Smart auto-hide hides the dock until the pointer reaches the bottom-center band. Hide dock when maximized does the same while any window is maximized. Fullscreen always autohides the dock, even when those options are off.
 
-- Status Panel: choose the screen corner where the panel card appears with the Corner radio buttons, and set the shortcut. Pin Theme, Dock auto-hide, Title buttons right, Title double-click, or Test alert beep. Open the panel from the small button above Edit on the dock, or with the shortcut. The Quick tab also has Network On/Off and buttons for Settings, Network, and Display. The panel footer has **TTY shell**, **Reboot**, and **Shut Down**.
+- Status Panel: choose the screen corner where the panel card appears with the Corner radio buttons, and set the shortcut. Pin Theme, Dock auto-hide, Title buttons right, Title double-click, or Test alert beep. Open the panel from the small button above Edit on the dock, or with the shortcut. The Quick tab also has Network On/Off and Network settings. **System Settings** sits above the panel footer, which has **TTY shell**, **Reboot**, and **Shut Down**.
 
 - User: set the login name and **Start desktop at boot**. That checkbox skips the login TTY on the next boot and starts the desktop. Use **TTY shell** in the Status Panel to return to the shell.
 
 - Network: live adapter, link, IP, gateway, DNS, and Wi-Fi status. If no DaynaPORT adapter is present, the page shows `No network SCSI detected.` Otherwise choose DHCP Wi-Fi or bluescsi.ini. Associated BlueSCSI with no saved mode defaults to bluescsi.ini + DHCP; otherwise the default is DHCP Wi-Fi. bluescsi.ini supports DHCP or Manual IP. Manual IP fills Router and DNS from the live DHCP lease and suggests `.250` on that subnet. Scan and join Wi-Fi, manage saved networks, Connect / Disconnect / Reconnect, toggle auto-connect on boot, and edit interface settings. Config stays in `~/.config/network/`.
 
-- File menu: Close (`Cmd-W`). Click the title-bar arrow to hide or show the menu strip.
+- Close the window with the title-bar close box, `Cmd-W`, or `Cmd-Q`.
 
 - Each change is saved immediately under `~/.config/desktop/` (and `/home/.crisp_user` for the user name).

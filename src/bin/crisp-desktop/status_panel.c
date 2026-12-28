@@ -48,7 +48,7 @@ static app_panel_entry_t g_app_panels[PANEL_MAX_APPS];
 static int g_napp_panels;
 
 /* Live status cache */
-static char g_clock_str[24];
+static char g_clock_str[32];
 static char g_net_line[40];
 static int  g_net_present;
 static int  g_net_up;
@@ -213,8 +213,8 @@ void panel_refresh(void)
     /* Clock */
     now = time(NULL);
     tm = localtime(&now);
-    if (tm && strftime(g_clock_str, sizeof(g_clock_str), "%H:%M  %b %d", tm) > 0)
-        ;
+    if (tm)
+        crisp_desk_format_clock(g_clock_str, sizeof(g_clock_str), tm, &g_prefs);
     else
         strcpy(g_clock_str, "--:--");
 
@@ -307,10 +307,10 @@ static int panel_shown_pins(void)
 
 static int panel_height(void)
 {
-    int h = 48 + 66 + panel_shown_pins() * 18 + 50;
+    int h = 48 + 62 + panel_shown_pins() * 18 + 74;
     /* Keep enough room for the System and Apps tabs. */
-    if (h < 208)
-        h = 208;
+    if (h < 248)
+        h = 248;
     return h;
 }
 
@@ -501,6 +501,23 @@ static void header_rects(const gfx_rect_t *c, gfx_rect_t *close_r)
     close_r->y = 3;
 }
 
+static void clock_rect(const gfx_rect_t *c, gfx_rect_t *r)
+{
+    int tw = gfx_measure_text_ex(g_clock_str, -1, UI_FONT_BODY, GFX_TEXT_BOLD);
+    int maxw = c->w - 36;
+
+    if (tw < 24)
+        tw = 24;
+    if (maxw < 24)
+        maxw = 24;
+    if (tw > maxw)
+        tw = maxw;
+    r->x = 4;
+    r->y = 2;
+    r->w = (int16_t)(tw + 8);
+    r->h = 18;
+}
+
 static void net_toggle_rect(const gfx_rect_t *c, gfx_rect_t *r)
 {
     r->w = 52;
@@ -509,31 +526,25 @@ static void net_toggle_rect(const gfx_rect_t *c, gfx_rect_t *r)
     r->y = PANEL_BODY_Y;
 }
 
-static void settings_btn_rects(const gfx_rect_t *c, gfx_rect_t *set_r,
-                               gfx_rect_t *net_r, gfx_rect_t *disp_r)
+static void net_settings_rect(const gfx_rect_t *c, gfx_rect_t *r)
 {
-    int bw = (c->w - 16 - 12) / 3;
-    int y = PANEL_BODY_Y + 40;
+    r->x = 8;
+    r->y = (int16_t)(PANEL_BODY_Y + 36);
+    r->w = (int16_t)(c->w - 16);
+    r->h = 18;
+}
 
-    set_r->x = 8;
-    set_r->y = (int16_t)y;
-    set_r->w = (int16_t)bw;
-    set_r->h = 18;
-
-    net_r->x = (int16_t)(8 + bw + 6);
-    net_r->y = (int16_t)y;
-    net_r->w = (int16_t)bw;
-    net_r->h = 18;
-
-    disp_r->x = (int16_t)(8 + 2 * (bw + 6));
-    disp_r->y = (int16_t)y;
-    disp_r->w = (int16_t)(c->w - 8 - disp_r->x);
-    disp_r->h = 18;
+static void settings_btn_rect(const gfx_rect_t *c, gfx_rect_t *r)
+{
+    r->x = 8;
+    r->y = (int16_t)(c->h - 48);
+    r->w = (int16_t)(c->w - 16);
+    r->h = 18;
 }
 
 static int quick_pins_y(void)
 {
-    return PANEL_BODY_Y + 66;
+    return PANEL_BODY_Y + 62;
 }
 
 static void open_settings_page(const char *page)
@@ -622,7 +633,7 @@ static void draw_quick_tab(const gfx_rect_t *c)
 {
     int i, y = quick_pins_y();
     int shown = 0;
-    gfx_rect_t r, set_r, net_r, disp_r;
+    gfx_rect_t r;
 
     gfx_draw_text(8, PANEL_BODY_Y + 2, "Network");
     net_toggle_rect(c, &r);
@@ -631,14 +642,10 @@ static void draw_quick_tab(const gfx_rect_t *c)
     else
         ui_draw_button(&r, "n/a", 0);
     gfx_draw_text(8, PANEL_BODY_Y + 20, g_net_line);
+    net_settings_rect(c, &r);
+    ui_draw_button(&r, "Network settings", 0);
 
-    gfx_hline(6, PANEL_BODY_Y + 34, c->w - 12);
-    settings_btn_rects(c, &set_r, &net_r, &disp_r);
-    ui_draw_button(&set_r, "Settings", 0);
-    ui_draw_button(&net_r, "Network", 0);
-    ui_draw_button(&disp_r, "Display", 0);
-
-    gfx_hline(6, PANEL_BODY_Y + 62, c->w - 12);
+    gfx_hline(6, PANEL_BODY_Y + 58, c->w - 12);
 
     for (i = 0; i < g_npins && shown < PANEL_QUICK_MAX; i++) {
         const crisp_panel_setting_t *s = find_catalog(g_pins[i]);
@@ -723,11 +730,11 @@ static void draw_apps_tab(const gfx_rect_t *c)
         gfx_draw_text(8, y, "No open app options.");
         return;
     }
-    for (i = 0; i < g_napp_panels && y < c->h - 44; i++) {
+    for (i = 0; i < g_napp_panels && y < c->h - 68; i++) {
         app_panel_entry_t *e = &g_app_panels[i];
         gfx_draw_bold(8, y, e->app);
         y += 15;
-        for (j = 0; j < e->nopts && y < c->h - 42; j++) {
+        for (j = 0; j < e->nopts && y < c->h - 66; j++) {
             crisp_app_panel_opt_t *o = &e->opts[j];
             if (o->kind == CRISP_POPT_TOGGLE) {
                 ui_checkbox_t cb;
@@ -757,7 +764,7 @@ static void draw_apps_tab(const gfx_rect_t *c)
 
 void panel_draw(void)
 {
-    gfx_rect_t c, close_r, tr, quit_r, reboot_r, power_r;
+    gfx_rect_t c, close_r, tr, set_r, quit_r, reboot_r, power_r;
 
     if (g_panel <= 0)
         return;
@@ -790,6 +797,8 @@ void panel_draw(void)
             draw_apps_tab(&c);
 
         /* Persistent Power Footer */
+        settings_btn_rect(&c, &set_r);
+        ui_draw_button(&set_r, "System Settings", 0);
         gfx_hline(4, c.h - 27, c.w - 8);
         footer_rects(&c, &quit_r, &reboot_r, &power_r);
         ui_draw_button(&quit_r, "TTY shell", 0);
@@ -804,7 +813,7 @@ void panel_draw(void)
 static void click_quick_tab(const gfx_rect_t *c, int x, int y)
 {
     int i, row_y = quick_pins_y(), shown = 0;
-    gfx_rect_t r, set_r, net_r, disp_r;
+    gfx_rect_t r;
 
     net_toggle_rect(c, &r);
     if (gfx_rect_contains(&r, x, y)) {
@@ -815,17 +824,9 @@ static void click_quick_tab(const gfx_rect_t *c, int x, int y)
         return;
     }
 
-    settings_btn_rects(c, &set_r, &net_r, &disp_r);
-    if (gfx_rect_contains(&set_r, x, y)) {
-        open_settings_page(0);
-        return;
-    }
-    if (gfx_rect_contains(&net_r, x, y)) {
+    net_settings_rect(c, &r);
+    if (gfx_rect_contains(&r, x, y)) {
         open_settings_page("network");
-        return;
-    }
-    if (gfx_rect_contains(&disp_r, x, y)) {
-        open_settings_page("display");
         return;
     }
 
@@ -868,10 +869,10 @@ static void click_apps_tab(const gfx_rect_t *c, int x, int y)
 {
     int i, j, row_y = 48;
 
-    for (i = 0; i < g_napp_panels && row_y < c->h - 44; i++) {
+    for (i = 0; i < g_napp_panels && row_y < c->h - 68; i++) {
         app_panel_entry_t *e = &g_app_panels[i];
         row_y += 15;
-        for (j = 0; j < e->nopts && row_y < c->h - 42; j++) {
+        for (j = 0; j < e->nopts && row_y < c->h - 66; j++) {
             if (y >= row_y - 2 && y < row_y + 16 && x >= 8 && x < c->w - 8) {
                 ipc_msg_t msg;
                 crisp_app_panel_opt_t *o = &e->opts[j];
@@ -923,10 +924,23 @@ void panel_event(const ui_event_t *ev)
     }
 
     if (ev->type == UI_EV_MOUSE_UP) {
-        gfx_rect_t quit_r, reboot_r, power_r;
+        gfx_rect_t set_r, quit_r, reboot_r, power_r;
         header_rects(&c, &close_r);
         if (gfx_rect_contains(&close_r, ev->x, ev->y)) {
             panel_close();
+            return;
+        }
+        {
+            gfx_rect_t clk_r;
+            clock_rect(&c, &clk_r);
+            if (gfx_rect_contains(&clk_r, ev->x, ev->y)) {
+                open_settings_page("time");
+                return;
+            }
+        }
+        settings_btn_rect(&c, &set_r);
+        if (gfx_rect_contains(&set_r, ev->x, ev->y)) {
+            open_settings_page(0);
             return;
         }
         footer_rects(&c, &quit_r, &reboot_r, &power_r);

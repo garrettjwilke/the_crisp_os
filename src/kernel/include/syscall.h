@@ -78,6 +78,7 @@
 #define SYS_NETSTATS    70
 #define SYS_POWEROFF    71
 #define SYS_GETRANDOM   72
+#define SYS_DISKCTL     73
 
 #define SOCK_FD_BASE    32
 #define SOCK_FD_COUNT   16
@@ -143,6 +144,8 @@ typedef struct {
     int         out_fd;
     int         err_fd;
 } sys_spawnfd_t;
+
+#include "disk.h"
 
 typedef struct {
     uint8_t  is_68020;

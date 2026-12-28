@@ -180,6 +180,8 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->panel_corner = CRISP_PANEL_TL;
     p->panel_hotkey = '/';
     p->boot_desktop = 0;
+    p->clock_24 = 0;
+    p->date_fmt = CRISP_DATE_FMT_MON_DAY;
     strcpy(p->theme_name, "Compact");
     snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", GFX_PAT_LTGRAY);
     snprintf(p->active_title_pat, sizeof(p->active_title_pat), "%d", GFX_PAT_WHITE);
@@ -725,6 +727,10 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
         p->panel_hotkey = '/';
     p->boot_desktop = parse_int_key(path, "boot_desktop", p->boot_desktop) ? 1 : 0;
+    p->clock_24 = parse_int_key(path, "clock_24", p->clock_24) ? 1 : 0;
+    p->date_fmt = parse_int_key(path, "date_fmt", p->date_fmt);
+    if (p->date_fmt < 0 || p->date_fmt > CRISP_DATE_FMT_MAX)
+        p->date_fmt = CRISP_DATE_FMT_MON_DAY;
     parse_str_key(path, "theme_name", p->theme_name, sizeof(p->theme_name));
     parse_str_key(path, "desktop_pat", p->desktop_pat, sizeof(p->desktop_pat));
     parse_str_key(path, "active_title_pat", p->active_title_pat, sizeof(p->active_title_pat));
@@ -739,7 +745,7 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
 {
     char path[512];
-    char body[768];
+    char body[896];
 
     if (!p)
         return -1;
@@ -760,6 +766,8 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              "panel_corner=%d\n"
              "panel_hotkey=%d\n"
              "boot_desktop=%d\n"
+             "clock_24=%d\n"
+             "date_fmt=%d\n"
              "theme_name=%s\n"
              "desktop_pat=%s\n"
              "active_title_pat=%s\n"
@@ -773,10 +781,57 @@ int crisp_desk_prefs_save(const crisp_desk_prefs_t *p)
              p->title_side, p->title_dbl, p->thin_title, p->mouse_speed,
              p->panel_corner, p->panel_hotkey,
              p->boot_desktop,
+             p->clock_24, p->date_fmt,
              p->theme_name, p->desktop_pat, p->active_title_pat,
              p->inactive_title_pat, p->slim_title_pat,
              p->body_font, p->header_font, p->chrome_font);
     return crisp_config_write(path, body);
+}
+
+void crisp_desk_format_clock(char *out, size_t cap, const struct tm *tm,
+                             const crisp_desk_prefs_t *p)
+{
+    char tbuf[16];
+    char dbuf[20];
+    int hour12;
+    int fmt;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = '\0';
+    if (!tm) {
+        strncpy(out, "--:--", cap - 1);
+        out[cap - 1] = '\0';
+        return;
+    }
+    if (p && p->clock_24) {
+        strftime(tbuf, sizeof(tbuf), "%H:%M", tm);
+    } else {
+        hour12 = tm->tm_hour % 12;
+        if (hour12 == 0)
+            hour12 = 12;
+        snprintf(tbuf, sizeof(tbuf), "%d:%02d %s",
+                 hour12, tm->tm_min, tm->tm_hour < 12 ? "AM" : "PM");
+    }
+    fmt = p ? p->date_fmt : CRISP_DATE_FMT_MON_DAY;
+    switch (fmt) {
+    case CRISP_DATE_FMT_DAY_MON:
+        strftime(dbuf, sizeof(dbuf), "%d %b", tm);
+        break;
+    case CRISP_DATE_FMT_MD:
+        strftime(dbuf, sizeof(dbuf), "%m/%d", tm);
+        break;
+    case CRISP_DATE_FMT_DM:
+        strftime(dbuf, sizeof(dbuf), "%d/%m", tm);
+        break;
+    case CRISP_DATE_FMT_ISO:
+        strftime(dbuf, sizeof(dbuf), "%Y-%m-%d", tm);
+        break;
+    default:
+        strftime(dbuf, sizeof(dbuf), "%b %d", tm);
+        break;
+    }
+    snprintf(out, cap, "%s  %s", tbuf, dbuf);
 }
 
 static int resolve_font_id(const char *name, int fallback)

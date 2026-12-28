@@ -3,6 +3,8 @@
  */
 #include <stdarg.h>
 #include "crisp.h"
+#include "proc.h"
+#include "radius.h"
 
 void kputc(char c)
 {
@@ -127,10 +129,45 @@ void panic(const char *msg)
 
 void exception_handler(uint32_t *frame, uint32_t vec)
 {
+    uint16_t sr = 0x2000;
+    uint32_t pc = 0;
+    uint32_t fault_addr = 0;
+    proc_t *cur = proc_current();
+    int group0;
+
     irq_disable();
+
+    /* 68000 bus/address errors use a 14-byte frame, not SR/PC. Reading the
+     * first word as SR made every such fault look like user mode and hid
+     * the faulting PC. Apps currently run in supervisor mode, so a PID
+     * check is what keeps one crashing process from halting the machine. */
+    group0 = (!arch_is_68020() && (vec == 2 || vec == 3));
+    if (frame && group0) {
+        uint16_t *w = (uint16_t *)frame;
+        fault_addr = ((uint32_t)w[1] << 16) | w[2];
+        sr = w[4];
+        pc = ((uint32_t)w[5] << 16) | w[6];
+    } else if (frame) {
+        sr = *(uint16_t *)frame;
+        pc = *(uint32_t *)((uint16_t *)frame + 1);
+    }
+
+    if (fb_console_is_suspended())
+        fb_console_resume();
+
     kprintf("\n*** the crisp exception (vector %u) ***\n", vec);
-    kprintf("  frame @ %p: [0]=0x%08x [1]=0x%08x [2]=0x%08x\n",
-            frame, frame[0], frame[1], frame[2]);
+    kprintf("  PC=0x%08x SR=0x%04x", pc, sr);
+    if (group0)
+        kprintf(" fault=0x%08x", fault_addr);
+    kprintf("\n");
+    if (cur)
+        kprintf("  PID %u (%s)\n", cur->pid, cur->name);
+
+    if (cur && cur->pid != 0) {
+        kprintf("  killing PID %u (%s)\n", cur->pid, cur->name);
+        proc_exit(128 + (int)vec);
+    }
+
     for (;;)
         __asm__ __volatile__("stop #0x2700");
 }

@@ -225,10 +225,12 @@ int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t f
 int      ui_win_menu_show(int win, int visible);
 int      ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags);
 int      ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems);
+int      ui_win_popup_context(int win, int16_t x, int16_t y);
 void     ui_post_key(uint16_t key);
 void     ui_wake_waiters(void);
 void     ui_wake_ready_waiters(void);
 void     ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_changed);
+void     ui_on_wheel(int16_t x, int16_t y, int delta);
 void     ui_proc_exit(uint16_t pid);
 bool     ui_gui_active(void);
 
@@ -243,6 +245,7 @@ void     mouse_init(bool use_adb);
 void     mouse_poll_tick(void);
 void     mouse_flush(void);
 void     mouse_adb_report(const uint8_t *data, int len);
+void     mouse_add_wheel(int delta);
 void     mouse_get(mouse_state_t *out);
 int16_t  mouse_x(void);
 int16_t  mouse_y(void);

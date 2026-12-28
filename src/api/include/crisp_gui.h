@@ -149,20 +149,27 @@ void     ui_scroll_defer_sync(ui_scroll_defer_t *sd, int32_t rendered_pos);
 void     ui_scroll_defer_cancel(ui_scroll_defer_t *sd);
 int      ui_w_focus_ring(const gfx_rect_t *r);
 int      ui_w_checkbox_draw(const gfx_rect_t *r, const ui_checkbox_t *cb);
+/* Handles input and immediately repaints the control with the fast in-place path. */
 int      ui_w_checkbox_event(const gfx_rect_t *r, ui_checkbox_t *cb, const ui_event_t *ev);
 int      ui_w_radio_draw(const gfx_rect_t *r, const ui_radio_t *rb, int16_t group_val);
+/* Handles input and immediately repaints the control with the fast in-place path. */
 int      ui_w_radio_event(const gfx_rect_t *r, ui_radio_t *rb, int16_t *group_val, const ui_event_t *ev);
 int      ui_w_textfield_draw(const gfx_rect_t *r, const ui_textfield_t *tf);
+/* Handles input and immediately repaints the field with the fast in-place path. */
 int      ui_w_textfield_event(const gfx_rect_t *r, ui_textfield_t *tf, const ui_event_t *ev);
 int      ui_w_list_draw(const gfx_rect_t *r, ui_list_t *list);
+/* Handles input and immediately repaints the list; scrolling uses strip blit. */
 int      ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev);
 int      ui_w_progress_draw(const gfx_rect_t *r, const ui_progress_t *pb);
 int      ui_w_dropdown_draw(const gfx_rect_t *r, const ui_dropdown_t *dd);
 int      ui_w_dropdown_draw_popup(const gfx_rect_t *r, const ui_dropdown_t *dd);
+/* Handles input and immediately repaints the control with the fast in-place path. */
 int      ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev);
 int      ui_w_button_draw(const gfx_rect_t *r, const ui_button_t *bt);
+/* Handles input and immediately repaints the control with the fast in-place path. */
 int      ui_w_button_event(const gfx_rect_t *r, ui_button_t *bt, const ui_event_t *ev);
 int      ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv);
+/* Handles input and immediately repaints the view with the fast in-place path. */
 int      ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev);
 int      ui_w_term_reset(ui_term_t *t, int cols, int rows);
 int      ui_w_term_feed(ui_term_t *t, const char *buf, int len);
@@ -170,8 +177,10 @@ int      ui_w_term_draw(const gfx_rect_t *r, ui_term_t *t);
 int      ui_w_term_key(ui_term_t *t, uint16_t key, uint16_t mods, char *out, int cap);
 int      ui_w_term_fit(const gfx_rect_t *r, int *cols, int *rows);
 int      ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb);
+/* Handles input and immediately repaints the table; scrolling uses strip blit. */
 int      ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev);
 int      ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb);
+/* Handles input and immediately repaints the sidebar; scrolling uses strip blit. */
 int      ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev);
 static inline int ui_w_sidebar_width(const ui_sidebar_t *sb, int expanded_w)
 {
@@ -349,6 +358,7 @@ int      ui_wait_event_timeout(ui_event_t *out, uint32_t ms);
 int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags);
 int      ui_win_menu_show(int win, int visible);
 int      ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems);
+int      ui_win_popup_context(int win, int16_t x, int16_t y);
 
 /* Inline geometry helpers (zero syscall overhead) */
 static inline int gfx_rect_empty(const gfx_rect_t *r)

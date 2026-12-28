@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include "crisp_api.h"
 
 #define CRISP_APP_MAX      32
@@ -36,6 +37,13 @@ static inline int crisp_dock_max_slots(int dock_icon)
 #define CRISP_THEME_NAME_MAX 28
 #define CRISP_FONT_NAME_MAX  20
 
+#define CRISP_DATE_FMT_MON_DAY  0 /* Dec 27 */
+#define CRISP_DATE_FMT_DAY_MON  1 /* 27 Dec */
+#define CRISP_DATE_FMT_MD       2 /* 12/27 */
+#define CRISP_DATE_FMT_DM       3 /* 27/12 */
+#define CRISP_DATE_FMT_ISO      4 /* 2026-12-27 */
+#define CRISP_DATE_FMT_MAX      4
+
 #define CRISP_POPT_TOGGLE  0
 #define CRISP_POPT_CHOICE  1
 #define CRISP_POPT_ACTION  2
@@ -65,6 +73,8 @@ typedef struct {
     int  panel_indicator_size; /* unused leftover from the old corner nub */
     int  panel_hotkey;        /* Cmd+<char> key (default '/'), 0 = off */
     int  boot_desktop;        /* 1 = start desktop at boot, skip login TTY */
+    int  clock_24;            /* 1 = 24-hour clock, 0 = 12-hour (default) */
+    int  date_fmt;            /* CRISP_DATE_FMT_* */
     char theme_name[CRISP_THEME_NAME_MAX];
     char desktop_pat[CRISP_PAT_REF_MAX];
     char active_title_pat[CRISP_PAT_REF_MAX];
@@ -121,6 +131,8 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_load(crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_save(const crisp_desk_prefs_t *p);
 int  crisp_desk_prefs_apply(const crisp_desk_prefs_t *p);
+void crisp_desk_format_clock(char *out, size_t cap, const struct tm *tm,
+                             const crisp_desk_prefs_t *p);
 
 int  crisp_pat_dir(char *out, size_t cap);
 int  crisp_pat_list(char names[][CRISP_PAT_NAME_MAX], int max);

@@ -314,7 +314,9 @@ static void handle_mac_key(uint8_t keycode, bool key_up)
 #define ACR_SR_IN_EXT   0x0C
 #define ACR_SR_OUT_EXT  0x1C
 #define ACR_SR_OUT      0x10
-#define ADB_TALK0(a)    (((a) << 4) | 0x0C)
+#define ADB_TALK(a, r)  ((uint8_t)((((a) & 0x0F) << 4) | 0x0C | ((r) & 0x03)))
+#define ADB_LISTEN(a, r) ((uint8_t)((((a) & 0x0F) << 4) | 0x08 | ((r) & 0x03)))
+#define ADB_TALK0(a)    ADB_TALK((a), 0)
 #define ADB_DEVS        ((1U << 2) | (1U << 3)) /* keyboard (2), mouse (3) */
 
 static enum { ADB_IDLE, ADB_SENDING, ADB_READING } adb_state;
@@ -361,10 +363,7 @@ static void adb_deliver(void)
             handle_mac_key(b & 0x7F, (b & 0x80) != 0);
         }
     } else if (addr == 3 && adb_len >= 3) {
-        uint8_t pkt[2];
-        pkt[0] = adb_reply[1];
-        pkt[1] = adb_reply[2];
-        mouse_adb_report(pkt, 2);
+        mouse_adb_report(&adb_reply[1], adb_len - 1);
     }
 }
 
@@ -547,6 +546,96 @@ static void pk_t2_irq(void)
 /* =========================================================================
  * Public API
  * ========================================================================= */
+static int adb_wait_complete(void)
+{
+    uint32_t spins = 0;
+    while (!(VIA_IFR & VIA_INT_SR)) {
+        if (++spins > 20000U)
+            return -1;
+    }
+    return 0;
+}
+
+static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
+{
+    int n = 0;
+    uint8_t cmd = ADB_TALK(addr, reg);
+
+    VIA_ACR |= ACR_SR_OUT;
+    VIA_SR = cmd;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
+    if (adb_wait_complete() != 0)
+        return -1;
+    (void)VIA_SR;
+    VIA_ACR &= ~ACR_SR_OUT;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
+    (void)VIA_SR;
+    while (n < max) {
+        uint32_t spins = 0;
+        uint8_t status;
+        while (!(VIA_IFR & VIA_INT_SR)) {
+            if (++spins > 8000U)
+                goto done;
+        }
+        status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ);
+        if (!(status & ADB_CTLR_IRQ))
+            break;
+        out[n++] = VIA_SR;
+        VIA_ORB ^= ADB_ST_MASK;
+    }
+done:
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+    VIA_ACR &= ~ACR_SR_OUT;
+    (void)VIA_SR;
+    return n;
+}
+
+static int adb_poll_listen(uint8_t addr, uint8_t reg, const uint8_t *data, int len)
+{
+    int i;
+    uint8_t cmd = ADB_LISTEN(addr, reg);
+
+    if (!data || len <= 0)
+        return -1;
+    VIA_ACR |= ACR_SR_OUT;
+    VIA_SR = cmd;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
+    if (adb_wait_complete() != 0)
+        return -1;
+    (void)VIA_SR;
+    for (i = 0; i < len; i++) {
+        VIA_SR = data[i];
+        VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ((i & 1) ? ADB_ST_ODD : ADB_ST_EVEN);
+        if (adb_wait_complete() != 0)
+            return -1;
+        (void)VIA_SR;
+    }
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+    VIA_ACR &= ~ACR_SR_OUT;
+    (void)VIA_SR;
+    return 0;
+}
+
+static void adb_try_extended_mouse(void)
+{
+    uint8_t r3[2];
+    uint8_t set[2];
+    int n;
+
+    n = adb_poll_talk(3, 3, r3, 2);
+    if (n < 2)
+        return;
+    set[0] = r3[0];
+    set[1] = 4; /* Apple extended mouse protocol */
+    if (adb_poll_listen(3, 3, set, 2) != 0)
+        return;
+    n = adb_poll_talk(3, 3, r3, 2);
+    if (n < 2 || r3[1] != 4) {
+        set[1] = r3[1] ? r3[1] : 1;
+        (void)adb_poll_listen(3, 3, set, 2);
+    }
+}
+
 void kbd_init(bool use_adb)
 {
     g_use_adb = use_adb;
@@ -567,6 +656,7 @@ void kbd_init(bool use_adb)
         (void)VIA_SR;
         VIA_IFR = VIA_INT_SR;
         VIA_IER = VIA_IER_SET | VIA_INT_SR;
+        adb_try_extended_mouse();
         adb_state = ADB_IDLE;
         adb_last_cmd = 0;
         adb_last_talk = ADB_TALK0(2);

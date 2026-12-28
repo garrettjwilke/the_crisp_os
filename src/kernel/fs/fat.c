@@ -13,6 +13,7 @@ typedef struct {
     blk_dev_t *dev;
     uint32_t   part_lba;
     bool       is_fat32;
+    bool       is_fat12;
     uint16_t   bytes_per_sec;
     uint8_t    sec_per_clus;
     uint16_t   rsvd_secs;
@@ -81,8 +82,38 @@ static uint32_t clus_to_lba(const fat_state_t *f, uint32_t clus)
     return f->data_lba + (clus - 2U) * f->sec_per_clus;
 }
 
+static uint32_t fat12_get(const fat_state_t *f, uint32_t clus)
+{
+    uint32_t off = clus + (clus / 2U);
+    uint32_t sec = f->fat_lba + (off >> 9);
+    uint32_t boff = off & 511U;
+    uint8_t b0, b1;
+    uint16_t val;
+
+    if (blk_read(f->dev, sec, 1, g_fat_sec) != 0)
+        return 0x0FFF;
+    b0 = g_fat_sec[boff];
+    if (boff == 511U) {
+        if (blk_read(f->dev, sec + 1U, 1, g_fat_sec) != 0)
+            return 0x0FFF;
+        b1 = g_fat_sec[0];
+    } else {
+        b1 = g_fat_sec[boff + 1U];
+    }
+    val = (uint16_t)b0 | ((uint16_t)b1 << 8);
+    if (clus & 1U)
+        val >>= 4;
+    else
+        val &= 0x0FFF;
+    return val;
+}
+
 static uint32_t fat_next_clus(const fat_state_t *f, uint32_t clus)
 {
+    if (f->is_fat12) {
+        uint32_t val = fat12_get(f, clus);
+        return (val >= 0x0FF8U) ? 0x0FFFFFFFU : val;
+    }
     if (f->is_fat32) {
         uint32_t off = clus * 4U;
         uint32_t sec = f->fat_lba + (off >> 9);
@@ -496,12 +527,13 @@ static bool try_parse_bpb(blk_dev_t *dev, uint32_t lba, fat_state_t *f)
     uint32_t root_secs = ((uint32_t)root_ents * 32U + 511U) / 512U;
     uint32_t data_secs = tot_sec - (rsvd + nfats * fat_sz + root_secs);
     uint32_t clus_cnt = data_secs / spc;
-    if (clus_cnt < 4085U)
-        return false; /* skip FAT12 */
+    if (clus_cnt < 2U)
+        return false;
 
     kmemset(f, 0, sizeof(*f));
     f->dev = dev;
     f->part_lba = lba;
+    f->is_fat12 = (clus_cnt < 4085U);
     f->is_fat32 = (clus_cnt >= 65525U);
     f->bytes_per_sec = bps;
     f->sec_per_clus = spc;
@@ -521,6 +553,8 @@ static bool try_parse_bpb(blk_dev_t *dev, uint32_t lba, fat_state_t *f)
 
 static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
 {
+    fat_state_t tmp;
+
     if (!dev)
         return -1;
     for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++)
@@ -528,7 +562,8 @@ static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     kmemset(g_icache, 0, sizeof(g_icache));
 
     /* Try sector 0 directly (superfloppy / partition) */
-    if (try_parse_bpb(dev, 0, &g_fat)) {
+    if (try_parse_bpb(dev, 0, &tmp)) {
+        g_fat = tmp;
         mnt->fs_data = &g_fat;
         return 0;
     }
@@ -541,13 +576,115 @@ static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
             const uint8_t *pe = g_dir_sec + 446 + i * 16;
             uint8_t ptype = pe[4];
             uint32_t start = le32(pe + 8);
-            if (ptype != 0 && start > 0 && try_parse_bpb(dev, start, &g_fat)) {
+            if (ptype != 0 && start > 0 && try_parse_bpb(dev, start, &tmp)) {
+                g_fat = tmp;
                 mnt->fs_data = &g_fat;
                 return 0;
             }
         }
     }
     return -1;
+}
+
+static void fat_put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t v);
+
+static int fat_format(blk_dev_t *dev, const char *label)
+{
+    uint8_t sec[512];
+    uint32_t total, i, fat_secs, root_ents, root_secs, spc, rsvd;
+    int fat12;
+
+    if (!dev || dev->num_sectors < 64)
+        return -1;
+    total = dev->num_sectors;
+    fat12 = (total <= 2880U);
+    rsvd = 1;
+    root_ents = fat12 ? 224U : 512U;
+    root_secs = (root_ents * 32U + 511U) / 512U;
+    spc = fat12 ? 1U : 4U;
+    fat_secs = fat12 ? 9U : 32U;
+    if (total > 65535U)
+        fat_secs = 64U;
+
+    for (i = 0; i < total; i++) {
+        kmemset(sec, 0, 512);
+        if (blk_write(dev, i, 1, sec) != 0)
+            return -1;
+    }
+    kmemset(sec, 0, 512);
+    sec[0] = 0xEB; sec[1] = 0x3C; sec[2] = 0x90;
+    kmemcpy(sec + 3, "CRISP   ", 8);
+    fat_put_le16(sec + 11, 512);
+    sec[13] = (uint8_t)spc;
+    fat_put_le16(sec + 14, (uint16_t)rsvd);
+    sec[16] = 2;
+    fat_put_le16(sec + 17, (uint16_t)root_ents);
+    if (total < 65536U)
+        fat_put_le16(sec + 19, (uint16_t)total);
+    else
+        put_le32(sec + 32, total);
+    sec[21] = 0xF8;
+    fat_put_le16(sec + 22, (uint16_t)fat_secs);
+    fat_put_le16(sec + 24, 18);
+    fat_put_le16(sec + 26, 2);
+    sec[38] = 0x29;
+    put_le32(sec + 39, 0x43524953);
+    kmemcpy(sec + 43, "NO NAME    ", 11);
+    if (label && label[0]) {
+        uint32_t n = 0;
+        kmemcpy(sec + 43, "           ", 11);
+        while (label[n] && n < 11) {
+            sec[43 + n] = (uint8_t)label[n];
+            n++;
+        }
+    }
+    kmemcpy(sec + 54, fat12 ? "FAT12   " : (total > 65535U ? "FAT16   " : "FAT16   "), 8);
+    sec[510] = 0x55;
+    sec[511] = 0xAA;
+    if (blk_write(dev, 0, 1, sec) != 0)
+        return -1;
+    kmemset(sec, 0, 512);
+    if (fat12) {
+        sec[0] = 0xF8; sec[1] = 0xFF; sec[2] = 0xFF;
+    } else {
+        sec[0] = 0xF8; sec[1] = 0xFF; sec[2] = 0xFF; sec[3] = 0xFF;
+    }
+    if (blk_write(dev, rsvd, 1, sec) != 0)
+        return -1;
+    if (blk_write(dev, rsvd + fat_secs, 1, sec) != 0)
+        return -1;
+    (void)root_secs;
+    return 0;
+}
+
+static int fat_label(vfs_mount_t *mnt, char *out, uint32_t cap)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+    uint32_t i, n = 0;
+    if (!out || cap == 0)
+        return -1;
+    if (blk_read(f->dev, f->part_lba, 1, g_fat_sec) == 0) {
+        for (i = 0; i < 11 && n + 1 < cap; i++) {
+            char c = (char)g_fat_sec[43 + i];
+            if (c == ' ' && n == 0)
+                continue;
+            out[n++] = c;
+        }
+        while (n > 0 && out[n - 1] == ' ')
+            n--;
+    }
+    if (n == 0 && f->dev)
+        kstrncpy(out, f->dev->name, cap - 1);
+    else
+        out[n] = '\0';
+    out[cap - 1] = '\0';
+    return 0;
 }
 
 static int fat_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
@@ -649,7 +786,44 @@ static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val)
 {
     for (uint8_t n = 0; n < f->num_fats; n++) {
         uint32_t fat_lba = f->fat_lba + n * f->fat_secs;
-        if (f->is_fat32) {
+        if (f->is_fat12) {
+            uint32_t off = clus + (clus / 2U);
+            uint32_t sec = fat_lba + (off >> 9);
+            uint32_t boff = off & 511U;
+            uint8_t b0, b1;
+            uint16_t cur, nv;
+            if (blk_read(f->dev, sec, 1, g_fat_sec) != 0)
+                return -1;
+            b0 = g_fat_sec[boff];
+            if (boff == 511U) {
+                uint8_t sec1[512];
+                if (blk_read(f->dev, sec + 1U, 1, sec1) != 0)
+                    return -1;
+                b1 = sec1[0];
+                cur = (uint16_t)b0 | ((uint16_t)b1 << 8);
+                if (clus & 1U)
+                    nv = (uint16_t)((cur & 0x000F) | ((val & 0x0FFF) << 4));
+                else
+                    nv = (uint16_t)((cur & 0xF000) | (val & 0x0FFF));
+                g_fat_sec[boff] = (uint8_t)nv;
+                sec1[0] = (uint8_t)(nv >> 8);
+                if (blk_write(f->dev, sec, 1, g_fat_sec) != 0)
+                    return -1;
+                if (blk_write(f->dev, sec + 1U, 1, sec1) != 0)
+                    return -1;
+            } else {
+                b1 = g_fat_sec[boff + 1U];
+                cur = (uint16_t)b0 | ((uint16_t)b1 << 8);
+                if (clus & 1U)
+                    nv = (uint16_t)((cur & 0x000F) | ((val & 0x0FFF) << 4));
+                else
+                    nv = (uint16_t)((cur & 0xF000) | (val & 0x0FFF));
+                g_fat_sec[boff] = (uint8_t)nv;
+                g_fat_sec[boff + 1U] = (uint8_t)(nv >> 8);
+                if (blk_write(f->dev, sec, 1, g_fat_sec) != 0)
+                    return -1;
+            }
+        } else if (f->is_fat32) {
             uint32_t off = clus * 4U;
             uint32_t sec = fat_lba + (off >> 9);
             uint32_t boff = off & 511U;
@@ -675,12 +849,14 @@ static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val)
 
 static uint32_t fat_alloc_clus(fat_state_t *f)
 {
-    uint32_t eoc = f->is_fat32 ? 0x0FFFFFFFU : 0xFFFFU;
+    uint32_t eoc = f->is_fat32 ? 0x0FFFFFFFU : (f->is_fat12 ? 0x0FFFU : 0xFFFFU);
     for (uint32_t c = 2; c < f->total_clus + 2U; c++) {
         uint32_t nxt = fat_next_clus(f, c);
         /* free clusters read as 0 */
         uint32_t raw;
-        if (f->is_fat32) {
+        if (f->is_fat12) {
+            raw = fat12_get(f, c);
+        } else if (f->is_fat32) {
             uint32_t off = c * 4U;
             if (blk_read(f->dev, f->fat_lba + (off >> 9), 1, g_fat_sec) != 0)
                 return 0;
@@ -1244,7 +1420,7 @@ static int fat_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
     kmemset(out, 0, sizeof(*out));
-    kstrcpy(out->fs_name, f->is_fat32 ? "fat32" : "fat16");
+    kstrcpy(out->fs_name, f->is_fat32 ? "fat32" : (f->is_fat12 ? "fat12" : "fat16"));
     out->total_blocks = f->total_secs;
     out->free_blocks = 0;
     out->block_size = 512;
@@ -1270,4 +1446,6 @@ const fs_ops_t fat_ops = {
     .statfs   = fat_statfs,
     .retain   = fat_retain,
     .release  = fat_release,
+    .format   = fat_format,
+    .label    = fat_label,
 };

@@ -944,10 +944,33 @@ static ui_win_menus_t *win_menus(const ui_win_t *w)
     return g_menus[slot];
 }
 
+static int menu_store_close_only(const ui_win_menus_t *m)
+{
+    int i;
+    int closes = 0;
+
+    if (!m || m->nmenus != 1)
+        return 0;
+    if (kstrcmp(m->menus[0].title, "File") != 0)
+        return 0;
+    for (i = 0; i < (int)m->menus[0].nitems; i++) {
+        const ui_mi_store_t *it = &m->menus[0].items[i];
+        if (it->flags & UI_MI_SEPARATOR)
+            continue;
+        if (it->nsub || (it->flags & UI_MI_SUBMENU))
+            return 0;
+        if (kstrcmp(it->label, "Close") != 0)
+            return 0;
+        closes++;
+    }
+    return closes == 1;
+}
+
 static int win_menu_collapsible(const ui_win_t *w)
 {
     ui_win_menus_t *m = win_menus(w);
-    return m && m->nmenus > 0 && !(m->flags & UI_MENU_FIXED);
+    return m && m->nmenus > 0 && !(m->flags & UI_MENU_FIXED) &&
+           !menu_store_close_only(m);
 }
 
 static int win_menu_visible(const ui_win_t *w)
@@ -955,7 +978,8 @@ static int win_menu_visible(const ui_win_t *w)
     ui_win_menus_t *m = win_menus(w);
     if (w && w->fullscreen && !w->fs_chrome_hover)
         return 0;
-    return m && m->nmenus > 0 && m->visible && !w->shaded && !w->minimized;
+    return m && m->nmenus > 0 && m->visible && !w->shaded && !w->minimized &&
+           !menu_store_close_only(m);
 }
 
 static int win_menu_y(const ui_win_t *w)
@@ -5041,6 +5065,17 @@ int ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t
         return sb->pos != old_pos;
     }
 
+    if (ev->type == UI_EV_MOUSE_WHEEL) {
+        int16_t delta = (int16_t)ev->key;
+        int32_t old_pos = sb->pos;
+        if (delta > 0)
+            sb->pos -= step * (int32_t)delta;
+        else
+            sb->pos += step * (int32_t)(-delta);
+        sb_clamp_pos(sb);
+        return sb->pos != old_pos;
+    }
+
     if (ev->type != UI_EV_MOUSE_DOWN)
         return 0;
     if (ev->x < r->x || ev->y < r->y || ev->x >= r->x + r->w || ev->y >= r->y + r->h)
@@ -5880,6 +5915,22 @@ static void menu_open_context(int win, int16_t x, int16_t y)
                      g_menu_pane[0].w + 1, g_menu_pane[0].h + 1);
 }
 
+int ui_win_popup_context(int win, int16_t x, int16_t y)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t sr;
+    int16_t sx, sy;
+
+    if (!w || !cur || w->pid != cur->pid)
+        return -1;
+    win_view_screen(w, &sr);
+    sx = (int16_t)(sr.x + x - w->scroll_x);
+    sy = (int16_t)(sr.y + y - w->scroll_y);
+    menu_open_context(win, sx, sy);
+    return 0;
+}
+
 static void menu_activate_item(int depth, int item)
 {
     ui_mi_store_t *it;
@@ -6501,8 +6552,66 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 }
             }
         }
+        if ((buttons & UI_BTN_RIGHT) && !(g_last_buttons & UI_BTN_RIGHT)) {
+            ui_win_t *rw = win_get(win);
+            ui_win_menus_t *m = rw ? win_menus(rw) : NULL;
+            to_content_coords(win, x, y, &lx, &ly);
+            if (m && m->ctx_n > 0) {
+                menu_open_context(win, x, y);
+            } else if (win) {
+                kmemset(&ev, 0, sizeof(ev));
+                ev.type = UI_EV_CONTEXT;
+                ev.win = (uint16_t)win;
+                ev.x = lx;
+                ev.y = ly;
+                ev.buttons = buttons;
+                ev_push(&ev);
+            }
+        }
         g_last_buttons = buttons;
     }
+}
+
+void ui_on_wheel(int16_t x, int16_t y, int delta)
+{
+    ui_event_t ev;
+    int win;
+    int16_t lx, ly;
+
+    if (!g_active || !delta)
+        return;
+    win = hit_win(x, y);
+    if (!win)
+        return;
+    {
+        ui_win_t *w = win_get(win);
+        if (w && (w->ov_v || w->ov_h)) {
+            gfx_rect_t vr, hr;
+            ui_event_t wev;
+            win_ov_bar_rects(w, &vr, &hr);
+            win_sync_overflow_sb(w);
+            kmemset(&wev, 0, sizeof(wev));
+            wev.type = UI_EV_MOUSE_WHEEL;
+            wev.win = (uint16_t)win;
+            wev.x = x;
+            wev.y = y;
+            wev.key = (uint16_t)(int16_t)delta;
+            if (w->ov_v && ui_scrollbar_event(&vr, &w->sb_v, &wev)) {
+                w->scroll_y = (int16_t)w->sb_v.pos;
+                damage_win(w);
+                post_redraw();
+            }
+        }
+    }
+    to_content_coords(win, x, y, &lx, &ly);
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_MOUSE_WHEEL;
+    ev.win = (uint16_t)win;
+    ev.x = lx;
+    ev.y = ly;
+    ev.key = (uint16_t)(int16_t)delta;
+    ev.buttons = mouse_buttons();
+    ev_push(&ev);
 }
 
 static void ui_pump_timers(void)
@@ -6913,7 +7022,9 @@ static int menu_show_internal(int win, int visible)
 
     if (!w || !m || m->nmenus == 0)
         return -1;
-    if (m->flags & UI_MENU_FIXED)
+    if (menu_store_close_only(m))
+        visible = 0;
+    else if (m->flags & UI_MENU_FIXED)
         visible = 1;
     visible = visible ? 1 : 0;
     if (m->visible == (uint8_t)visible)
@@ -7025,6 +7136,9 @@ int ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags)
             return -1;
         }
     }
+
+    if (menu_store_close_only(store))
+        store->visible = 0;
 
     if (had_strip != win_menu_visible(w)) {
         gfx_rect_t new_r;

@@ -596,8 +596,15 @@ int main(int argc, char **argv)
             continue;
         }
 
-        if (ev.type == UI_EV_REDRAW || ev.type == UI_EV_RESIZE) {
-            if (ev.type == UI_EV_RESIZE && ui_win_content(w->win, &c) == 0) {
+        if (ev.type == UI_EV_REDRAW) {
+            for (i = 0; i < TERM_MAX_WINS; i++) {
+                if (g_wins[i].used)
+                    draw_win(&g_wins[i]);
+            }
+            continue;
+        }
+        if (ev.type == UI_EV_RESIZE) {
+            if (ui_win_content(w->win, &c) == 0) {
                 compute_layout(w, &c);
                 apply_winsize_all(w, &w->term_r);
             }

@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  21
+#define CRISP_API_VERSION  23
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -193,6 +193,7 @@
 #define API_UI_TOAST            178
 #define API_UI_TOAST_EX         179
 #define API_UI_SET_THIN_TITLE   180
+#define API_UI_WIN_POPUP_CTX    181
 
 /* Toast click actions for ui_toast_ex() */
 #define UI_TOAST_ACT_NONE   0U
@@ -372,6 +373,13 @@ typedef struct {
 #define UI_EV_OPEN         21
 #define UI_EV_SETTINGS     22
 #define UI_EV_POWER_REQ    23
+#define UI_EV_MOUSE_WHEEL  24  /* ev.key is signed delta; positive = away / scroll up */
+
+/* Mouse button bits in ui_event_t.buttons and mouse_state_t.buttons.
+ * bit 0 left, bit 1 right, bit 2 middle. Ctrl-click still opens context menus. */
+#define UI_BTN_LEFT        1U
+#define UI_BTN_RIGHT       2U
+#define UI_BTN_MIDDLE      4U
 
 /* Power action values for UI_EV_POWER_REQ (ev.key) / ui_win_power_notify() */
 #define UI_POWER_OFF       0
@@ -410,6 +418,8 @@ typedef struct {
 
 #define UI_TABLE_EV_SORT     3
 #define UI_SIDEBAR_EV_TOGGLE 2
+#define UI_SIDEBAR_EV_EJECT  5
+#define UI_SB_EJECT          1U
 #define UI_TABS_EV_SELECT    1
 #define UI_TABS_EV_CLOSE     3
 #define UI_TABS_EV_ADD       4
@@ -902,7 +912,7 @@ typedef struct {
 typedef struct {
     const char *label;
     uint8_t     header; /* 1 = section header, not selectable */
-    uint8_t     pad;
+    uint8_t     flags;  /* UI_SB_EJECT: trailing eject glyph */
 } ui_sidebar_item_t;
 
 typedef struct {

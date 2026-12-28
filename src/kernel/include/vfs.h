@@ -11,7 +11,7 @@
 
 #define VFS_MAX_PATH     512
 #define VFS_MAX_NAME     256
-#define VFS_MAX_MOUNTS   6
+#define VFS_MAX_MOUNTS   16
 #define VFS_MAX_FDS      48
 
 /* File types (stored in mode) */
@@ -91,6 +91,8 @@ typedef struct fs_ops {
     /* Optional: pin/unpin an inode while a VFS fd holds it (FAT icache). */
     int (*retain)(struct vfs_mount *mnt, uint32_t ino);
     void (*release)(struct vfs_mount *mnt, uint32_t ino);
+    int (*format)(blk_dev_t *dev, const char *label);
+    int (*label)(struct vfs_mount *mnt, char *out, uint32_t cap);
 } fs_ops_t;
 
 typedef struct vfs_mount {
@@ -139,5 +141,16 @@ void vfs_ref(int fd);
 extern const fs_ops_t devfs_ops;
 extern const fs_ops_t crispfs_ops;
 extern const fs_ops_t fat_ops;
+extern const fs_ops_t hfs_ops;
+extern const fs_ops_t hfsplus_ops;
+
+const fs_ops_t *vfs_fs_ops(int index);
+int             vfs_fs_count(void);
+int             vfs_format(const char *dev_name, const char *fs_type, const char *label);
+int             vfs_probe(const char *dev_name, char *fs_out, uint32_t cap);
+int             vfs_vol_label(const char *mountpoint, char *out, uint32_t cap);
+int             vfs_mount_busy(const char *mountpoint);
+void            crispfs_io_enter(void);
+void            crispfs_io_leave(void);
 
 #endif /* THE_CRISP_VFS_H */
