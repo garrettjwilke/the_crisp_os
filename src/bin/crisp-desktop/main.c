@@ -720,13 +720,15 @@ static void desk_open_icon(int i)
         desk_open_files("--trash");
 }
 
+static char g_prefs_path[512];
+
 static uint32_t prefs_mtime(void)
 {
-    char path[512];
     struct stat st;
-    if (crisp_config_app_path("desktop", "prefs", path, sizeof(path)) != 0)
+    if (!g_prefs_path[0] &&
+        crisp_config_app_path("desktop", "prefs", g_prefs_path, sizeof(g_prefs_path)) != 0)
         return 0;
-    if (stat(path, &st) != 0)
+    if (stat(g_prefs_path, &st) != 0)
         return 0;
     return st.st_mtime;
 }
@@ -1322,7 +1324,7 @@ int main(int argc, char **argv)
     sync_panel_hotkey();
     ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
     ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
-    ui_timer_set(g_desk, DESK_TIMER_SAVER, 250);
+    ui_timer_set(g_desk, DESK_TIMER_SAVER, 1000);
     crisp_saver_host_init(&g_saver);
     /* Paint first, then look for a floppy from the event loop. */
     g_disk_boot = booted_from_floppy();
@@ -1371,7 +1373,7 @@ int main(int argc, char **argv)
                 desk_floppy_poll();
             } else if (ev.key == DESK_TIMER_SAVER) {
                 saver_idle_check();
-                ui_timer_set(g_desk, DESK_TIMER_SAVER, 250);
+                ui_timer_set(g_desk, DESK_TIMER_SAVER, 1000);
             }
             continue;
         }

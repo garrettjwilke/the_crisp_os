@@ -89,17 +89,23 @@ fixed libcrisp overhead that affects most GUI apps.
 
 ## Phase 3 — event loops & persistence
 
-- [ ] **crisp-terminal idle polling.** 50 ms timeout loops pump every PTY and
-  `waitpid(WNOHANG)` per tab at 20 Hz even idle. Add adaptive/longer idle
-  interval when no recent output, or wake on PTY output event.
-- [ ] **Settings save coalescing.** `save_prefs()` runs on every control change
-  (`crisp-settings/main.c`, ~20 call sites): one file rewrite + sync per click.
-  Debounce (~150-250 ms timer) or flush on release/close; desktop already
-  reloads on mtime change within 1 s.
-- [ ] **Desktop timers**: review 250 ms saver idle query (4 TRAPs/s) and 1 s
-  prefs stat/getenv path; low priority but should be justified.
-- [ ] Audit remaining `ui_wait_event_timeout` / `ui_poll_event` busy loops in
-  browser/wiki/book for avoidable spinning.
+- [x] **crisp-terminal idle polling.** Polls at 50 ms while there has been
+  input/output in the last ~2 s, then backs off to 250 ms (4 Hz). Input events
+  and output in any tab immediately re-arm fast polling. `pump_and_reap_all()`
+  now reports bytes pumped so background tab output also keeps it fast.
+- [x] **Settings save coalescing.** Visual `crisp_desk_prefs_apply()` still runs
+  immediately, while `crisp_desk_prefs_save()` is debounced by a 180 ms window
+  timer (`SETTINGS_SAVE_TIMER`); pending writes flush when the timer fires or
+  the app exits. Multiple rapid toggles now produce one file write.
+- [x] **Desktop timers**: saver idle query reduced 250 ms -> 1000 ms (saver
+  delays are >=60 s), and the desktop prefs path is cached instead of rebuilt
+  with `crisp_config_app_path()` every second. Remaining 1 s `stat()` check is
+  needed for live Settings changes; netpoll only runs while `net` is starting.
+- [x] Audited remaining `ui_wait_event_timeout` / `ui_poll_event` usages:
+  browser/wiki/book/news `while (ui_poll_event())` loops only drain queued
+  events during blocking fetches/draw coalescing (not idle spinners); Files is
+  1 s idle check, progress dialogs 20 ms only while a modal progress box is up,
+  and Terminal is now adaptive.
 
 ## Phase 4 — verify
 

@@ -358,11 +358,32 @@ static void save_user(void)
     g_user[sizeof(g_user) - 1] = '\0';
 }
 
+#define SETTINGS_SAVE_TIMER 0x7E11
+static int g_save_timer_armed;
+static int g_prefs_dirty;
+
+static void flush_prefs(void)
+{
+    if (g_save_timer_armed) {
+        if (g_win > 0)
+            ui_timer_cancel(g_win, SETTINGS_SAVE_TIMER);
+        g_save_timer_armed = 0;
+    }
+    if (g_prefs_dirty) {
+        crisp_desk_prefs_save(&g_prefs);
+        g_prefs_dirty = 0;
+    }
+}
+
 static void save_prefs(void)
 {
-    crisp_desk_prefs_save(&g_prefs);
     crisp_desk_prefs_apply(&g_prefs);
     ui_get_metrics(&g_m);
+    g_prefs_dirty = 1;
+    if (g_win > 0 && !g_save_timer_armed) {
+        ui_timer_set(g_win, SETTINGS_SAVE_TIMER, 180);
+        g_save_timer_armed = 1;
+    }
 }
 
 #define SETTINGS_SIDE_W  92
@@ -1641,6 +1662,11 @@ int main(int argc, char **argv)
         }
         if (crisp_saver_host_event(&g_preview, &ev))
             continue;
+        if (ev.type == UI_EV_TIMER && ev.win == (uint16_t)g_win &&
+            ev.key == SETTINGS_SAVE_TIMER) {
+            flush_prefs();
+            continue;
+        }
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)g_win)
             break;
         if (ev.type == UI_EV_MENU && ev.key == CMD_CLOSE)
@@ -1808,6 +1834,7 @@ int main(int argc, char **argv)
             (ev.key == 'q' && g_time_focus < 0)))
             break;
     }
+    flush_prefs();
     ui_win_destroy(g_win);
     ui_shutdown();
     return 0;

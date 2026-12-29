@@ -495,9 +495,16 @@ static term_win_t *create_window(int show_alert)
     return w;
 }
 
-static void pump_and_reap_all(int *need_draw_fast)
+static uint32_t g_fast_until;
+
+static void pump_note_activity(void)
 {
-    int wi, ti, st;
+    g_fast_until = get_ticks() + 120U; /* keep 50 ms polling for ~2 s */
+}
+
+static int pump_and_reap_all(int *need_draw_fast)
+{
+    int wi, ti, st, total = 0;
 
     for (wi = 0; wi < TERM_MAX_WINS; wi++) {
         term_win_t *w = &g_wins[wi];
@@ -507,6 +514,7 @@ static void pump_and_reap_all(int *need_draw_fast)
         for (ti = 0; ti < w->ntabs; ) {
             term_tab_t *t = w->tabs[ti];
             int got = pump_tab(t);
+            total += got;
             if (got > 0 && ti == w->active)
                 need_draw_fast[wi] = 1;
             if (t->shell > 0 && waitpid(t->shell, &st, WNOHANG) == t->shell) {
@@ -523,6 +531,7 @@ static void pump_and_reap_all(int *need_draw_fast)
             ti++;
         }
     }
+    return total;
 }
 
 int main(int argc, char **argv)
@@ -541,13 +550,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    pump_note_activity();
     while (open_win_count() > 0) {
-        int wr = ui_wait_event_timeout(&ev, 50);
+        uint32_t wait_ms = ((int32_t)(g_fast_until - get_ticks()) > 0) ? 50U : 250U;
+        int wr = ui_wait_event_timeout(&ev, wait_ms);
+        int pumped;
         term_win_t *w;
         term_tab_t *t;
         gfx_rect_t c;
 
-        pump_and_reap_all(need_fast);
+        pumped = pump_and_reap_all(need_fast);
+        if (pumped > 0)
+            pump_note_activity();
         if (open_win_count() <= 0)
             break;
 
@@ -559,6 +573,7 @@ int main(int argc, char **argv)
             continue;
         }
 
+        pump_note_activity();
         w = find_win(ev.win);
         if (!w)
             continue;
