@@ -5,6 +5,7 @@ bugs found in current implementation or new things we need:
 - [ ] remove "reconnect" from wifi settings
 - [ ] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
 - [x] the corner panel thing is bad UX...it covers up apps in use...need to find a better way
+- [ ] all apps does not have a scrollbar, so we cannot view all apps
 
 
 new stuff needed:

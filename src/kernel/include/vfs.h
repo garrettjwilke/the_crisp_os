@@ -93,6 +93,8 @@ typedef struct fs_ops {
     void (*release)(struct vfs_mount *mnt, uint32_t ino);
     int (*format)(blk_dev_t *dev, const char *label);
     int (*label)(struct vfs_mount *mnt, char *out, uint32_t cap);
+    /* Optional: change the volume name of a mounted volume. */
+    int (*set_label)(struct vfs_mount *mnt, const char *label);
 } fs_ops_t;
 
 typedef struct vfs_mount {
@@ -150,6 +152,7 @@ int             vfs_fs_count(void);
 int             vfs_format(const char *dev_name, const char *fs_type, const char *label);
 int             vfs_probe(const char *dev_name, char *fs_out, uint32_t cap);
 int             vfs_vol_label(const char *mountpoint, char *out, uint32_t cap);
+int             vfs_vol_set_label(const char *mountpoint, const char *label);
 int             vfs_mount_busy(const char *mountpoint);
 void            crispfs_io_enter(void);
 void            crispfs_io_leave(void);

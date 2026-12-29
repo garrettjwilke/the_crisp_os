@@ -456,6 +456,24 @@ int vfs_vol_label(const char *mountpoint, char *out, uint32_t cap)
     return -1;
 }
 
+int vfs_vol_set_label(const char *mountpoint, const char *label)
+{
+    int i, rc;
+
+    if (!mountpoint || !label || !label[0])
+        return -1;
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        vfs_mount_t *m = &g_mounts[i];
+        if (!m->active || kstrcmp(m->path, mountpoint) != 0)
+            continue;
+        if (!m->ops || !m->ops->set_label)
+            return -1;
+        rc = m->ops->set_label(m, label);
+        return rc == 0 ? vfs_mnt_sync(m) : rc;
+    }
+    return -1;
+}
+
 int vfs_probe(const char *dev_name, char *fs_out, uint32_t cap)
 {
     blk_dev_t *dev = blk_find(dev_name);

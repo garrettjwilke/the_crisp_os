@@ -1701,6 +1701,25 @@ static int crispfs_label(vfs_mount_t *mnt, char *out, uint32_t cap)
     return 0;
 }
 
+static int crispfs_set_label(vfs_mount_t *mnt, const char *label)
+{
+    crisp_state_t *st = (crisp_state_t *)mnt->fs_data;
+    char old[sizeof(st->sb.label)];
+    int rc;
+
+    if (!st || kstrlen(label) >= sizeof(st->sb.label))
+        return -1;
+    preempt_disable();
+    kmemcpy(old, st->sb.label, sizeof(old));
+    kmemset(st->sb.label, 0, sizeof(st->sb.label));
+    kstrcpy(st->sb.label, label);
+    rc = sb_sync(st);
+    if (rc != 0)
+        kmemcpy(st->sb.label, old, sizeof(old));
+    preempt_enable();
+    return rc == 0 ? 0 : -1;
+}
+
 static int crispfs_format(blk_dev_t *dev, const char *label)
 {
     uint8_t sec[512];
@@ -2112,4 +2131,5 @@ const fs_ops_t crispfs_ops = {
     .sync     = op_sync,
     .format   = crispfs_format,
     .label    = crispfs_label,
+    .set_label = crispfs_set_label,
 };

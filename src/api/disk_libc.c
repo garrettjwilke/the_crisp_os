@@ -48,6 +48,22 @@ int disk_format(const char *dev, const char *fstype, const char *label)
     return diskctl(DISKCTL_FORMAT, (uint32_t)(uintptr_t)&req, 0, 0) < 0 ? -1 : 0;
 }
 
+int disk_rename(const char *dev, const char *label)
+{
+    disk_format_req_t req;
+    memset(&req, 0, sizeof(req));
+    if (!dev || !label || strlen(label) >= sizeof(req.label))
+        return -1;
+    strncpy(req.dev, dev, sizeof(req.dev) - 1);
+    strcpy(req.label, label);
+    return diskctl(DISKCTL_RENAME, (uint32_t)(uintptr_t)&req, 0, 0) < 0 ? -1 : 0;
+}
+
+int disk_mount(const char *dev)
+{
+    return diskctl(DISKCTL_MOUNT, (uint32_t)(uintptr_t)dev, 0, 0) < 0 ? -1 : 0;
+}
+
 int vol_list(vol_info_t *out, int max)
 {
     return diskctl(DISKCTL_VOLLIST, (uint32_t)(uintptr_t)out, (uint32_t)max, 0);

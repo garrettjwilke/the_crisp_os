@@ -12,6 +12,10 @@ int disk_list_cached(disk_info_t *out, int max);
 int disk_fstypes(fs_type_info_t *out, int max);
 int disk_probe(const char *dev, char *fs_out, uint32_t cap);
 int disk_format(const char *dev, const char *fstype, const char *label);
+/* Rename a mounted volume in place. Its mount path does not change. */
+int disk_rename(const char *dev, const char *label);
+/* Mount one device under /media. */
+int disk_mount(const char *dev);
 int vol_list(vol_info_t *out, int max);
 int vol_eject(const char *mountpoint);
 /* Eject by mount path or floppy name (fd0), mounted or not. Returns 0 or

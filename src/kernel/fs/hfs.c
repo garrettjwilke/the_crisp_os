@@ -871,6 +871,114 @@ static int hfs_label(vfs_mount_t *mnt, char *out, uint32_t cap)
     return 0;
 }
 
+static int hfs_cat_write_node(hfs_state_t *h, uint32_t node, const uint8_t *buf)
+{
+    uint32_t spb = h->al_blk_siz / 512U;
+    return hfs_write_al(h, h->cat_start + (node / spb), node % spb, buf);
+}
+
+/* Rename the root folder record, which sorts first in the catalog. */
+static int hfs_cat_rename_root(uint8_t *node, const char *label, uint8_t nlen)
+{
+    uint16_t recs = be16(node + 10);
+    uint16_t off, next, end, ksz, old_ksz, i;
+    uint8_t *key;
+    int delta;
+
+    if (recs == 0 || recs > 60)
+        return -1;
+    off = be16(node + 510);
+    next = be16(node + 508);
+    end = be16(node + 512 - 2 * (recs + 1));
+    if (off != 14 || next > end || end > 512 - 2 * (recs + 1))
+        return -1;
+    key = node + off;
+    old_ksz = (uint16_t)((key[0] + 2) & ~1);
+    if (be32(key + 2) != 1 || off + old_ksz + 70 != next ||
+        key[old_ksz] != 1 || be32(key + old_ksz + 6) != HFS_ROOT_CNID)
+        return -1;
+    ksz = (uint16_t)((8 + nlen) & ~1);
+    delta = (int)ksz - (int)old_ksz;
+    if ((int)end + delta > 512 - 2 * (recs + 1))
+        return -1;
+    kmemmove(key + ksz, key + old_ksz, (size_t)(end - off - old_ksz));
+    if (delta < 0)
+        kmemset(node + end + delta, 0, (size_t)-delta);
+    kmemset(key, 0, ksz);
+    key[0] = (uint8_t)(6 + nlen);
+    put_be32(key + 2, 1);
+    key[6] = nlen;
+    kmemcpy(key + 7, label, nlen);
+    for (i = 1; i <= recs; i++) {
+        uint8_t *p = node + 512 - 2 * (i + 1);
+        put_be16(p, (uint16_t)(be16(p) + delta));
+    }
+    return 0;
+}
+
+static int hfs_set_label(vfs_mount_t *mnt, const char *label)
+{
+    hfs_state_t *h = (hfs_state_t *)mnt->fs_data;
+    uint8_t node[512];
+    uint8_t nlen = (uint8_t)kstrlen(label);
+    uint32_t n, last, i, recs;
+    int done = 0;
+
+    if (nlen == 0 || nlen > 27 || kstrchr(label, ':'))
+        return -1;
+    if (hfs_cat_read_node(h, 0, node) != 0)
+        return -1;
+    /* Deeper trees keep a copy of the key in index nodes. */
+    if (be16(node + 14) != 1 || be16(node + 32) != 512)
+        return -1;
+    n = be32(node + 24);
+    last = be32(node + 28);
+    if (!n || hfs_cat_read_node(h, n, node) != 0 ||
+        hfs_cat_rename_root(node, label, nlen) != 0)
+        return -1;
+    while (!done) {
+        recs = be16(node + 10);
+        for (i = 0; i < recs && i < 60; i++) {
+            uint16_t off = be16(node + 512 - 2 * (i + 1));
+            uint8_t *key = node + off, *rec;
+            if (off < 14 || off > 512 - 8 - 46)
+                continue;
+            rec = key + ((key[0] + 2) & ~1);
+            if (be32(key + 2) != HFS_ROOT_CNID || key[6] != 0 ||
+                rec + 46 > node + 512 || rec[0] != 3)
+                continue;
+            rec[14] = nlen;
+            kmemset(rec + 15, 0, 31);
+            kmemcpy(rec + 15, label, nlen);
+            done = 1;
+            break;
+        }
+        if (hfs_cat_write_node(h, n, node) != 0)
+            return -1;
+        if (done || n == last || !(n = be32(node)))
+            break;
+        if (hfs_cat_read_node(h, n, node) != 0)
+            return -1;
+    }
+    for (i = 0; i < 2; i++) {
+        uint32_t lba = i ? h->dev->num_sectors - 2U : 2U;
+        if (blk_read(h->dev, lba, 1, node) != 0)
+            return -1;
+        if (be16(node) != HFS_SIG) {
+            if (i)
+                break;
+            return -1;
+        }
+        node[36] = nlen;
+        kmemset(node + 37, 0, 27);
+        kmemcpy(node + 37, label, nlen);
+        if (blk_write(h->dev, lba, 1, node) != 0)
+            return -1;
+    }
+    kstrcpy(h->label, label);
+    return 0;
+}
+
 static void hfs_btree_header(uint8_t *node, uint16_t total, uint16_t free_n,
                              uint32_t root, uint32_t nrecs, uint32_t first,
                              uint32_t last, uint16_t keylen, uint16_t depth)
@@ -1020,5 +1128,6 @@ const fs_ops_t hfs_ops = {
     .statfs   = hfs_statfs,
     .format   = hfs_format,
     .label    = hfs_label,
+    .set_label = hfs_set_label,
     .sync     = hfs_sync,
 };

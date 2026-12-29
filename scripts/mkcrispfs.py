@@ -14,6 +14,32 @@ S_IFDIR = 0x4000
 S_IFREG = 0x8000
 
 
+LABEL_OFF = 40   # crisp_sb_t.label in src/kernel/fs/crispfs.c
+LABEL_SIZE = 32
+
+
+def encode_label(label):
+    """Return the 32-byte superblock volume name field."""
+    label = label or ''
+    if len(label) >= LABEL_SIZE or any(not ' ' <= c <= '~' for c in label):
+        raise SystemExit(f'volume label must be at most {LABEL_SIZE - 1} printable ASCII characters: {label!r}')
+    raw = label.encode('ascii')
+    return raw.ljust(LABEL_SIZE, b'\0')
+
+
+def label_existing(path, label):
+    """Name an existing volume in place, leaving its contents alone."""
+    field = encode_label(label)
+    with open(path, 'r+b') as f:
+        sb = f.read(LABEL_OFF + LABEL_SIZE)
+        if sb[:8] != b'CRSPFS02':
+            raise SystemExit(f'{path}: not a CRSPFS02 volume')
+        if sb[LABEL_OFF:] != field:
+            f.seek(LABEL_OFF)
+            f.write(field)
+            print(f'mkcrispfs: named {path} "{label}"')
+
+
 class CrispFSBuilder:
     def __init__(self, total_blocks=8192, inode_count=512):
         self.total_blocks = total_blocks
@@ -28,6 +54,7 @@ class CrispFSBuilder:
         self.data_start_blk = self.inode_tbl_blk + self.inode_tbl_blks
 
         self.img = bytearray(total_blocks * BLOCK_SIZE)
+        self.label = ''
         self.used_inodes = set()
         self.used_blocks = set(range(self.data_start_blk))
 
@@ -213,6 +240,7 @@ class CrispFSBuilder:
                          self.data_start_blk,
                          free_blocks,
                          free_inodes)
+        self.img[LABEL_OFF:LABEL_OFF + LABEL_SIZE] = encode_label(self.label)
 
         # Write all inodes into inode table
         for ino, d in self.inodes.items():
@@ -243,9 +271,16 @@ def main():
     ap.add_argument('--seed-home', default=None, help='Pre-create /home/<user> with XDG layout and boot_desktop=1')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     ap.add_argument('--tree', default=None, help='Populate volume root recursively from a host directory (used with --empty)')
+    ap.add_argument('--label', default='', help='Volume name shown by Disk Utility (up to 31 characters)')
+    ap.add_argument('--relabel', action='store_true', help='Only set --label on the existing --out volume')
     a = ap.parse_args()
 
+    if a.relabel:
+        label_existing(a.out, a.label)
+        return
+    encode_label(a.label)
     fs = CrispFSBuilder(total_blocks=a.blocks, inode_count=a.inodes)
+    fs.label = a.label
     def add_tree(parent_ino, host_dir):
         for entry in sorted(os.listdir(host_dir)):
             if entry.startswith('.'):

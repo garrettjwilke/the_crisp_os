@@ -73,6 +73,10 @@ DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
 HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
 WIKI_HDA     := $(BUILD)/HD30_nugwiki.hda
+# Volume names stored in the images and shown by Disk Utility.
+ROOT_LABEL   ?= crisp OS
+APPS_LABEL   ?= crisp Apps
+HOME_LABEL   ?= crisp Home
 WIKI_DUMP    := ports/nugwiki/dumps/simplewiki-latest-pages-articles.xml.bz2
 WIKI_DATA    := ports/nugwiki/data
 ROOTFS_IMG   := $(VARIANT_DIR)/rootfs.crispfs
@@ -238,6 +242,7 @@ $(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
                   $(patsubst %,$(BUILD)/obj_68000/bin/%,$(BASE_NAMES)) | $(BUILD)
 	python3 scripts/mkcrispfs.py \
 		--out $(FLOPPY_ROOTFS) \
+		--label "$(ROOT_LABEL)" \
 		--blocks 1280 \
 		--inodes 128 \
 		--bin-dir $(BUILD)/obj_68000/bin \
@@ -275,7 +280,7 @@ install-app: check-toolchain
 	@help_arg=""; \
 	if [ -f "src/apps/$(APP)/help.md" ]; then help_arg="--put src/apps/$(APP)/help.md:/etc/help/$(APP).md"; \
 	elif [ -f "ports/$(APP)/help.md" ]; then help_arg="--put ports/$(APP)/help.md:/etc/help/$(APP).md"; fi; \
-	python3 scripts/crisp-install.py --hda $(BUILD)/HD10_the_crisp_apps.hda \
+	python3 scripts/crisp-install.py --hda $(BUILD)/HD10_the_crisp_apps.hda --label "$(APPS_LABEL)" \
 		--put $(BUILD)/obj_68000/apps_bin/$(APP):/bin/$(APP) \
 		--put $(BUILD)/obj_68020/apps_bin/$(APP):/bin020/$(APP) \
 		$$help_arg \
@@ -622,7 +627,7 @@ $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildca
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-share make,$*),16384,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-share crisp-disk make,$*),16384,8192)
 
 # ---- Third-party ports (ports/<name>/ -> HD10:/apps/bin) ----
 
@@ -709,6 +714,7 @@ $(ROOTFS_IMG): scripts/mkcrispfs.py $(BASE_HELP_DOCS) $(FONTS_DIR)/.stamp \
 	done
 	python3 scripts/mkcrispfs.py \
 		--out $(ROOTFS_IMG) \
+		--label "$(ROOT_LABEL)" \
 		--blocks 8192 \
 		--inodes 512 \
 		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
@@ -766,6 +772,7 @@ endif
 	done
 	python3 scripts/crisp-install.py \
 		--hda $(APPS_HDA) \
+		--label "$(APPS_LABEL)" \
 		--blocks 16384 \
 		--inodes 1024 \
 		--put-dir $(VARIANT_DIR)/obj_68000/apps_bin:/bin \
@@ -780,7 +787,9 @@ $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
 	@magic=""; \
 	if [ -f "$(HOME_HDA)" ]; then magic=$$(dd if="$(HOME_HDA)" bs=8 count=1 2>/dev/null); fi; \
 	if [ ! -f "$(HOME_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
-		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty; \
+		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty --label "$(HOME_LABEL)"; \
+	else \
+		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --relabel --label "$(HOME_LABEL)"; \
 	fi
 
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf

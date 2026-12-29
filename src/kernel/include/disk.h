@@ -19,6 +19,13 @@
 #define DISKCTL_AUTOMOUNT   11
 #define DISKCTL_POLL        12
 #define DISKCTL_FDDIAG      13
+#define DISKCTL_RENAME      14  /* disk_format_req_t: dev and label */
+#define DISKCTL_MOUNT       15  /* mount one device under /media */
+
+/* disk_info_t.flags */
+#define DISK_F_PROTECTED    1U  /* system disk: never formatted or changed */
+#define DISK_F_LOCKED       2U  /* write-protected media */
+#define DISK_F_CONTAINER    4U  /* whole disk that holds listed partitions */
 
 /* DISKCTL_EJECT flags and results */
 #define DISK_EJECT_FORCE    1U
@@ -151,7 +158,7 @@ typedef struct {
     uint8_t  removable;
     uint8_t  image;
     uint8_t  present;
-    uint8_t  pad;
+    uint8_t  flags;       /* DISK_F_* */
 } disk_info_t;
 
 typedef struct {
@@ -167,7 +174,8 @@ typedef struct {
     char    label[DISK_LABEL_MAX];
     uint8_t ejectable;
     uint8_t removable;
-    uint8_t pad[2];
+    uint8_t can_rename;   /* the volume name can be changed in place */
+    uint8_t pad;
 } vol_info_t;
 
 typedef struct {

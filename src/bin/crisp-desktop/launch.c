@@ -31,6 +31,38 @@ static int icmp_contains(const char *name, const char *q)
     return strcasestr(name, q) != NULL;
 }
 
+/* Friendly names and search words for apps whose binary name differs. */
+static const struct {
+    const char *bin;
+    const char *title;
+    const char *words;
+} g_titles[] = {
+    { "crisp-disk", "Disk Utility", "format erase floppy" },
+};
+
+static const char *app_title(const char *name)
+{
+    unsigned i;
+    for (i = 0; i < sizeof(g_titles) / sizeof(g_titles[0]); i++) {
+        if (strcmp(g_titles[i].bin, name) == 0)
+            return g_titles[i].title;
+    }
+    return name;
+}
+
+static int app_matches(const char *name, const char *q)
+{
+    unsigned i;
+    if (icmp_contains(name, q))
+        return 1;
+    for (i = 0; i < sizeof(g_titles) / sizeof(g_titles[0]); i++) {
+        if (strcmp(g_titles[i].bin, name) == 0)
+            return icmp_contains(g_titles[i].title, q) ||
+                   icmp_contains(g_titles[i].words, q);
+    }
+    return 0;
+}
+
 static uint16_t uses_of(const char *name)
 {
     int i;
@@ -56,7 +88,7 @@ static void launch_filter(void)
         return;
     }
     for (i = 0; i < g_napps && g_nres < CRISP_APP_MAX; i++) {
-        if (icmp_contains(g_apps[i].name, g_query))
+        if (app_matches(g_apps[i].name, g_query))
             g_res[g_nres++] = i;
     }
     for (i = 1; i < g_nres; i++) {
@@ -171,10 +203,10 @@ void launch_draw(void)
                 gfx_rect_t hi = { 4, (int16_t)y, (int16_t)(c.w - 8), 17 };
                 gfx_fill_rect(&hi, GFX_PAT_BLACK);
                 gfx_draw_icon_size(8, y, crisp_app_icon(lab), GFX_ICON_SMALL);
-                gfx_draw_text_ex(28, y + 2, lab, -1, UI_FONT_BODY, GFX_TEXT_INVERT);
+                gfx_draw_text_ex(28, y + 2, app_title(lab), -1, UI_FONT_BODY, GFX_TEXT_INVERT);
             } else {
                 gfx_draw_icon_size(8, y, crisp_app_icon(lab), GFX_ICON_SMALL);
-                gfx_draw_text(28, y + 2, lab);
+                gfx_draw_text(28, y + 2, app_title(lab));
             }
         }
     } while (ui_win_more_draw(g_launch));

@@ -13,7 +13,7 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-from mkcrispfs import BLOCK_SIZE, S_IFDIR, S_IFREG, CrispFSBuilder  # noqa: E402
+from mkcrispfs import BLOCK_SIZE, LABEL_OFF, LABEL_SIZE, S_IFDIR, S_IFREG, CrispFSBuilder, encode_label  # noqa: E402
 
 S_IFLNK = 0xA000
 S_IFMT = 0xF000
@@ -430,6 +430,12 @@ class CrispFSEditor:
         self._write_inode(ino, in_d)
         return True
 
+    def set_label(self, label):
+        field = encode_label(label)
+        if self.img[LABEL_OFF:LABEL_OFF + LABEL_SIZE] != field:
+            self.img[LABEL_OFF:LABEL_OFF + LABEL_SIZE] = field
+            self.dirty = True
+
     def save(self):
         if not self.dirty:
             return
@@ -481,10 +487,13 @@ def main():
     ap.add_argument('--put-dir', action='append', default=[], help='Install directory tree as HOST_DIR:DST_DIR')
     ap.add_argument('--delete', action='append', default=[], help='Remove a file from the image if present')
     ap.add_argument('--symlink', action='append', default=[], help='Install symlink as TARGET:DST_PATH')
+    ap.add_argument('--label', default=None, help='Volume name shown by Disk Utility (up to 31 characters)')
     a = ap.parse_args()
 
     ensure_image(a.hda, a.blocks, a.inodes, reset=a.reset)
     ed = CrispFSEditor(a.hda)
+    if a.label is not None:
+        ed.set_label(a.label)
     updated = 0
     skipped = 0
     deleted = 0

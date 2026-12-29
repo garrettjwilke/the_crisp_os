@@ -320,6 +320,7 @@ static int        g_busy_depth;
 static uint32_t   g_busy_flags;
 static int        g_busy_box_shown;
 static int        g_busy_snap_owned;
+static uint32_t   g_busy_painted; /* windows drawn over the busy snapshot */
 static gfx_rect_t g_busy_box_rect;
 static char       g_busy_msg[64];
 static uint16_t   g_launch_wait_pid;
@@ -353,6 +354,7 @@ static void redraw_title_only(int win);
 static void win_paint_chrome_now(int win);
 static void toast_paint_locked(void);
 static void damage_win(ui_win_t *w);
+static void busy_repaint_lost(void);
 static ui_win_menus_t *win_menus(const ui_win_t *w);
 static int  win_menu_h(const ui_win_t *w);
 static int  win_menu_collapsible(const ui_win_t *w);
@@ -2932,9 +2934,10 @@ int ui_win_create(const ui_win_desc_t *desc)
             g_busy_box_shown = 0;
             if (g_busy_snap_owned) {
                 g_busy_snap_owned = 0;
-                if (gfx_back_restore_snapshot() == 0)
+                if (gfx_back_restore_snapshot() == 0) {
                     gfx_present_all();
-                else {
+                    busy_repaint_lost();
+                } else {
                     expose_screen_rect(&g_busy_box_rect);
                     post_redraw();
                 }
@@ -4222,6 +4225,10 @@ void ui_win_end_draw(void)
         w->dirty_on = 0;
         w->chrome_dirty = 0;
     }
+    /* Restoring the busy snapshot discards this paint, for example the
+     * area a dialog exposed just before the busy box appeared. */
+    if (w && g_busy_snap_owned)
+        g_busy_painted |= 1UL << (g_draw_win - 1);
     g_piece_n = 0;
     g_piece_i = 0;
     g_draw_win = 0;
@@ -4460,6 +4467,7 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
         gfx_flush_present();
         if (gfx_back_snapshot(snap_pid) == 0) {
             g_busy_snap_owned = 1;
+            g_busy_painted = 0;
             gfx_dim_rect(0, 0, (int)fb->width, (int)fb->height);
             dimmed_now = 1;
         }
@@ -4487,6 +4495,20 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
         gfx_present_rect(bx, by, bw + 2, bh + 2);
 }
 
+static void busy_repaint_lost(void)
+{
+    int i;
+
+    if (!g_busy_painted)
+        return;
+    for (i = 0; i < UI_WIN_MAX; i++) {
+        if ((g_busy_painted & (1UL << i)) && g_wins[i].used)
+            damage_win(&g_wins[i]);
+    }
+    g_busy_painted = 0;
+    post_redraw();
+}
+
 static void busy_hide_box_locked(void)
 {
     if (!g_busy_box_shown)
@@ -4496,6 +4518,7 @@ static void busy_hide_box_locked(void)
         g_busy_snap_owned = 0;
         if (gfx_back_restore_snapshot() == 0) {
             gfx_present_all();
+            busy_repaint_lost();
             return;
         }
     }
@@ -7755,7 +7778,7 @@ const gfx_icon_set_t *ui_app_icon(const char *name)
         return &g_icon_file_bin;
     if (kstrcmp(name, "trash") == 0)
         return &g_icon_trash;
-    if (kstrcmp(name, "disk") == 0)
+    if (kstrcmp(name, "disk") == 0 || kstrcmp(name, "crisp-disk") == 0)
         return &g_icon_disk;
     if (kstrcmp(name, "apps") == 0)
         return &g_icon_apps;

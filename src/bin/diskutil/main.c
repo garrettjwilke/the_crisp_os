@@ -49,6 +49,20 @@ int main(int argc, char **argv)
         disk_automount();
         return 0;
     }
+    if (!strcmp(argv[1], "rename") && argc >= 4) {
+        if (disk_rename(argv[2], argv[3]) != 0) {
+            printf("diskutil: rename failed\n");
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(argv[1], "mount") && argc >= 3) {
+        if (disk_mount(argv[2]) != 0) {
+            printf("diskutil: mount failed\n");
+            return 1;
+        }
+        return 0;
+    }
     if (!strcmp(argv[1], "mount-image") && argc >= 3) {
         if (disk_image_attach(argv[2], argc >= 4 ? argv[3] : 0) != 0) {
             printf("diskutil: mount-image failed\n");
@@ -81,6 +95,6 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    printf("usage: diskutil list|probe|format|mount-image|write-image|read-image|eject\n");
+    printf("usage: diskutil list|probe|format|rename|mount|mount-image|write-image|read-image|eject\n");
     return 1;
 }

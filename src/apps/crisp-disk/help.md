@@ -1,24 +1,21 @@
 # crisp-disk
-> Format, image, eject, and test floppies, hard disks, and disk images.
+> Disk Utility: inspect, rename, format, mount, eject, test, and image disks.
 
-- Open Disk Utility from the launcher:
-`crisp-disk`
-
-- The desktop starts the 68000 build on a Macintosh SE or Classic, and the 68020 build when that CPU is present.
-
-- Opening Disk Utility, or refreshing the list, shows the system app-critical busy box **Loading disks...**. The list fills from the mounted volumes. Unmounted disks then fill in their format from a signature check. A blank or unreadable floppy shows as blank. Pass a device name to select that disk:
+- Open Disk Utility from the launcher (`Cmd-Space`) by searching for **disk utility** or **format**. From a shell, pass a device name to select that disk:
 `crisp-disk fd0`
 
-- Select a disk on the left. The right list shows formats that fit that media. **crispfs** is available on every floppy, hard disk, blank image, and attached image file. Format stays available for a present blank disk. The boot and root disks stay protected.
+- Select a disk in the list on the left. The right side shows its name, then its format, size, device, mount point, and access, then the action buttons. The list updates by itself when a floppy is inserted or removed.
 
-- 800K floppies can also be formatted as HFS or FAT12. 1.4 MB floppies are not supported. Only one FAT volume can be mounted at a time. Larger disks can also be formatted as HFS+.
+- The system disks HD00, HD10, HD20, and HD30 are protected. Disk Utility shows their information and grays out every action. Their names are set when the images are built, with `ROOT_LABEL`, `APPS_LABEL`, and `HOME_LABEL` in the `Makefile`.
 
-- Format erases the selected disk after a confirm. Enter a volume name before formatting. Typing in the name field uses the system fast in-place redraw, so each key appears immediately. While the disk is being written, Disk Utility shows the system app-critical busy box **Formatting disk...**. Format unmounts the volume and leaves the floppy in the drive. After a successful format the volume remounts under `/media` with that name.
+- To rename a mounted disk, edit the name at the top and press Return or click **Rename**. Escape cancels the edit. The `/media` path changes the next time the disk is mounted.
 
-- **Mount Image** attaches a `.dsk`, `.img`, or other raw volume file as a virtual disk. Eject detaches it.
+- **Format...** opens a window where you enter a name and choose a file system. Click **Format** to erase the disk or **Cancel** to leave it alone. The formatted disk mounts under `/media`.
 
-- **Write Image** copies a matching-size image onto the selected disk. **Read to Image** saves the selected disk to a file.
+- **crispfs** works on every disk. 800K floppies can also use HFS or FAT, and larger disks can use HFS+. Only one FAT volume can be mounted at a time, so FAT is hidden while another FAT disk is mounted. Names can be up to 31 characters on crispfs, 27 on HFS and HFS+, and 11 on FAT.
 
-- **Read/Write Test** writes a pattern to a scratch file on the mounted volume, reads it back, and reports the result.
+- **Mount** and **Unmount** attach or detach the file system and leave the disk in place. **Eject** removes a floppy from the drive, even if it is blank, or detaches an image. If changes cannot be written to a floppy, Disk Utility asks before ejecting it anyway.
 
-- Eject unmounts the selected volume. A physical floppy is then ejected from the drive, even if it was blank or not mounted. If changes cannot be written to the floppy, Disk Utility asks before ejecting it anyway.
+- **Test** writes a pattern to a temporary file on the disk and reads it back.
+
+- **Mount Image...** attaches a `.dsk`, `.img`, or other raw disk image. In the Disk menu, **Write Image...** copies an image of the same size onto the selected disk, and **Save Image...** saves the selected disk to a file.

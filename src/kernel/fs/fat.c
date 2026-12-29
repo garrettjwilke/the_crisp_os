@@ -712,11 +712,14 @@ static int fat_label(vfs_mount_t *mnt, char *out, uint32_t cap)
 {
     fat_state_t *f = (fat_state_t *)mnt->fs_data;
     uint32_t i, n = 0;
+    uint32_t at = f->is_fat32 ? 71U : 43U;
     if (!out || cap == 0)
         return -1;
-    if (blk_read(f->dev, f->part_lba, 1, g_fat_sec) == 0) {
+    if (blk_read(f->dev, f->part_lba, 1, g_fat_sec) == 0 && g_fat_sec[at - 5U] == 0x29) {
         for (i = 0; i < 11 && n + 1 < cap; i++) {
-            char c = (char)g_fat_sec[43 + i];
+            char c = (char)g_fat_sec[at + i];
+            if (c == '\0')
+                break;
             if (c == ' ' && n == 0)
                 continue;
             out[n++] = c;
@@ -729,6 +732,40 @@ static int fat_label(vfs_mount_t *mnt, char *out, uint32_t cap)
     else
         out[n] = '\0';
     out[cap - 1] = '\0';
+    return 0;
+}
+
+static int fat_set_label(vfs_mount_t *mnt, const char *label)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+    uint8_t name[11];
+    uint32_t at = f->is_fat32 ? 71U : 43U;
+    uint32_t i, s, n = (uint32_t)kstrlen(label);
+    uint32_t root = f->is_fat32 ? clus_to_lba(f, f->root_clus) : f->root_lba;
+    uint32_t secs = f->is_fat32 ? f->sec_per_clus : f->root_secs;
+
+    if (n > 11 || blk_read(f->dev, f->part_lba, 1, g_fat_sec) != 0 ||
+        g_fat_sec[at - 5U] != 0x29)
+        return -1;
+    kmemset(name, ' ', sizeof(name));
+    kmemcpy(name, label, n);
+    kmemcpy(g_fat_sec + at, name, sizeof(name));
+    if (blk_write(f->dev, f->part_lba, 1, g_fat_sec) != 0)
+        return -1;
+    /* Other systems read the name from the root directory entry. */
+    for (s = 0; s < secs; s++) {
+        if (blk_read(f->dev, root + s, 1, g_dir_sec) != 0)
+            return -1;
+        for (i = 0; i < 512; i += 32) {
+            uint8_t *e = g_dir_sec + i;
+            if (e[0] == 0)
+                return 0;
+            if (e[0] != 0xE5 && e[11] != 0x0F && (e[11] & 0x08)) {
+                kmemcpy(e, name, sizeof(name));
+                return blk_write(f->dev, root + s, 1, g_dir_sec) == 0 ? 0 : -1;
+            }
+        }
+    }
     return 0;
 }
 
@@ -1535,4 +1572,5 @@ const fs_ops_t fat_ops = {
     .release  = fat_release,
     .format   = fat_format,
     .label    = fat_label,
+    .set_label = fat_set_label,
 };

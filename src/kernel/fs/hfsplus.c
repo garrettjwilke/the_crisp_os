@@ -496,10 +496,8 @@ static int hp_cat_append(hfsp_state_t *h, uint32_t parent, const char *name,
     kmemcpy(node + free_off + ksz, rec, rsz);
     recs++;
     put_be16(node + 10, recs);
-    for (i = recs + 1; i > 0; i--)
-        put_be16(node + 512 - 2 * (i + 1), be16(node + 512 - 2 * i));
-    put_be16(node + 512 - 2, (uint16_t)(free_off + ksz + rsz));
-    put_be16(node + 512 - 2 * (recs + 1), free_off);
+    put_be16(node + 512 - 2 * recs, free_off);
+    put_be16(node + 512 - 2 * (recs + 1), (uint16_t)(free_off + ksz + rsz));
     return hp_write_node(h, leaf, node);
 }
 
@@ -654,6 +652,58 @@ static int hp_label(vfs_mount_t *mnt, char *out, uint32_t cap)
     return 0;
 }
 
+static int hp_set_label(vfs_mount_t *mnt, const char *label)
+{
+    hfsp_state_t *h = (hfsp_state_t *)mnt->fs_data;
+    uint8_t node[512];
+    uint16_t nlen = (uint16_t)kstrlen(label);
+    uint16_t recs, off, next, end, ksz, old_ksz, i;
+    uint8_t *key;
+    uint32_t n;
+    int delta;
+
+    if (nlen == 0 || nlen > 27 || hp_read_node(h, 0, node) != 0)
+        return -1;
+    /* Only the single-leaf, 512-byte-node layout this driver creates. */
+    if (be16(node + 14) != 1 || be16(node + 32) != 512)
+        return -1;
+    n = be32(node + 24);
+    if (!n || hp_read_node(h, n, node) != 0)
+        return -1;
+    recs = be16(node + 10);
+    if (recs == 0 || recs > 20)
+        return -1;
+    off = be16(node + 510);
+    next = be16(node + 508);
+    end = be16(node + 512 - 2 * (recs + 1));
+    if (off != 14 || next > end || end > 512 - 2 * (recs + 1))
+        return -1;
+    key = node + off;
+    old_ksz = (uint16_t)(2 + be16(key));
+    if (be32(key + 2) != 1 || (uint32_t)off + old_ksz + 88U != next ||
+        be16(key + old_ksz) != 1)
+        return -1;
+    ksz = (uint16_t)(8 + nlen * 2);
+    delta = (int)ksz - (int)old_ksz;
+    if ((int)end + delta > 512 - 2 * (recs + 1))
+        return -1;
+    kmemmove(key + ksz, key + old_ksz, (size_t)(end - off - old_ksz));
+    if (delta < 0)
+        kmemset(node + end + delta, 0, (size_t)-delta);
+    put_be16(key, (uint16_t)(ksz - 2));
+    put_be16(key + 6, nlen);
+    for (i = 0; i < nlen; i++)
+        put_be16(key + 8 + i * 2, (uint8_t)label[i]);
+    for (i = 1; i <= recs; i++) {
+        uint8_t *p = node + 512 - 2 * (i + 1);
+        put_be16(p, (uint16_t)(be16(p) + delta));
+    }
+    if (hp_write_node(h, n, node) != 0)
+        return -1;
+    kstrcpy(h->label, label);
+    return 0;
+}
+
 static int hp_format(blk_dev_t *dev, const char *label)
 {
     uint8_t sec[512];
@@ -687,7 +737,7 @@ static int hp_format(blk_dev_t *dev, const char *label)
         return -1;
     {
         uint8_t node[512];
-        uint8_t key[40];
+        uint8_t key[64];
         uint8_t rec[88];
         const char *vol = (label && label[0]) ? label : "untitled";
         uint16_t nlen = (uint16_t)kstrlen(vol);
@@ -754,4 +804,5 @@ const fs_ops_t hfsplus_ops = {
     .statfs   = hp_statfs,
     .format   = hp_format,
     .label    = hp_label,
+    .set_label = hp_set_label,
 };

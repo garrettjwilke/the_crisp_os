@@ -68,6 +68,75 @@ static int disk_copy_name(char *dst, uint32_t cap, const char *src)
     return 0;
 }
 
+static int path_is_system(const char *path)
+{
+    if (!path || !path[0])
+        return 1;
+    return kstrcmp(path, "/") == 0 ||
+           kstrcmp(path, "/dev") == 0 ||
+           kstrcmp(path, "/home") == 0 ||
+           kstrcmp(path, "/apps") == 0 ||
+           kstrcmp(path, "/wiki") == 0;
+}
+
+static const vfs_mount_t *dev_mount(const blk_dev_t *dev)
+{
+    int i;
+
+    for (i = 0; dev && i < VFS_MAX_MOUNTS; i++) {
+        const vfs_mount_t *m = vfs_get_mount(i);
+        if (m && m->dev == dev)
+            return m;
+    }
+    return NULL;
+}
+
+/* The system disks (HD00, HD10, HD20, HD30) and anything mounted at a
+ * system path are never formatted, overwritten, or renamed. */
+static int dev_is_protected(blk_dev_t *dev)
+{
+    const vfs_mount_t *m;
+
+    if (!dev)
+        return 0;
+    m = dev_mount(dev);
+    if (m && path_is_system(m->path))
+        return 1;
+    return !dev->image && floppy_index(dev) < 0 && dev->scsi_id <= 3;
+}
+
+static int dev_is_container(const blk_dev_t *dev)
+{
+    int i;
+
+    if (dev->start_lba || dev->image || dev->ram_base)
+        return 0;
+    for (i = 0; i < blk_count(); i++) {
+        const blk_dev_t *p = blk_get(i);
+        if (p && p != dev && p->start_lba && !p->image && !p->ram_base &&
+            p->scsi_id == dev->scsi_id)
+            return 1;
+    }
+    return 0;
+}
+
+static uint8_t dev_flags(blk_dev_t *dev, int present)
+{
+    uint8_t f = 0;
+    int d;
+
+    if (!dev)
+        return 0;
+    d = floppy_index(dev);
+    if (dev_is_protected(dev))
+        f |= DISK_F_PROTECTED;
+    if (d >= 0 && present && floppy_write_protected(d))
+        f |= DISK_F_LOCKED;
+    if (d < 0 && dev_is_container(dev))
+        f |= DISK_F_CONTAINER;
+    return f;
+}
+
 static int disk_list_ex(disk_info_t *out, int max, int refresh)
 {
     int n = 0, i;
@@ -81,6 +150,7 @@ static int disk_list_ex(disk_info_t *out, int max, int refresh)
         out[n].sectors = floppy_blk(0) ? floppy_blk(0)->num_sectors : 1600;
         out[n].removable = 1;
         out[n].present = (uint8_t)(refresh ? floppy_refresh(0) : floppy_present(0));
+        out[n].flags = dev_flags(floppy_blk(0), out[n].present);
         n++;
     }
     if (floppy_drive_present(1) && n < max) {
@@ -90,6 +160,7 @@ static int disk_list_ex(disk_info_t *out, int max, int refresh)
         out[n].sectors = floppy_blk(1) ? floppy_blk(1)->num_sectors : 1600;
         out[n].removable = 1;
         out[n].present = (uint8_t)(refresh ? floppy_refresh(1) : floppy_present(1));
+        out[n].flags = dev_flags(floppy_blk(1), out[n].present);
         n++;
     }
     for (i = 0; i < blk_count() && n < max; i++) {
@@ -103,6 +174,7 @@ static int disk_list_ex(disk_info_t *out, int max, int refresh)
         out[n].removable = d->removable;
         out[n].image = d->image;
         out[n].present = d->present ? 1 : 0;
+        out[n].flags = dev_flags(d, out[n].present);
         n++;
     }
     return n;
@@ -128,17 +200,6 @@ static int disk_fstypes(fs_type_info_t *out, int max)
         n++;
     }
     return n;
-}
-
-static int path_is_system(const char *path)
-{
-    if (!path || !path[0])
-        return 1;
-    return kstrcmp(path, "/") == 0 ||
-           kstrcmp(path, "/dev") == 0 ||
-           kstrcmp(path, "/home") == 0 ||
-           kstrcmp(path, "/apps") == 0 ||
-           kstrcmp(path, "/wiki") == 0;
 }
 
 static int dev_is_system(const blk_dev_t *dev)
@@ -170,6 +231,26 @@ static int vol_is_user(const vfs_mount_t *m)
     return 0;
 }
 
+/* Older images carry no volume name. Name them after their role. */
+static const char *system_name(const char *path)
+{
+    if (kstrcmp(path, "/") == 0)
+        return "crisp OS";
+    if (kstrcmp(path, "/apps") == 0)
+        return "crisp Apps";
+    if (kstrcmp(path, "/home") == 0)
+        return "crisp Home";
+    if (kstrcmp(path, "/wiki") == 0)
+        return "nugwiki";
+    return NULL;
+}
+
+static int vol_can_rename(const vfs_mount_t *m)
+{
+    return m->dev && m->ops && m->ops->set_label &&
+           !(dev_flags(m->dev, 1) & (DISK_F_PROTECTED | DISK_F_LOCKED));
+}
+
 static int vol_list(vol_info_t *out, int max)
 {
     int n = 0, i;
@@ -187,6 +268,11 @@ static int vol_list(vol_info_t *out, int max)
                        (m->ops && m->ops->name) ? m->ops->name : "?");
         if (vfs_vol_label(m->path, out[n].label, sizeof(out[n].label)) != 0)
             disk_copy_name(out[n].label, sizeof(out[n].label), out[n].dev);
+        if (m->dev && system_name(m->path) &&
+            (!out[n].label[0] || kstrcmp(out[n].label, out[n].dev) == 0 ||
+             kstrcmp(out[n].label, "NO NAME") == 0))
+            disk_copy_name(out[n].label, sizeof(out[n].label), system_name(m->path));
+        out[n].can_rename = vol_can_rename(m) ? 1 : 0;
         out[n].ejectable = vol_is_user(m) ? 1 : 0;
         out[n].removable = (m->dev && (m->dev->removable || m->dev->image ||
                             (m->dev->name[0] == 'f' && m->dev->name[1] == 'd'))) ? 1 : 0;
@@ -442,6 +528,13 @@ static int vol_eject(const char *path, int force)
         return -1;
     if (fd_by_name(path) >= 0)
         return fd_eject(fd_by_name(path), force);
+    /* An attached image can also be ejected by device name. */
+    if (path[0] != '/' && (dev = blk_find(path)) != NULL && dev->image) {
+        m = dev_mount(dev);
+        if (!m)
+            return blk_unregister(dev->name) == 0 ? 0 : -1;
+        path = m->path;
+    }
     vfs_resolve_path(path, mp, sizeof(mp));
     if (path_is_system(mp))
         return -1;
@@ -509,7 +602,7 @@ static int img_copy(const char *a, const char *b, int to_image)
     if (!a || !b)
         return -1;
     dev = blk_find(to_image ? b : a);
-    if (!dev)
+    if (!dev || (to_image && dev_is_protected(dev)))
         return -1;
     fd = vfs_open(to_image ? a : b, to_image ? O_RDONLY : (O_WRONLY | O_CREAT | O_TRUNC));
     if (fd < 0)
@@ -559,7 +652,7 @@ static int disk_format(const disk_format_req_t *r)
 {
     int i, d, rc;
 
-    if (!r)
+    if (!r || dev_is_protected(blk_find(r->dev)))
         return -1;
     d = fd_by_name(r->dev);
     for (i = 0; i < VFS_MAX_MOUNTS; i++) {
@@ -603,6 +696,42 @@ static int disk_format(const disk_format_req_t *r)
         return -1;
     }
     return 0;
+}
+
+static int disk_rename(const disk_format_req_t *r)
+{
+    const vfs_mount_t *m;
+    uint32_t i;
+
+    if (!r || !r->label[0])
+        return -1;
+    for (i = 0; i < sizeof(r->label) && r->label[i]; i++) {
+        if ((uint8_t)r->label[i] < 0x20 || (uint8_t)r->label[i] > 0x7E)
+            return -1;
+    }
+    if (i == sizeof(r->label))
+        return -1;
+    m = dev_mount(blk_find(r->dev));
+    if (!m || !vol_can_rename(m))
+        return -1;
+    /* The mount path stays put so open files and folders keep working. */
+    return vfs_vol_set_label(m->path, r->label) == 0 ? 0 : -1;
+}
+
+static int disk_mount(const char *name)
+{
+    blk_dev_t *dev = name ? blk_find(name) : NULL;
+    int d;
+
+    if (!dev || dev_is_system(dev))
+        return -1;
+    d = floppy_index(dev);
+    if (d >= 0) {
+        if (!floppy_refresh(d))
+            return -1;
+        return fd_auto(d) == DISK_MEDIA_MOUNTED ? 0 : -1;
+    }
+    return mount_media(dev->name, "auto");
 }
 
 static int disk_fddiag(fd_diag_t *q, void *out)
@@ -649,6 +778,10 @@ static int disk_ctl_run(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
         return img_copy((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2, 0);
     case DISKCTL_AUTOMOUNT:
         return disk_automount_all();
+    case DISKCTL_RENAME:
+        return disk_rename((const disk_format_req_t *)(uintptr_t)a1);
+    case DISKCTL_MOUNT:
+        return disk_mount((const char *)(uintptr_t)a1);
     case DISKCTL_FDDIAG:
         return disk_fddiag((fd_diag_t *)(uintptr_t)a1, (void *)(uintptr_t)a2);
     default:
