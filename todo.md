@@ -1,4 +1,5 @@
 bugs found in current implementation or new things we need:
+- [ ] quiet boot to hide tty messages...nice boot loading progress bar
 - [ ] the file transfer http page is really ugly...need better file browser for the HTML page
 - [ ] apps need a "full name" and a "binary name"...launching binary name in terminal launches app, but the full name is used in the app launcher, dock, and all apps...so "crisp-browser" is the binary name, but the full name should simply be "Browser"...this way our dock and launcher and all apps dont start with "crisp"
 - [ ] the "bench" app is in the apps, but does nothing...needs to be called "crisp-bench" and a full gui

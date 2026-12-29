@@ -13,6 +13,7 @@
 #include "netif.h"
 #include "rand.h"
 #include "pty.h"
+#include "blk.h"
 #include "disk.h"
 
 /* Transitional hooks used by the in-kernel shell until /bin/sh takes over. */
@@ -346,6 +347,11 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
         hw->memtop         = bi->memtop;
         kstrncpy(hw->board_name, radius_board_name(), sizeof(hw->board_name) - 1);
         kstrncpy(hw->rom_date, radius_rom_date(), sizeof(hw->rom_date) - 1);
+        {
+            blk_dev_t *root = blk_find("root");
+            hw->boot_from_ramdisk = (root && root->ram_base) ? 1 : 0;
+            hw->boot_from_floppy = hw->boot_from_ramdisk ? 1 : 0;
+        }
         return 0;
     }
 

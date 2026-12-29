@@ -225,6 +225,7 @@ static void fmt_kb(char *out, int cap, uint32_t kb)
 static const char *display_name(const entry_t *e)
 {
     const char *n = e->info.name;
+    static char fdbuf[32];
 
     if (e->label[0])
         return e->label;
@@ -233,9 +234,12 @@ static const char *display_name(const entry_t *e)
     if (!strcmp(n, "hdroot"))
         return "crisp OS";
     if (is_floppy(e)) {
-        if (n[2] == '1')
-            return e->info.present ? "Floppy Disk 2" : "Floppy Drive 2";
-        return e->info.present ? "Floppy Disk" : "Floppy Drive";
+        int idx = (n[2] >= '0' && n[2] <= '9') ? n[2] - '0' : 0;
+        const char *kind = e->info.present ? "Floppy Disk" : "Floppy Drive";
+        if (idx <= 0)
+            return kind;
+        snprintf(fdbuf, sizeof(fdbuf), "%s %d", kind, idx + 1);
+        return fdbuf;
     }
     if (e->info.image)
         return "Disk Image";

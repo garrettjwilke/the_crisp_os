@@ -4,7 +4,7 @@
 - Open Disk Utility from the launcher (`Cmd-Space`) by searching for **disk utility** or **format**. From a shell, pass a device name to select that disk:
 `crisp-disk fd0`
 
-- Select a disk in the list on the left. The right side shows its name, then its format, size, device, mount point, and access, then the action buttons. The list updates by itself when a floppy is inserted or removed.
+- Select a disk in the list on the left. The right side shows its name, then its format, size, device, mount point, and access, then the action buttons. The list updates by itself when a floppy is inserted or removed. All detected floppy drives appear as `fd0`, `fd1`, and so on.
 
 - The system disks HD00, HD10, HD20, and HD30 are protected. Disk Utility shows their information and grays out every action. Their names are set when the images are built, with `ROOT_LABEL`, `APPS_LABEL`, and `HOME_LABEL` in the `Makefile`.
 

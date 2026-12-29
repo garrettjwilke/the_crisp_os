@@ -232,11 +232,15 @@ os: check-toolchain
 	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda
 
 # Build a self-contained single 800K bootable floppy (68000 kernel + RAM disk with desktop & core tools).
-FLOPPY_APP_BINS :=
+empty :=
+space := $(empty) $(empty)
+comma := ,
+FLOPPY_APP_BINS := crisp-disk
 ifneq ($(wildcard ports/nugsurf/src/html.c),)
-FLOPPY_APP_BINS := crisp-browser
+FLOPPY_APP_BINS += crisp-browser
 endif
-FLOPPY_BINS := crisp-desktop,crisp-terminal,crisp-files,crisp-text-edit,crisp-settings,crisp-monitor,$(FLOPPY_APP_BINS),sh,edit,ls,cat,cp,mv,rm,mkdir,rmdir,touch,pwd,echo,clear,head,tail,grep,wc,stat,chmod,ln,ps,kill,free,df,uname,date,mount,umount,reboot,poweroff
+FLOPPY_APP_CSV := $(subst $(space),$(comma),$(FLOPPY_APP_BINS))
+FLOPPY_BINS := crisp-desktop,crisp-terminal,crisp-files,crisp-text-edit,crisp-settings,crisp-monitor,$(FLOPPY_APP_CSV),sh,edit,ls,cat,cp,mv,rm,mkdir,rmdir,touch,pwd,echo,clear,head,tail,grep,wc,stat,chmod,ln,ps,kill,free,df,uname,date,mount,umount,reboot,poweroff
 FLOPPY_ROOTFS := $(BUILD)/floppy_rootfs.crispfs
 FLOPPY_DSK := $(BUILD)/the_crisp_floppy.dsk
 
@@ -250,7 +254,7 @@ $(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
 	python3 scripts/mkcrispfs.py \
 		--out $(FLOPPY_ROOTFS) \
 		--label "$(ROOT_LABEL)" \
-		--blocks 1920 \
+		--blocks 2048 \
 		--inodes 128 \
 		--bin-dir $(BUILD)/obj_68000/bin \
 		--bin-dir $(BUILD)/obj_68000/apps_bin \
@@ -456,7 +460,7 @@ $(OBJROOT)/src/api/settings_libc.o: src/api/settings_libc.c src/api/include/cris
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/api/desktop_libc.o: src/api/desktop_libc.c src/api/include/crisp_desktop.h $(GEN_DIR)/gen_icons.h | $(OBJROOT)
+$(OBJROOT)/src/api/desktop_libc.o: src/api/desktop_libc.c src/api/include/crisp_desktop.h src/api/include/crisp_disk.h $(GEN_DIR)/gen_icons.h | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(APP_CFLAGS) $(if $(filter 1,$(DEBUG)),,-Os) -c $< -o $@
 

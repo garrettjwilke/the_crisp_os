@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include "crisp_desktop.h"
 #include "crisp_config.h"
+#include "crisp_disk.h"
 #include "crisp_gui.h"
 #include "crisp_xdg.h"
 #include "syscall.h"
@@ -74,6 +75,7 @@ static int catalog_add_dir(const char *dir, crisp_app_ent_t *out, int max, int n
             continue;
         if (catalog_has(out, n, ent->d_name))
             continue;
+        memset(&out[n], 0, sizeof(out[n]));
         strncpy(out[n].name, ent->d_name, CRISP_APP_NAME - 1);
         out[n].name[CRISP_APP_NAME - 1] = '\0';
         strncpy(out[n].path, path, CRISP_APP_PATH - 1);
@@ -103,7 +105,7 @@ const gfx_icon_set_t *crisp_app_icon(const char *name)
 static __attribute__((noinline)) int catalog_load_index(const char *idx_path, crisp_app_ent_t *out, int max, int n)
 {
     FILE *fp = fopen(idx_path, "r");
-    char line[96];
+    char line[128];
     int loaded = 0;
 
     if (!fp)
@@ -127,6 +129,7 @@ static __attribute__((noinline)) int catalog_load_index(const char *idx_path, cr
             continue;
         if (catalog_has(out, n, p))
             continue;
+        memset(&out[n], 0, sizeof(out[n]));
         strncpy(out[n].name, p, CRISP_APP_NAME - 1);
         out[n].name[CRISP_APP_NAME - 1] = '\0';
         strncpy(out[n].path, sp + 1, CRISP_APP_PATH - 1);
@@ -138,31 +141,237 @@ static __attribute__((noinline)) int catalog_load_index(const char *idx_path, cr
     return loaded ? n : -1;
 }
 
+/* ---- Floppy app catalog ----
+ * A floppy volume may contain /etc/floppy_apps lines:
+ *   appname|/apps/bin/appname
+ * or from the root /etc/floppy_apps:
+ *   appname|Floppy Label|/apps/bin/appname
+ * Entries discovered on an inserted floppy remain in the catalog after it is
+ * ejected, with the floppy label recorded so the launcher can ask for it. */
+#define KNOWN_MAX CRISP_APP_MAX
+static crisp_app_ent_t g_known[KNOWN_MAX];
+static int g_known_n;
+static crisp_app_ent_t g_cache[CRISP_APP_MAX];
+static int g_cache_n = -1;
+
+static char *trim_ws(char *s)
+{
+    char *e;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'))
+        e--;
+    *e = '\0';
+    return s;
+}
+
+static void floppy_label_path(char *out, size_t cap, const char *label)
+{
+    size_t n = 0;
+    const char *p = label ? label : "";
+
+    while (*p && n + 1 < cap) {
+        char c = *p++;
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_')
+            out[n++] = c;
+    }
+    if (n == 0 && cap > 1)
+        out[n++] = 'd';
+    out[n] = '\0';
+}
+
+static void known_add(const char *name, const char *label, const char *rel)
+{
+    crisp_app_ent_t *e = NULL;
+    char slabel[CRISP_APP_FLOPPY];
+    char path[CRISP_APP_PATH];
+    int i;
+
+    if (!name || !name[0] || !label || !label[0] || !rel || rel[0] != '/')
+        return;
+    if (strlen(name) >= CRISP_APP_NAME || strlen(label) >= CRISP_APP_FLOPPY)
+        return;
+    if (strcmp(name, "crisp-setup") == 0)
+        return;
+    floppy_label_path(slabel, sizeof(slabel), label);
+    snprintf(path, sizeof(path), "/media/%s%s", slabel, rel);
+    for (i = 0; i < g_known_n; i++) {
+        if (strcmp(g_known[i].name, name) == 0) {
+            e = &g_known[i];
+            break;
+        }
+    }
+    if (!e) {
+        if (g_known_n >= KNOWN_MAX)
+            return;
+        e = &g_known[g_known_n++];
+        memset(e, 0, sizeof(*e));
+        strncpy(e->name, name, CRISP_APP_NAME - 1);
+    }
+    memset(e->floppy, 0, sizeof(e->floppy));
+    strncpy(e->floppy, label, CRISP_APP_FLOPPY - 1);
+    strncpy(e->path, path, CRISP_APP_PATH - 1);
+    e->path[CRISP_APP_PATH - 1] = '\0';
+}
+
+static void manifest_line(char *line, const char *default_label)
+{
+    char *p = trim_ws(line);
+    char *bar, *name, *label, *rel;
+
+    if (!p[0] || p[0] == '#')
+        return;
+    bar = strchr(p, '|');
+    if (!bar)
+        return;
+    *bar++ = '\0';
+    name = trim_ws(p);
+    if (default_label) {
+        label = (char *)default_label;
+        rel = trim_ws(bar);
+    } else {
+        char *bar2 = strchr(bar, '|');
+        if (!bar2)
+            return;
+        *bar2++ = '\0';
+        label = trim_ws(bar);
+        rel = trim_ws(bar2);
+    }
+    known_add(name, label, rel);
+}
+
+static void manifest_read(const char *file_path, const char *default_label)
+{
+    FILE *fp = fopen(file_path, "r");
+    char line[160];
+
+    if (!fp)
+        return;
+    while (fgets(line, sizeof(line), fp))
+        manifest_line(line, default_label);
+    fclose(fp);
+}
+
+static void scan_floppy_manifest(const char *vol_path, const char *label)
+{
+    char path[192];
+
+    if (!vol_path || !label || !label[0])
+        return;
+    snprintf(path, sizeof(path), "%s/etc/floppy_apps", vol_path);
+    manifest_read(path, label);
+}
+
+static void scan_floppy_dir(const char *vol_path, const char *rel_dir,
+                            const char *label)
+{
+    char dir[192];
+    DIR *d;
+    struct dirent *ent;
+
+    if (!vol_path || !rel_dir || !label)
+        return;
+    snprintf(dir, sizeof(dir), "%s%s", vol_path, rel_dir);
+    d = opendir(dir);
+    if (!d)
+        return;
+    while ((ent = readdir(d)) != NULL) {
+        char full[224], rel[CRISP_APP_PATH];
+        if (ent->d_name[0] == '.' || S_ISDIR(ent->d_mode))
+            continue;
+        snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
+        if (!crisp_app_is_gui(full))
+            continue;
+        snprintf(rel, sizeof(rel), "%s/%s", rel_dir, ent->d_name);
+        known_add(ent->d_name, label, rel);
+    }
+    closedir(d);
+}
+
+static void catalog_scan_floppies(void)
+{
+    vol_info_t vols[16];
+    int n, i;
+
+    /* Root manifest declares optional floppies that are not inserted yet. */
+    manifest_read("/etc/floppy_apps", NULL);
+
+    n = vol_list(vols, 16);
+    if (n < 0)
+        n = 0;
+    for (i = 0; i < n; i++) {
+        const char *label;
+        if (strncmp(vols[i].path, "/media/", 7) != 0)
+            continue;
+        label = vols[i].label[0] ? vols[i].label : vols[i].dev;
+        scan_floppy_manifest(vols[i].path, label);
+        scan_floppy_dir(vols[i].path, "/apps/bin", label);
+        scan_floppy_dir(vols[i].path, "/bin", label);
+    }
+}
+
+static void catalog_ensure(void)
+{
+    char local[512];
+    int n, i;
+
+    if (g_cache_n >= 0)
+        return;
+    memset(g_cache, 0, sizeof(g_cache));
+    n = catalog_load_index("/etc/gui_apps", g_cache, CRISP_APP_MAX, 0);
+    if (n < 0)
+        n = catalog_add_dir("/bin", g_cache, CRISP_APP_MAX, 0);
+    /* Live scan /apps/bin so persistent & drag-and-drop CRX1 apps appear automatically */
+    n = catalog_add_dir("/apps/bin", g_cache, CRISP_APP_MAX, n);
+    if (crisp_xdg_bin(local, sizeof(local)) == 0)
+        n = catalog_add_dir(local, g_cache, CRISP_APP_MAX, n);
+
+    catalog_scan_floppies();
+    for (i = 0; i < g_known_n && n < CRISP_APP_MAX; i++) {
+        if (catalog_has(g_cache, n, g_known[i].name))
+            continue;
+        g_cache[n++] = g_known[i];
+    }
+    catalog_sort(g_cache, n);
+    g_cache_n = n;
+}
+
 int crisp_app_scan(crisp_app_ent_t *out, int max)
 {
-    static crisp_app_ent_t cache[CRISP_APP_MAX];
-    static int cache_n = -1;
-    char local[512];
-    int n = 0;
-    int i;
+    int n, i;
 
     if (!out || max <= 0)
         return -1;
-    if (cache_n < 0) {
-        n = catalog_load_index("/etc/gui_apps", cache, CRISP_APP_MAX, 0);
-        if (n < 0)
-            n = catalog_add_dir("/bin", cache, CRISP_APP_MAX, 0);
-        /* Live scan /apps/bin so persistent & drag-and-drop CRX1 apps appear automatically */
-        n = catalog_add_dir("/apps/bin", cache, CRISP_APP_MAX, n);
-        if (crisp_xdg_bin(local, sizeof(local)) == 0)
-            n = catalog_add_dir(local, cache, CRISP_APP_MAX, n);
-        catalog_sort(cache, n);
-        cache_n = n;
-    }
-    n = cache_n < max ? cache_n : max;
+    catalog_ensure();
+    n = g_cache_n < max ? g_cache_n : max;
     for (i = 0; i < n; i++)
-        out[i] = cache[i];
+        out[i] = g_cache[i];
     return n;
+}
+
+void crisp_app_catalog_invalidate(void)
+{
+    g_cache_n = -1;
+}
+
+int crisp_app_find(const char *name, const char *path, crisp_app_ent_t *out)
+{
+    int i;
+
+    catalog_ensure();
+    for (i = 0; i < g_cache_n; i++) {
+        if ((name && name[0] && strcmp(g_cache[i].name, name) == 0) ||
+            (path && path[0] && strcmp(g_cache[i].path, path) == 0)) {
+            if (out)
+                *out = g_cache[i];
+            return 0;
+        }
+    }
+    return -1;
 }
 
 void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)

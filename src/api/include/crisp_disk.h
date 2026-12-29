@@ -33,5 +33,7 @@ int disk_image_detach(const char *mountpoint);
 int disk_image_write(const char *image_path, const char *dev);
 int disk_image_read(const char *dev, const char *image_path);
 int floppy_swap_wait(const char *disk_name);
+int crisp_boot_from_floppy(void);
+int crisp_boot_from_ramdisk(void);
 
 #endif

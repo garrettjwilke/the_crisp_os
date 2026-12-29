@@ -9,7 +9,8 @@
 
 #define CRISP_APP_MAX      32
 #define CRISP_APP_NAME     16
-#define CRISP_APP_PATH     64
+#define CRISP_APP_PATH     96
+#define CRISP_APP_FLOPPY   32
 #define CRISP_DOCK_MAX_32  10
 #define CRISP_DOCK_MAX_16  14
 #define CRISP_DOCK_MAX     CRISP_DOCK_MAX_16
@@ -54,6 +55,7 @@ static inline int crisp_dock_max_slots(int dock_icon)
 typedef struct {
     char name[CRISP_APP_NAME];
     char path[CRISP_APP_PATH];
+    char floppy[CRISP_APP_FLOPPY];  /* required floppy volume label, or "" */
 } crisp_app_ent_t;
 
 typedef struct {
@@ -128,6 +130,8 @@ typedef struct {
 
 int crisp_app_is_gui(const char *path);
 int crisp_app_scan(crisp_app_ent_t *out, int max);
+int crisp_app_find(const char *name, const char *path, crisp_app_ent_t *out);
+void crisp_app_catalog_invalidate(void);
 const gfx_icon_set_t *crisp_app_icon(const char *name);
 
 void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p);

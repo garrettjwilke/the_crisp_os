@@ -401,6 +401,11 @@ def main():
                 'text/x-shellscript=/bin/sh\n'
                 'application/x-crisp-exec=/bin/sh\n'
                 'application/epub+zip=/apps/bin/crisp-book\n')
+    fs.add_file(etc, 'floppy_apps',
+                '# Optional floppy app catalog\n'
+                '# Column format: app-name|floppy-label|/path/inside/floppy\n'
+                '# On a floppy volume itself, /etc/floppy_apps may list apps\n'
+                '# with two fields: app-name|/path/inside/floppy\n')
     motd_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              'docs', 'motd.txt')
     if os.path.isfile(motd_path):
@@ -461,6 +466,7 @@ def main():
                     '/bin/crisp-files\n'
                     '/bin/crisp-text-edit\n'
                     '/bin/crisp-settings\n'
+                    '/bin/crisp-disk\n'
                     '/bin/crisp-browser\n'
                     '/bin/crisp-monitor\n'
                     f'/home/{uname}/Documents\n')

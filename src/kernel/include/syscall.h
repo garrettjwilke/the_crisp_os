@@ -157,6 +157,9 @@ typedef struct {
     uint32_t memtop;
     char     board_name[36];
     char     rom_date[12];
+    uint8_t  boot_from_floppy;
+    uint8_t  boot_from_ramdisk;
+    uint8_t  pad2[2];
 } sys_hwinfo_t;
 
 typedef struct {

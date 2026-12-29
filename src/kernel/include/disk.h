@@ -150,6 +150,7 @@ typedef struct {
 #define DISK_NAME_MAX  12
 #define DISK_LABEL_MAX 32
 #define DISK_PATH_MAX  64
+#define DISK_MAX_FLOPPIES 8
 
 typedef struct {
     char     name[DISK_NAME_MAX];

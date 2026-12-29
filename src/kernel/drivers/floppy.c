@@ -270,7 +270,15 @@ static int cache_has(int d, int dirty_only)
 
 static void bufs_release(void)
 {
-    if (g_buf && !g_drv[0].media && !g_drv[1].media) {
+    int i, any = 0;
+
+    if (!g_buf)
+        return;
+    for (i = 0; i < NDRV; i++) {
+        if (g_drv[i].media)
+            any = 1;
+    }
+    if (!any) {
         cache_drop();
         while (g_npark)
             kfree(g_park[--g_npark]);
@@ -936,10 +944,12 @@ int floppy_drive_present(int d)
 
 int floppy_index(const blk_dev_t *dev)
 {
-    if (dev == &g_drv[0].blk)
-        return 0;
-    if (dev == &g_drv[1].blk)
-        return 1;
+    int d;
+
+    for (d = 0; d < NDRV; d++) {
+        if (dev == &g_drv[d].blk)
+            return d;
+    }
     return -1;
 }
 
@@ -1012,7 +1022,10 @@ void floppy_init(void)
         if (f->installed) {
             command(R_MOTOR_OFF);
             f->superdrive = (uint8_t)sense(R_SUPER);
-            kstrcpy(f->blk.name, d ? "fd1" : "fd0");
+            f->blk.name[0] = 'f';
+            f->blk.name[1] = 'd';
+            f->blk.name[2] = (char)('0' + d);
+            f->blk.name[3] = '\0';
             kstrcpy(f->blk.vendor, "Sony 800K floppy");
             f->blk.present = true;
             f->blk.num_sectors = 1600U;

@@ -17,7 +17,7 @@ static int g_img_seq;
 static struct {
     uint32_t gen;
     uint8_t  state;
-} g_auto[2];
+} g_auto[DISK_MAX_FLOPPIES];
 static int g_auto_on = 1;
 
 static int fd_by_name(const char *name)
@@ -138,30 +138,38 @@ static uint8_t dev_flags(blk_dev_t *dev, int present)
     return f;
 }
 
+static void floppy_dev_name(int d, char *out)
+{
+    out[0] = 'f';
+    out[1] = 'd';
+    if (d < 10) {
+        out[2] = (char)('0' + d);
+        out[3] = '\0';
+    } else {
+        out[2] = (char)('0' + (d / 10));
+        out[3] = (char)('0' + (d % 10));
+        out[4] = '\0';
+    }
+}
+
 static int disk_list_ex(disk_info_t *out, int max, int refresh)
 {
-    int n = 0, i;
+    int n = 0, i, d;
+    char fdname[8];
 
     if (!out || max <= 0)
         return -1;
-    if (floppy_drive_present(0) && n < max) {
+    for (d = 0; d < DISK_MAX_FLOPPIES && n < max; d++) {
+        if (!floppy_drive_present(d))
+            continue;
         kmemset(&out[n], 0, sizeof(out[n]));
-        disk_copy_name(out[n].name, sizeof(out[n].name), "fd0");
+        floppy_dev_name(d, fdname);
+        disk_copy_name(out[n].name, sizeof(out[n].name), fdname);
         disk_copy_name(out[n].vendor, sizeof(out[n].vendor), "Sony floppy");
-        out[n].sectors = floppy_blk(0) ? floppy_blk(0)->num_sectors : 1600;
+        out[n].sectors = floppy_blk(d) ? floppy_blk(d)->num_sectors : 1600;
         out[n].removable = 1;
-        out[n].present = (uint8_t)(refresh ? floppy_refresh(0) : floppy_present(0));
-        out[n].flags = dev_flags(floppy_blk(0), out[n].present);
-        n++;
-    }
-    if (floppy_drive_present(1) && n < max) {
-        kmemset(&out[n], 0, sizeof(out[n]));
-        disk_copy_name(out[n].name, sizeof(out[n].name), "fd1");
-        disk_copy_name(out[n].vendor, sizeof(out[n].vendor), "Sony floppy");
-        out[n].sectors = floppy_blk(1) ? floppy_blk(1)->num_sectors : 1600;
-        out[n].removable = 1;
-        out[n].present = (uint8_t)(refresh ? floppy_refresh(1) : floppy_present(1));
-        out[n].flags = dev_flags(floppy_blk(1), out[n].present);
+        out[n].present = (uint8_t)(refresh ? floppy_refresh(d) : floppy_present(d));
+        out[n].flags = dev_flags(floppy_blk(d), out[n].present);
         n++;
     }
     for (i = 0; i < blk_count() && n < max; i++) {
@@ -397,10 +405,10 @@ static int disk_poll(int d, disk_poll_t *out, uint32_t flags)
     const vfs_mount_t *m;
     int in;
 
-    if (!out || d < 0 || d > 1)
+    if (!out || d < 0 || d >= DISK_MAX_FLOPPIES)
         return -1;
     kmemset(out, 0, sizeof(*out));
-    kstrcpy(out->dev, d ? "fd1" : "fd0");
+    floppy_dev_name(d, out->dev);
     if (!floppy_drive_present(d)) {
         out->state = DISK_MEDIA_NODRIVE;
         return 0;

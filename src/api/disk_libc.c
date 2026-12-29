@@ -8,6 +8,7 @@
 
 extern int32_t sys_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
 extern int32_t sys_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
+extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
 static int diskctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
 {
@@ -150,6 +151,24 @@ int disk_image_read(const char *dev, const char *image_path)
 {
     return diskctl(DISKCTL_IMG_READ, (uint32_t)(uintptr_t)dev,
                    (uint32_t)(uintptr_t)image_path, 0);
+}
+
+int crisp_boot_from_floppy(void)
+{
+    sys_hwinfo_t hw;
+    memset(&hw, 0, sizeof(hw));
+    if (sys_call1(SYS_HWINFO, (uint32_t)(uintptr_t)&hw) != 0)
+        return 0;
+    return hw.boot_from_floppy ? 1 : 0;
+}
+
+int crisp_boot_from_ramdisk(void)
+{
+    sys_hwinfo_t hw;
+    memset(&hw, 0, sizeof(hw));
+    if (sys_call1(SYS_HWINFO, (uint32_t)(uintptr_t)&hw) != 0)
+        return 0;
+    return hw.boot_from_ramdisk ? 1 : 0;
 }
 
 int floppy_swap_wait(const char *disk_name)
