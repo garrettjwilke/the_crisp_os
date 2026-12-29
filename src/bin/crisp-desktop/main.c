@@ -1346,6 +1346,8 @@ int main(int argc, char **argv)
         }
         if (crisp_saver_host_event(&g_saver, &ev))
             continue;
+        if (panel_power_event(&ev))
+            continue;
         if (ev.type == UI_EV_HOTKEY) {
             if (ev.key == ' ' || ev.key == 0) {
                 panel_close();

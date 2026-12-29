@@ -200,6 +200,7 @@
 #define API_UI_WIN_BEGIN_SCR_REDRAW 185
 #define API_GFX_BATCH          186
 #define API_UI_PERF_GET        187
+#define API_UI_WIN_POWER_REPLY 188
 
 typedef struct {
     uint32_t api_calls;
@@ -425,6 +426,7 @@ typedef struct {
 #define UI_EV_SETTINGS     22
 #define UI_EV_POWER_REQ    23
 #define UI_EV_MOUSE_WHEEL  24  /* ev.key is signed delta; positive = away / scroll up */
+#define UI_EV_POWER_RESULT 25  /* ev.win = window, ev.key = UI_POWER_PROCEED/CANCEL */
 
 /* Mouse button bits in ui_event_t.buttons and mouse_state_t.buttons.
  * bit 0 left, bit 1 right, bit 2 middle. Ctrl-click still opens context menus. */
@@ -435,6 +437,11 @@ typedef struct {
 /* Power action values for UI_EV_POWER_REQ (ev.key) / ui_win_power_notify() */
 #define UI_POWER_OFF       0
 #define UI_POWER_REBOOT    1
+#define UI_POWER_QUIT      2
+
+/* Reply values for UI_EV_POWER_RESULT (ev.key) / ui_win_power_reply() */
+#define UI_POWER_PROCEED   0
+#define UI_POWER_CANCEL    1
 
 #define UI_KEY_TAB     9
 #define UI_KEY_ESC     27

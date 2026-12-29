@@ -66,6 +66,7 @@ typedef struct {
     uint8_t    maximized;
     uint8_t    shaded;
     uint8_t    unsaved;
+    uint8_t    power_pending;
     uint8_t    dirty_on;
     uint8_t    chrome_dirty;
     uint32_t   flags;
@@ -3103,6 +3104,8 @@ int ui_win_create(const ui_win_desc_t *desc)
     return -1;
 }
 
+static void power_win_gone(ui_win_t *w, int win);
+
 int ui_win_destroy(int win)
 {
     ui_win_t *w = win_get(win);
@@ -3125,6 +3128,7 @@ int ui_win_destroy(int win)
     if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
     if (g_focus_only_win == win) g_focus_only_win = 0;
     if (g_flash_win == win) g_flash_win = 0;
+    power_win_gone(w, win);
     cancel_win_timers(win);
     menu_free_win(win);
     if (g_toast_win == win)
@@ -4493,6 +4497,9 @@ int ui_win_power_notify(int win, int action)
 
     if (!cur || !w || !g_active || cur->pid != g_owner)
         return -1;
+    if (w->power_pending)
+        return -1;
+    w->power_pending = 1;
     if (w->minimized) {
         w->minimized = 0;
         order_insert_layer(win - 1);
@@ -4510,6 +4517,42 @@ int ui_win_power_notify(int win, int action)
     ev.key = (uint16_t)action;
     ev_push_client(ui_client_pid(w->pid), &ev);
     return 0;
+}
+
+int ui_win_power_reply(int win, int result)
+{
+    proc_t *cur = proc_current();
+    ui_win_t *w = win_get(win);
+    ui_event_t ev;
+
+    if (!cur || !w || !g_active || w->pid != cur->pid)
+        return -1;
+    if (!w->power_pending)
+        return -1;
+    w->power_pending = 0;
+
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_POWER_RESULT;
+    ev.win = (uint16_t)win;
+    ev.key = (uint16_t)(result == UI_POWER_CANCEL ? UI_POWER_CANCEL : UI_POWER_PROCEED);
+    ev_push_client(ui_client_pid(g_owner), &ev);
+    return 0;
+}
+
+static void power_win_gone(ui_win_t *w, int win)
+{
+    ui_event_t ev;
+
+    if (!w || !w->power_pending)
+        return;
+    w->power_pending = 0;
+    if (!g_active || !g_owner)
+        return;
+    kmemset(&ev, 0, sizeof(ev));
+    ev.type = UI_EV_POWER_RESULT;
+    ev.win = (uint16_t)win;
+    ev.key = UI_POWER_PROCEED;
+    ev_push_client(ui_client_pid(g_owner), &ev);
 }
 
 int ui_session_list(ui_win_info_t *out, int max)
@@ -7266,6 +7309,7 @@ static void ui_drop_pid_windows(uint16_t pid)
         if (g_flash_win == win) g_flash_win = 0;
         if (g_toast_win == win)
             toast_clear_state();
+        power_win_gone(w, win);
         cancel_win_timers(win);
         menu_free_win(win);
         win_damage_rect(w, &old_r);

@@ -597,18 +597,37 @@ static void footer_rects(const gfx_rect_t *c, gfx_rect_t *quit_r,
     power_r->h = 18;
 }
 
-static void panel_request_power(int action)
-{
-    ui_win_info_t wins[16];
-    int n, i;
+static int g_power_action = -1;
+static uint16_t g_power_win;
+static uint16_t g_power_handled[16];
+static int g_power_handled_n;
 
-    panel_close();
-    n = ui_session_list(wins, 16);
-    for (i = 0; i < n; i++) {
-        if (wins[i].state_flags & UI_WINFO_UNSAVED) {
-            ui_win_power_notify(wins[i].id, action);
-            return;
-        }
+static void power_reset(void)
+{
+    g_power_action = -1;
+    g_power_win = 0;
+    g_power_handled_n = 0;
+}
+
+static int power_was_handled(uint16_t id)
+{
+    int i;
+
+    for (i = 0; i < g_power_handled_n; i++) {
+        if (g_power_handled[i] == id)
+            return 1;
+    }
+    return 0;
+}
+
+static void power_finish(void)
+{
+    int action = g_power_action;
+
+    power_reset();
+    if (action == UI_POWER_QUIT) {
+        g_quit = 1;
+        return;
     }
     if (action == UI_POWER_REBOOT) {
         if (!ui_sys_confirm("Reboot", "Are you sure you want to reboot?",
@@ -617,7 +636,7 @@ static void panel_request_power(int action)
             return;
         }
         crisp_reboot();
-    } else {
+    } else if (action == UI_POWER_OFF) {
         if (!ui_sys_confirm("Shut Down", "Are you sure you want to shut down?",
                             "Shut Down", "Cancel")) {
             desk_redraw_now();
@@ -625,6 +644,57 @@ static void panel_request_power(int action)
         }
         crisp_poweroff();
     }
+}
+
+static void power_continue(void)
+{
+    ui_win_info_t wins[16];
+    int n, i;
+
+    if (g_power_action < 0)
+        return;
+    n = ui_session_list(wins, 16);
+    if (n < 0)
+        n = 0;
+    for (i = 0; i < n; i++) {
+        if (!(wins[i].state_flags & UI_WINFO_UNSAVED))
+            continue;
+        if (power_was_handled(wins[i].id))
+            continue;
+        if (g_power_handled_n < 16)
+            g_power_handled[g_power_handled_n++] = wins[i].id;
+        if (ui_win_power_notify(wins[i].id, g_power_action) == 0) {
+            g_power_win = wins[i].id;
+            return;
+        }
+    }
+    power_finish();
+}
+
+static void panel_request_power(int action)
+{
+    panel_close();
+    power_reset();
+    g_power_action = action;
+    power_continue();
+}
+
+int panel_power_event(const ui_event_t *ev)
+{
+    if (!ev || ev->type != UI_EV_POWER_RESULT)
+        return 0;
+    if (g_power_action < 0)
+        return 1;
+    if (g_power_win && ev->win != g_power_win)
+        return 1;
+    g_power_win = 0;
+    if (ev->key == UI_POWER_CANCEL) {
+        power_reset();
+        desk_redraw_now();
+        return 1;
+    }
+    power_continue();
+    return 1;
 }
 
 /* ---- Drawing ---- */
@@ -945,8 +1015,7 @@ void panel_event(const ui_event_t *ev)
         }
         footer_rects(&c, &quit_r, &reboot_r, &power_r);
         if (gfx_rect_contains(&quit_r, ev->x, ev->y)) {
-            panel_close();
-            g_quit = 1;
+            panel_request_power(UI_POWER_QUIT);
             return;
         }
         if (gfx_rect_contains(&reboot_r, ev->x, ev->y)) {

@@ -86,6 +86,7 @@ extern ui_perf_t g_ui_perf;
 int      ui_perf_get(ui_perf_t *out);
 int      ui_win_set_unsaved(int win, int unsaved);
 int      ui_win_power_notify(int win, int action);
+int      ui_win_power_reply(int win, int result);
 int      ui_win_minimize(int win, int minimized);
 int      ui_win_maximize(int win, int maximized);
 int      ui_win_fullscreen(int win, int fullscreen);

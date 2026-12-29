@@ -350,7 +350,8 @@ int main(int argc, char **argv)
             continue;
         }
         if (ev.type == UI_EV_POWER_REQ) {
-            ui_doc_handle_power(&g_doc, ev.key);
+            int proceed = ui_doc_handle_power(&g_doc, ev.key);
+            ui_win_power_reply(g_win, proceed ? UI_POWER_PROCEED : UI_POWER_CANCEL);
             draw();
             continue;
         }

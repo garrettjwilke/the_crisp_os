@@ -1701,6 +1701,11 @@ int ui_win_power_notify(int win, int action)
     return (int)api_call2(API_UI_WIN_POWER_NOTIFY, (uint32_t)win, (uint32_t)action);
 }
 
+int ui_win_power_reply(int win, int result)
+{
+    return (int)api_call2(API_UI_WIN_POWER_REPLY, (uint32_t)win, (uint32_t)result);
+}
+
 int ui_toast(const char *title, const char *msg)
 {
     return (int)api_call2(API_UI_TOAST, (uint32_t)(uintptr_t)title,

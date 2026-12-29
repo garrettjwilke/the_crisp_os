@@ -80,6 +80,7 @@ void panel_toggle(void);
 void panel_draw(void);
 void panel_event(const ui_event_t *ev);
 void panel_refresh(void);
+int  panel_power_event(const ui_event_t *ev);
 
 void desk_launch_path(const char *path, const char *name);
 void desk_redraw_now(void);

@@ -804,12 +804,15 @@ int ui_doc_handle_power(ui_doc_t *doc, uint16_t power_action)
 
     if (!doc || !doc->dirty)
         return 1;
-    act = (power_action == UI_POWER_REBOOT) ? "rebooting" : "shutting down";
+    if (power_action == UI_POWER_REBOOT)
+        act = "rebooting";
+    else if (power_action == UI_POWER_QUIT)
+        act = "quitting the desktop";
+    else
+        act = "shutting down";
     rc = ui_confirm_save(ui_doc_name(doc), act);
-    if (rc == UI_SAVE_DISCARD) {
-        ui_doc_set_dirty(doc, 0);
+    if (rc == UI_SAVE_DISCARD)
         return 1;
-    }
     if (rc == UI_SAVE_YES && doc->save_fn)
         return doc->save_fn(doc->save_ctx) == 0 ? 1 : 0;
     return 0;
