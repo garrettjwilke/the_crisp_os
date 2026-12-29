@@ -4,6 +4,7 @@
 #include "gui.h"
 #include "ui_theme.h"
 #include "kstring.h"
+#include "widget_scroll.h"
 
 static int pt_in(const gfx_rect_t *r, int x, int y)
 {
@@ -118,6 +119,7 @@ void ui_w_sidebar_draw(const gfx_rect_t *r, ui_sidebar_t *sb)
     sb->sb.viewport = inner.h / rh;
     if (sb->sb.viewport < 1) sb->sb.viewport = 1;
     if (sb->sb.step <= 0) sb->sb.step = 1;
+    ui_w_scroll_draw_sync(&sb->wscroll, &sb->sb);
 
     if (inner.w > 0 && inner.h > 0 && gfx_push_clip(&inner) == 0) {
         y = inner.y;
@@ -328,19 +330,33 @@ static void sidebar_fast_redraw(uint16_t win, const gfx_rect_t *r, ui_sidebar_t 
     ui_win_end_draw();
 }
 
+static int sidebar_event_ad(const gfx_rect_t *r, void *obj, const ui_event_t *ev)
+{
+    return sidebar_event_impl(r, (ui_sidebar_t *)obj, ev);
+}
+
+static void sidebar_redraw_ad(uint16_t win, const gfx_rect_t *r, void *obj,
+                              int32_t old_pos, int16_t old_sel)
+{
+    sidebar_fast_redraw(win, r, (ui_sidebar_t *)obj, old_pos, old_sel);
+}
+
 int ui_w_sidebar_event(const gfx_rect_t *r, ui_sidebar_t *sb, const ui_event_t *ev)
 {
-    int32_t old_pos = sb ? sb->sb.pos : 0;
-    int16_t old_sel = sb ? sb->selected : -1;
-    int rc = sidebar_event_impl(r, sb, ev);
-
-    if (rc && ev) {
-        if (rc == UI_SIDEBAR_EV_TOGGLE)
-            ui_win_invalidate((int)ev->win, r);
-        else
-            sidebar_fast_redraw(ev->win, r, sb, old_pos, old_sel);
-    }
-    return rc;
+    gfx_rect_t sbr;
+    int top_y;
+    if (!r || !sb || !ev)
+        return 0;
+    top_y = r->y;
+    if (sb->flags & UI_W_COLLAPSIBLE)
+        top_y = r->y + SB_HDR_H + 1;
+    sbr.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sbr.y = (int16_t)top_y;
+    sbr.w = UI_SCROLLBAR_W;
+    sbr.h = (int16_t)(r->y + r->h - top_y);
+    return ui_w_scroll_filter(&sb->wscroll, &sb->sb, r, &sbr, ev,
+                              sb, sb->selected, 0,
+                              sidebar_event_ad, sidebar_redraw_ad);
 }
 
 /* ---- Tabs ---- */

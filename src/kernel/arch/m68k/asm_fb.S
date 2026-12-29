@@ -1479,7 +1479,20 @@ fcpy_mid_go:
 	beq.s	fcpy_do_tail
 fcpy_mid_even:
 	move.l	%d2,%d0
-	lsr.l	#2,%d0
+	lsr.l	#2,%d0			| total aligned longwords
+	beq.s	fcpy_mid_rem
+	move.l	%d0,%d1
+	lsr.l	#2,%d1			| groups of four longwords (16 bytes)
+	beq.s	fcpy_mid_rem_longs
+	subq.w	#1,%d1
+fcpy_mid_16:
+	move.l	(%a1)+,(%a0)+
+	move.l	(%a1)+,(%a0)+
+	move.l	(%a1)+,(%a0)+
+	move.l	(%a1)+,(%a0)+
+	dbra	%d1,fcpy_mid_16
+fcpy_mid_rem_longs:
+	andi.w	#3,%d0
 	beq.s	fcpy_mid_rem
 	subq.w	#1,%d0
 fcpy_mid_long:

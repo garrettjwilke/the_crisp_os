@@ -810,6 +810,10 @@ size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.
 audit:
 	python3 scripts/app-audit.py --top 20 --flags
 
+# Enforce the shared scroll controller instead of per-app scroll loops.
+draw-audit:
+	python3 scripts/draw-audit.py
+
 disasm: $(KERNEL_ELF)
 	$(OBJDUMP) -d -S $(KERNEL_ELF) | less
 

@@ -129,3 +129,140 @@ fixed libcrisp overhead that affects most GUI apps.
    cost idle CPU and responsiveness.
 6. SIMD-style ASM is not the lever for launch speed here; bytes loaded, zeroed,
    reread, and syscalls are.
+
+# Unified fast drawing and scrolling plan
+
+Fast drawing currently depends on which app or widget owns the scroll path. The
+browser has deferred rapid scrolling plus 68k strip scrolling. Ebook content
+copies that path, while its TOC uses the immediately repainting sidebar widget.
+Standard lists, tables, text views, sidebars and window overflow scrolling each
+have their own immediate paths. All Apps uses generic window overflow and
+repaints every item, including offscreen items. Ebook dark mode also falls back
+to a clean repaint because it inverts the finished viewport.
+
+The goal is one input-to-paint pipeline for the desktop and every app.
+
+```text
+input / wheel / thumb / keys
+              |
+      shared scroll controller
+       target offset + committed offset
+          | preview             | commit once
+   scrollbar / overlays     app paints visible content
+                                  |
+                     damage-aware compositor
+                                  |
+                    batched 1-bit primitives
+                                  |
+                       optimized 68k kernels
+```
+
+## Shared scrolling rules
+
+- A single deliberate click, wheel notch, page key or keyboard step updates
+  content immediately, using a strip shift when the movement is small.
+- Rapid input, held arrow repeat and scrollbar-thumb dragging enter preview
+  mode. Only the scrollbar and overlays reflect the target position. Content
+  layout and pixels do not move yet.
+- Releasing the thumb or the idle settle timer commits once. A short movement
+  uses a strip shift. A large jump repaints only the visible region from cached
+  layout.
+- Each scrollable region owns an independent offset. Nested regions route input
+  to the innermost surface under the pointer and do not scroll their parent at
+  a boundary.
+- Timing, thresholds, repeat behavior and commit rules live in the shared
+  controller. Apps may provide content geometry and painting, but not their
+  own scroll policy.
+
+## Drawing model
+
+1. **Damage-aware scroll transactions.** The toolkit shifts only currently
+   visible, unoccluded pixels and reports the exposed pieces as damage. Overlapping
+   windows, shadows, tooltips and dock chrome are restored without requiring a
+   full-window clean repaint. Apps paint only the clipped damage.
+2. **Cached geometry and visible-only painting.** Lists, tables, text views,
+   sidebars and All Apps cache row/item geometry and visit only visible rows.
+   Scrolling never reruns directory scans, label measurement, layout or icon
+   lookup.
+3. **Bounded primitive batches.** A paint pass can batch drawing primitives and
+   replay them once in the kernel under a single lock. The kernel clips the batch
+   to the update region. Avoid background fills followed by opaque glyph, icon
+   or text-background fills that cover the same pixels.
+4. **Themes are paint styles.** Dark mode must not require a final full-viewport
+   inversion that defeats strip scrolling. Paint glyphs and backgrounds in the
+   selected palette directly.
+5. No full-screen backbuffer or heavy compositor by default. On a 7.83 MHz
+   68000, the extra copies can cost more than direct damage-based drawing.
+
+## 68k assembly
+
+Assembly runs after redundant work is removed. Measure each kernel on 68000 and
+68020 configurations, then optimize only the hot paths:
+
+- aligned vertical strip moves;
+- horizontal shifts without snapshot-plus-BitBlt per row;
+- opaque and inverted glyph blits;
+- clears, fills and inversion restricted to damaged spans.
+
+Keep 68000 and 68020 variants where they differ usefully. Layout, hit testing,
+scroll policy and change detection stay in C.
+
+## Rollout
+
+1. **Measure first.** Add counters for pixels painted, strip moves, full repaints,
+   commits per gesture, layout passes and kernel drawing calls. Exercise the same
+   gestures on 68000 and 68020 builds.
+2. **Build the shared scroll controller and paint transaction API.** Validate
+   long lists, sidebars, overlays, resizing, both axes and both themes in GUI Lab.
+3. **Move standard controls onto it.** List, table, text view, sidebar and window
+   overflow improve every app using those controls at once.
+4. **Fix the visible outliers.** Virtualize All Apps on the shared controller.
+   Use one controller for ebook TOC and chapter content, with direct theme-aware
+   painting. Move the browser's bespoke scroll code onto the shared path while
+   preserving its behavior.
+5. **Migrate remaining custom surfaces.** Files, Settings, Wiki, editor, terminal,
+   dialogs and the desktop. Remove per-app deferred-scroll helpers and policy
+   duplication when unused.
+6. **Optimize ASM kernels where counters show the remaining cost.**
+
+## Acceptance
+
+- During a thumb drag or rapid input sequence: zero content paints, zero layout
+  passes, responsive scrollbar preview, and exactly one commit after settle.
+- A small deliberate scroll uses a strip move and paints only the exposed strip.
+  A large commit paints only the visible clipped region.
+- Every scrollable surface—including ebook TOC, ebook content, browser, standard
+  controls, dialogs and All Apps—follows the same policy.
+- Overlapping windows and chrome do not force a clean full-window repaint when
+  the exposed pieces can be shifted.
+- Dark mode and both display sizes retain the fast paths.
+- Audit checks reject new scroll handlers that perform full-window redraws or
+  implement separate timing rules.
+- `make`, `make debug`, GUI Lab checks, headless emulator tests and the release
+  benchmarks pass with recorded before/after counters.
+
+## Implementation status
+
+- [x] Shared `ui_scroll_view_t` controller in libcrisp: rapid-input coalescing,
+  drag preview, arrow-hold repeat, settle timer, strip/full commit split, wheel
+  input, logical-unit support for line/row scrollbars, and a redraw fallback.
+- [x] Browser, ebook chapter content, ebook TOC, wiki articles, All Apps, Files
+  icon grid, Files sidebar/table, desktop list widgets and GUI Lab document /
+  font / rich-text windows use the shared path. The old per-app deferred helper
+  and app-side strip loops are gone.
+- [x] Retained-lite list/table/sidebar/textview widgets share a kernel-side
+  filter with the same rules, including independent per-widget timer IDs.
+- [x] Ebook dark mode now strip-scrolls and inverts only the repainted band.
+- [x] All Apps is a real scroll view that paints only visible cells and no
+  longer uses generic window-overflow repainting.
+- [x] `fb_copy_rect_asm` copies 16-byte groups before its longword/byte tails.
+- [x] `make draw-audit` rejects app-local deferred state machines, raw scrollbar
+  handling, app strip loops and generic window overflow in new code.
+- [ ] Primitive command batching was not added. The controller removes the
+  repeated paints first; batching needs a separate display-list ABI.
+- [ ] Cycle/pixel counters and before/after hardware benchmarks were not added;
+  verification is currently compile, static audit, initial GUI launch checks
+  and shell/emulator regression checks.
+- [ ] Partially obscured windows still take the safe one-shot full redraw at
+  commit. They no longer repaint during the drag/rapid preview, but per-piece
+  scrolling through arbitrary window overlap needs compositor work.

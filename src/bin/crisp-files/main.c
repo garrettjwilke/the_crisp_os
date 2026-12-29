@@ -92,6 +92,7 @@ typedef struct {
     int16_t sb_drag_x0;
     int16_t sb_drag_y0;
     ui_scrollbar_t list_sb;
+    ui_scroll_view_t list_view;
     ui_breadcrumb_t bc;
     const char *bc_parts[UI_CRUMB_MAX];
     char bc_store[UI_CRUMB_MAX][256];
@@ -175,6 +176,9 @@ static void go_place(int idx);
 static void refresh_menus(void);
 static void publish_panel_opts(void);
 static void draw(void);
+static void files_list_paint(void *ctx, const gfx_rect_t *clip, int32_t pos);
+static void files_list_chrome(void *ctx, int preview);
+static void files_list_redraw(void *ctx);
 
 enum {
     CMD_OPEN = 1,
@@ -1035,9 +1039,89 @@ static void sync_scroll(const gfx_rect_t *list)
     g_list_sb.content = content;
     g_list_sb.viewport = rows;
     g_list_sb.step = 1;
+    if (g_icon_view && W->list_view.pending) {
+        if (g_list_sb.pos < 0)
+            g_list_sb.pos = 0;
+        if (g_list_sb.pos > content - rows)
+            g_list_sb.pos = content > rows ? content - rows : 0;
+        return;
+    }
     g_list_sb.pos = g_icon_view ? (g_top / cols) : g_top;
     if (g_list_sb.pos < 0)
         g_list_sb.pos = 0;
+}
+
+static void files_list_geom(const gfx_rect_t *list, const gfx_rect_t *sb)
+{
+    ui_scroll_view_set_geometry(&W->list_view, list, sb);
+    ui_scroll_view_set_unit(&W->list_view, g_icon_view ? ICON_CELL_H : 18);
+}
+
+static void files_list_paint(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t view = W->list_view.view_r;
+    int cols = icon_cols(&view);
+    int row0, row1, r, c;
+    (void)ctx;
+
+    if (!g_icon_view || clip->w <= 0 || clip->h <= 0)
+        return;
+    g_top = (int)pos * cols;
+    row0 = ((int)clip->y - (int)view.y) / ICON_CELL_H;
+    row1 = ((int)clip->y + (int)clip->h - (int)view.y + ICON_CELL_H - 1) /
+           ICON_CELL_H;
+    if (row0 < 0)
+        row0 = 0;
+    if (row1 > vis_rows(&view))
+        row1 = vis_rows(&view);
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+    for (r = row0; r < row1; r++) {
+        int base = ((int)pos + r) * cols;
+        int y = view.y + r * ICON_CELL_H;
+        for (c = 0; c < cols; c++) {
+            int ri = base + c;
+            int cx, sel;
+            gfx_rect_t ir;
+            if (ri < 0 || ri >= g_nents)
+                break;
+            cx = view.x + c * ICON_CELL_W + ICON_CELL_W / 2;
+            sel = g_sel_map[ri] != 0;
+            gfx_draw_icon_size(cx - 16, y + 2, icon_for(&g_ents[ri]),
+                               GFX_ICON_LARGE);
+            if (sel) {
+                ir.x = (int16_t)(cx - 16);
+                ir.y = (int16_t)(y + 2);
+                ir.w = 32;
+                ir.h = 32;
+                gfx_invert_rect(&ir);
+            }
+            gfx_draw_icon_label(cx, y + 36, g_ents[ri].icon_label, sel);
+        }
+    }
+    gfx_pop_clip();
+}
+
+static void files_list_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (W->list_view.sb_r.w > 0)
+        ui_draw_scrollbar(&W->list_view.sb_r, &g_list_sb);
+}
+
+static void files_list_redraw(void *ctx)
+{
+    gfx_rect_t c, br, bc, side, list_box, list, sb;
+    (void)ctx;
+    if (ui_win_content(g_win, &c) != 0)
+        return;
+    layout(&c, &br, &bc, &side, &list_box, &list, &sb);
+    {
+        int cols = icon_cols(&list);
+        g_top = (int)g_list_sb.pos * cols;
+    }
+    draw();
 }
 
 static int entry_rect(const gfx_rect_t *list, int idx, gfx_rect_t *out)
@@ -1155,6 +1239,12 @@ static void draw(void)
         draw_up_button(&br, g_up_pressed);
         ui_w_breadcrumb_draw(&bc, &g_bc);
         ui_w_sidebar_draw(&side, &g_sb);
+        if (g_icon_view) {
+            ui_scroll_view_cancel(&W->list_view);
+            sync_scroll(&list);
+            files_list_geom(&list, &sb);
+            ui_scroll_view_sync(&W->list_view, g_list_sb.pos);
+        }
         if (g_icon_view) {
             int cols = icon_cols(&list);
             int vis = cols * vis_rows(&list);
@@ -2162,8 +2252,10 @@ static void files_close_win(files_win_t *fw)
     int i;
     if (!fw || !fw->used)
         return;
-    if (fw->win > 0)
+    if (fw->win > 0) {
+        ui_scroll_view_cancel(&fw->list_view);
         ui_win_destroy(fw->win);
+    }
     for (i = 0; i < FILES_MAX_WINS; i++) {
         if (g_fwins[i] == fw)
             g_fwins[i] = 0;
@@ -2270,6 +2362,12 @@ static int files_open_window(const char *path, int cascade)
         ui_win_geom_apply(fw->win, "files");
     }
     ui_win_set_overflow(fw->win, UI_OVERFLOW_CLIP);
+    {
+        gfx_rect_t z = { 0, 0, 0, 0 };
+        ui_scroll_view_init(&fw->list_view, fw->win, 0x7E20, &fw->list_sb,
+                            &z, &z, files_list_paint, files_list_chrome,
+                            files_list_redraw, 0);
+    }
     ui_win_set_drop_enabled(fw->win, 1);
     ui_win_accept_drop_mime(fw->win, "text/uri-list");
     if (path && path[0])
@@ -2600,10 +2698,9 @@ int main(int argc, char **argv)
                     ui_win_invalidate(g_win, &table_r);
                     continue;
                 }
-                if (tr == 1 && (ev.type == UI_EV_MOUSE_WHEEL ||
-                                (g_table.selected == old_sel && g_table.sb.pos != old_pos))) {
-                    g_top = (int)g_table.sb.pos;
-                    ui_win_invalidate(g_win, &table_r);
+                if (tr == 1 && g_table.selected == old_sel) {
+                    if (g_table.sb.pos != old_pos)
+                        g_top = (int)g_table.sb.pos;
                     continue;
                 }
             }
@@ -2644,60 +2741,10 @@ int main(int argc, char **argv)
             continue;
         }
         sync_scroll(&list);
-        if (ev.type == UI_EV_MOUSE_WHEEL) {
-            int16_t delta = (int16_t)ev.key;
-            int cols = g_icon_view ? icon_cols(&list) : 1;
-            int rows_vis = vis_rows(&list);
-            int content = g_icon_view ? ((g_nents + cols - 1) / cols) : g_nents;
-            int max_top = content - rows_vis;
-            if (max_top < 0)
-                max_top = 0;
-            if (delta > 0)
-                g_list_sb.pos -= delta;
-            else
-                g_list_sb.pos += -delta;
-            if (g_list_sb.pos < 0)
-                g_list_sb.pos = 0;
-            if (g_list_sb.pos > max_top)
-                g_list_sb.pos = max_top;
-            g_top = g_icon_view ? g_list_sb.pos * cols : g_list_sb.pos;
-            ui_win_invalidate(g_win, &list_box);
-            ui_win_invalidate(g_win, &sb);
-            continue;
-        }
-        if (ui_scrollbar_event(&sb, &g_list_sb, &ev)) {
-            int cols = g_icon_view ? icon_cols(&list) : 1;
-            g_top = g_icon_view ? g_list_sb.pos * cols : g_list_sb.pos;
-            if (ui_win_begin_scroll(g_win) == 0) {
-                int i, y;
-                gfx_fill_rect(&list_box, GFX_PAT_WHITE);
-                gfx_push_clip(&list);
-                if (g_icon_view) {
-                    int vis = cols * vis_rows(&list);
-                    for (i = 0; i < vis && g_top + i < g_nents; i++) {
-                        int ri = g_top + i;
-                        int col = i % cols;
-                        int row = i / cols;
-                        int cx = list.x + col * ICON_CELL_W + ICON_CELL_W / 2;
-                        int sel = g_sel_map[ri] != 0;
-                        y = list.y + row * ICON_CELL_H;
-                        gfx_draw_icon_size(cx - 16, y + 2, icon_for(&g_ents[ri]), GFX_ICON_LARGE);
-                        if (sel) {
-                            gfx_rect_t ir = { (int16_t)(cx - 16), (int16_t)(y + 2), 32, 32 };
-                            gfx_invert_rect(&ir);
-                        }
-                        gfx_draw_icon_label(cx, y + 36, g_ents[ri].icon_label, sel);
-                    }
-                }
-                gfx_pop_clip();
-                gfx_frame_rect(&list_box);
-                ui_draw_scrollbar(&sb, &g_list_sb);
-                ui_win_end_draw();
-            } else {
-                ui_win_invalidate(g_win, &list_box);
-                ui_win_invalidate(g_win, &sb);
-            }
-            continue;
+        if (g_icon_view) {
+            files_list_geom(&list, &sb);
+            if (ui_scroll_view_event(&W->list_view, &ev))
+                continue;
         }
         if (ev.type == UI_EV_MOUSE_DOWN && ev.win == (uint16_t)g_win) {
             int hit;

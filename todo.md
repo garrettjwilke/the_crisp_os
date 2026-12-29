@@ -1,4 +1,5 @@
 bugs found in current implementation or new things we need:
+- [ ] themes are ugly...need to redesign them
 - [x] some windows need the ability to not be able to be resized...
 - [x] need padding for settings window
 - [x] clicking inside of an inactive window should not activate any UI in that app, it should only focus the window...this prevents unwanted clicks
@@ -15,6 +16,7 @@ bugs found in current implementation or new things we need:
 
 
 new stuff needed:
+- [ ] format disks for amiga and ibm and fat
 - [x] mouse driver...need right click and scroll wheel...wombat has both
 - [ ] boot loader
 - [ ] os and app upgrade process...needs a repo

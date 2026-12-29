@@ -8,6 +8,7 @@
 #include "crisp.h"
 #include "ui_theme.h"
 #include "kstring.h"
+#include "widget_scroll.h"
 
 static void widget_fast_redraw_checkbox(uint16_t win, const gfx_rect_t *r,
                                         const ui_checkbox_t *cb);
@@ -82,6 +83,242 @@ static void txt_select_word(const char *buf, uint16_t len, uint16_t pos,
 static int pt_in(const gfx_rect_t *r, int x, int y)
 {
     return r && x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+}
+
+/* ---- Shared deferred-scroll filter for retained-lite widgets ----------- */
+
+#define WS_RAPID_TICKS  11U   /* ~180 ms at 60 Hz */
+#define WS_SETTLE_MS    180U
+#define WS_REPEAT_MS    50U
+#define WS_HOLD_MS      260U
+
+static void ws_clamp(ui_scrollbar_t *sb)
+{
+    int32_t max_pos = sb->content - sb->viewport;
+    if (max_pos < 0) max_pos = 0;
+    if (sb->pos < 0) sb->pos = 0;
+    if (sb->pos > max_pos) sb->pos = max_pos;
+}
+
+static void ws_attach(ui_w_scroll_t *sc, ui_scrollbar_t *sb)
+{
+    static uint16_t next_id = 0x7A00u;
+    if (sc->timer_id)
+        return;
+    sc->timer_id = next_id++;
+    if (next_id > 0x7AFFu)
+        next_id = 0x7A00u;
+    sc->rendered_pos = sb->pos;
+    sb->flags |= UI_SB_DEFER;
+}
+
+static void ws_set_pending(ui_w_scroll_t *sc, ui_scrollbar_t *sb, int on)
+{
+    sc->pending = on ? 1 : 0;
+    if (on)
+        sb->flags |= UI_SB_DEFERRING;
+    else
+        sb->flags &= (uint16_t)~UI_SB_DEFERRING;
+}
+
+static void ws_preview(uint16_t win, const gfx_rect_t *sb_r, ui_scrollbar_t *sb)
+{
+    if (win && ui_win_begin_scroll((int)win) == 0) {
+        ui_draw_scrollbar(sb_r, sb);
+        ui_win_end_draw();
+    }
+}
+
+static void ws_render(ui_w_scroll_t *sc, ui_scrollbar_t *sb, uint16_t win,
+                      const gfx_rect_t *r, void *obj, int16_t old_sel,
+                      ui_w_scroll_redraw_fn redraw_fn)
+{
+    ws_set_pending(sc, sb, 0);
+    sc->holding = 0;
+    if (redraw_fn)
+        redraw_fn(win, r, obj, sc->rendered_pos, old_sel);
+    sc->rendered_pos = sb->pos;
+}
+
+static void ws_cancel_to_rendered(ui_w_scroll_t *sc, ui_scrollbar_t *sb,
+                                  uint16_t win)
+{
+    if (sc->pending || sc->holding)
+        ui_timer_cancel((int)win, sc->timer_id);
+    ws_set_pending(sc, sb, 0);
+    sc->holding = 0;
+    sb->drag_part = 0;
+    sb->pos = sc->rendered_pos;
+}
+
+void ui_w_scroll_draw_sync(ui_w_scroll_t *sc, ui_scrollbar_t *sb)
+{
+    if (!sc || !sb || !sc->timer_id)
+        return;
+    sc->pending = 0;
+    sc->holding = 0;
+    sc->rendered_pos = sb->pos;
+    sb->flags &= (uint16_t)~UI_SB_DEFERRING;
+}
+
+static int ws_suppressed(int rc, uint16_t mask)
+{
+    return rc > 0 && rc < 16 && (mask & (1U << rc)) != 0;
+}
+
+int ui_w_scroll_filter(ui_w_scroll_t *sc, ui_scrollbar_t *sb,
+                       const gfx_rect_t *r, const gfx_rect_t *sb_r,
+                       const ui_event_t *ev, void *obj, int16_t old_sel,
+                       uint16_t no_redraw_mask,
+                       ui_w_scroll_event_fn event_fn,
+                       ui_w_scroll_redraw_fn redraw_fn)
+{
+    uint32_t now;
+    int rc;
+    uint8_t was_drag;
+
+    if (!sc || !sb || !r || !sb_r || !ev || !event_fn)
+        return 0;
+    ws_attach(sc, sb);
+    if (!sc->pending)
+        sc->rendered_pos = sb->pos;
+
+    if (ev->type == UI_EV_TIMER && ev->key == sc->timer_id) {
+        if (sb->drag_part == 1 || sb->drag_part == 2) {
+            int32_t step = sb->step > 0 ? sb->step : 1;
+            int32_t old_pos = sb->pos;
+            sb->pos += (sb->drag_part == 1) ? -step : step;
+            ws_clamp(sb);
+            sc->holding = 1;
+            sc->last_tick = via_get_ticks();
+            if (sb->pos != old_pos) {
+                ws_set_pending(sc, sb, 1);
+                ui_timer_set((int)ev->win, sc->timer_id, WS_REPEAT_MS);
+                ws_preview(ev->win, sb_r, sb);
+            }
+            return 1;
+        }
+        sc->holding = 0;
+        if (sc->pending) {
+            ws_set_pending(sc, sb, 0);
+            if (sb->pos != sc->rendered_pos)
+                ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+            else
+                ws_preview(ev->win, sb_r, sb);
+        }
+        return 1;
+    }
+
+    if (ev->type == UI_EV_MOUSE_MOVE && sb->drag_part == 3) {
+        sc->last_tick = via_get_ticks();
+        if (event_fn(r, obj, ev)) {
+            ws_set_pending(sc, sb, 1);
+            ws_preview(ev->win, sb_r, sb);
+        }
+        return 1;
+    }
+
+    if (ev->type == UI_EV_MOUSE_UP) {
+        was_drag = sb->drag_part;
+        if (!was_drag) {
+            rc = event_fn(r, obj, ev);
+            if (rc && !ws_suppressed(rc, no_redraw_mask)) {
+                ws_set_pending(sc, sb, 0);
+                ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+            }
+            return rc;
+        }
+        event_fn(r, obj, ev);
+        sc->holding = 0;
+        ui_timer_cancel((int)ev->win, sc->timer_id);
+        if (sc->pending || sb->pos != sc->rendered_pos)
+            ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+        else
+            ws_preview(ev->win, sb_r, sb);
+        return 1;
+    }
+
+    if (ev->type == UI_EV_MOUSE_DOWN) {
+        if (sc->pending && !pt_in(sb_r, ev->x, ev->y)) {
+            ws_cancel_to_rendered(sc, sb, ev->win);
+            ws_preview(ev->win, sb_r, sb);
+        }
+        rc = event_fn(r, obj, ev);
+        if (!rc)
+            return 0;
+        if (ws_suppressed(rc, no_redraw_mask))
+            return rc;
+        now = via_get_ticks();
+        if (sb->drag_part == 3) {
+            sc->last_tick = now;
+            ws_set_pending(sc, sb, 1);
+            ws_preview(ev->win, sb_r, sb);
+            return 1;
+        }
+        if (sb->drag_part == 1 || sb->drag_part == 2) {
+            int rapid = sc->pending ||
+                        (sc->last_tick != 0 &&
+                         (now - sc->last_tick) <= WS_RAPID_TICKS);
+            sc->holding = 1;
+            sc->last_tick = now;
+            ui_timer_set((int)ev->win, sc->timer_id, WS_HOLD_MS);
+            if (rapid) {
+                ws_set_pending(sc, sb, 1);
+                ws_preview(ev->win, sb_r, sb);
+            } else {
+                ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+            }
+            return 1;
+        }
+        if (sb->pos != sc->rendered_pos) {
+            int rapid = sc->pending ||
+                        (sc->last_tick != 0 &&
+                         (now - sc->last_tick) <= WS_RAPID_TICKS);
+            sc->last_tick = now;
+            if (rapid) {
+                ws_set_pending(sc, sb, 1);
+                ui_timer_set((int)ev->win, sc->timer_id, WS_SETTLE_MS);
+                ws_preview(ev->win, sb_r, sb);
+            } else {
+                ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+            }
+            return 1;
+        }
+        ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+        return 1;
+    }
+
+    if (ev->type == UI_EV_MOUSE_WHEEL) {
+        rc = event_fn(r, obj, ev);
+        if (!rc)
+            return 0;
+        now = via_get_ticks();
+        if (sc->pending ||
+            (sc->last_tick != 0 &&
+             (now - sc->last_tick) <= WS_RAPID_TICKS)) {
+            sc->last_tick = now;
+            ws_set_pending(sc, sb, 1);
+            ui_timer_set((int)ev->win, sc->timer_id, WS_SETTLE_MS);
+            ws_preview(ev->win, sb_r, sb);
+        } else {
+            sc->last_tick = now;
+            ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+        }
+        return 1;
+    }
+
+    /* Any deliberate non-scroll action acts on visible content, not on a
+     * deferred preview target. */
+    if (sc->pending && ev->type == UI_EV_KEY) {
+        ws_cancel_to_rendered(sc, sb, ev->win);
+        ws_preview(ev->win, sb_r, sb);
+    }
+    rc = event_fn(r, obj, ev);
+    if (rc && !ws_suppressed(rc, no_redraw_mask)) {
+        ws_set_pending(sc, sb, 0);
+        ws_render(sc, sb, ev->win, r, obj, old_sel, redraw_fn);
+    }
+    return rc;
 }
 
 static int body_font_h(void)
@@ -776,6 +1013,7 @@ void ui_w_list_draw(const gfx_rect_t *r, ui_list_t *list)
     if (!r || !list || r->w < UI_SCROLLBAR_W + 8 || r->h < 18)
         return;
     list_geom(r, list, &box_r, &sb_r, &rh);
+    ui_w_scroll_draw_sync(&list->wscroll, &list->sb);
 
     gfx_box(box_r.x, box_r.y, box_r.w, box_r.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
     inner.x = (int16_t)(box_r.x + 2);
@@ -908,15 +1146,27 @@ static void widget_fast_redraw_list(uint16_t win, const gfx_rect_t *r, ui_list_t
     ui_win_end_draw();
 }
 
+static int list_event_ad(const gfx_rect_t *r, void *obj, const ui_event_t *ev)
+{
+    return list_event_impl(r, (ui_list_t *)obj, ev);
+}
+
+static void list_redraw_ad(uint16_t win, const gfx_rect_t *r, void *obj,
+                           int32_t old_pos, int16_t old_sel)
+{
+    widget_fast_redraw_list(win, r, (ui_list_t *)obj, old_pos, old_sel);
+}
+
 int ui_w_list_event(const gfx_rect_t *r, ui_list_t *list, const ui_event_t *ev)
 {
-    int32_t old_pos = list ? list->sb.pos : 0;
-    int16_t old_sel = list ? list->selected : -1;
-    int rc = list_event_impl(r, list, ev);
-
-    if (rc && ev)
-        widget_fast_redraw_list(ev->win, r, list, old_pos, old_sel);
-    return rc;
+    gfx_rect_t box_r, sb_r;
+    int rh;
+    if (!r || !list || !ev)
+        return 0;
+    list_geom(r, list, &box_r, &sb_r, &rh);
+    return ui_w_scroll_filter(&list->wscroll, &list->sb, r, &sb_r, ev,
+                              list, list->selected, 0,
+                              list_event_ad, list_redraw_ad);
 }
 
 /* ---- Progress Bar ---- */
@@ -1363,6 +1613,7 @@ void ui_w_textview_draw(const gfx_rect_t *r, ui_textview_t *tv)
     tv->sb.viewport = inner.h / lh;
     if (tv->sb.viewport < 1) tv->sb.viewport = 1;
     if (tv->sb.step <= 0) tv->sb.step = 1;
+    ui_w_scroll_draw_sync(&tv->wscroll, &tv->sb);
     tv->scroll_y = tv->sb.pos * lh;
 
     a = tv->sel;
@@ -1705,13 +1956,32 @@ static int textview_event_impl(const gfx_rect_t *r, ui_textview_t *tv, const ui_
     }
 }
 
+static int textview_event_ad(const gfx_rect_t *r, void *obj,
+                             const ui_event_t *ev)
+{
+    return textview_event_impl(r, (ui_textview_t *)obj, ev);
+}
+
+static void textview_redraw_ad(uint16_t win, const gfx_rect_t *r, void *obj,
+                               int32_t old_pos, int16_t old_sel)
+{
+    (void)old_pos;
+    (void)old_sel;
+    widget_fast_redraw_view(win, r, (ui_textview_t *)obj);
+}
+
 int ui_w_textview_event(const gfx_rect_t *r, ui_textview_t *tv, const ui_event_t *ev)
 {
-    int rc = textview_event_impl(r, tv, ev);
-
-    if (rc && ev)
-        widget_fast_redraw_view(ev->win, r, tv);
-    return rc;
+    gfx_rect_t sb_r;
+    if (!r || !tv || !ev)
+        return 0;
+    sb_r.x = (int16_t)(r->x + r->w - UI_SCROLLBAR_W);
+    sb_r.y = r->y;
+    sb_r.w = UI_SCROLLBAR_W;
+    sb_r.h = r->h;
+    return ui_w_scroll_filter(&tv->wscroll, &tv->sb, r, &sb_r, ev,
+                              tv, (int16_t)tv->cursor, 0,
+                              textview_event_ad, textview_redraw_ad);
 }
 
 /* ---- Table ---- */
@@ -1934,6 +2204,7 @@ void ui_w_table_draw(const gfx_rect_t *r, ui_table_t *tb)
     if (cols < 1) cols = 1;
     if (cols > UI_TABLE_COLS_MAX) cols = UI_TABLE_COLS_MAX;
     table_col_widths(&box, tb, cols, ws);
+    ui_w_scroll_draw_sync(&tb->wscroll, &tb->sb);
     sortable = (tb->flags & UI_W_SORTABLE) != 0;
 
     gfx_box(box.x, box.y, box.w, box.h, GFX_BOX_FRAME, GFX_PAT_WHITE);
@@ -2154,17 +2425,29 @@ static void widget_fast_redraw_table(uint16_t win, const gfx_rect_t *r, ui_table
     ui_win_end_draw();
 }
 
+static int table_event_ad(const gfx_rect_t *r, void *obj, const ui_event_t *ev)
+{
+    return table_event_impl(r, (ui_table_t *)obj, ev);
+}
+
+static void table_redraw_ad(uint16_t win, const gfx_rect_t *r, void *obj,
+                            int32_t old_pos, int16_t old_sel)
+{
+    widget_fast_redraw_table(win, r, (ui_table_t *)obj, old_pos, old_sel);
+}
+
 int ui_w_table_event(const gfx_rect_t *r, ui_table_t *tb, const ui_event_t *ev)
 {
-    int32_t old_pos = tb ? tb->sb.pos : 0;
-    int16_t old_sel = tb ? tb->selected : -1;
-    int rc = table_event_impl(r, tb, ev);
-
-    if (rc == UI_TABLE_EV_RESIZING || rc == UI_TABLE_EV_HEADER)
-        return rc;
-    if (rc && ev)
-        widget_fast_redraw_table(ev->win, r, tb, old_pos, old_sel);
-    return rc;
+    gfx_rect_t box_r, sb_r;
+    int rh, hh;
+    if (!r || !tb || !ev)
+        return 0;
+    table_geom(r, tb, &box_r, &sb_r, &rh, &hh);
+    return ui_w_scroll_filter(&tb->wscroll, &tb->sb, r, &sb_r, ev,
+                              tb, tb->selected,
+                              (uint16_t)((1U << UI_TABLE_EV_RESIZING) |
+                                         (1U << UI_TABLE_EV_HEADER)),
+                              table_event_ad, table_redraw_ad);
 }
 
 /* ---- Terminal (VT100 cell grid, Terminus 8x14) ---- */

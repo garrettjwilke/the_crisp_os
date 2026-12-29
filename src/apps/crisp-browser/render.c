@@ -174,6 +174,8 @@ void render_compute_layout(void)
 
     g_br.lay.vscroll_r = gfx_rect_split_right(&rem, sbw, 0);
     g_br.lay.view_r = rem;
+    ui_scroll_view_set_geometry(&g_br.vscroll_view, &g_br.lay.view_r,
+                                &g_br.lay.vscroll_r);
 }
 
 int render_vis_rows(void)
@@ -201,7 +203,7 @@ void render_sync_scrollbar(void)
     if (g_br.top_line > max_top)
         g_br.top_line = max_top;
 
-    if (!g_br.vscroll_defer.pending)
+    if (!g_br.vscroll_view.pending)
         g_br.vscroll.pos = g_br.top_line;
     g_br.vscroll.content = g_br.page->nlines > 0 ? g_br.page->nlines : 1;
     g_br.vscroll.viewport = vis;
@@ -781,9 +783,9 @@ static void draw_all_inner(void)
     draw_sidebar_inner();
 
     /* Page viewport & scrollbar */
-    ui_scroll_defer_cancel(&g_br.vscroll_defer);
+    render_scroll_view_cancel();
     render_sync_scrollbar();
-    ui_scroll_defer_sync(&g_br.vscroll_defer, g_br.top_line);
+    render_scroll_view_sync();
     render_draw_rows(0, render_vis_rows());
     ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
 
@@ -905,6 +907,60 @@ void render_draw_ctrl(int ci)
     }
 }
 
+/* Shared scroll view callbacks. The controller supplies the clip and offset. */
+static void render_scroll_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    int r0, r1;
+    (void)ctx;
+
+    g_br.top_line = (int)pos;
+    render_sync_scrollbar();
+    r0 = ((int)clip->y - (int)g_br.lay.view_r.y) / g_br.fh;
+    r1 = ((int)clip->y + (int)clip->h - (int)g_br.lay.view_r.y +
+          g_br.fh - 1) / g_br.fh;
+    if (r0 < 0) r0 = 0;
+    if (r1 > render_vis_rows()) r1 = render_vis_rows();
+    if (r1 <= r0)
+        return;
+    gfx_push_clip(clip);
+    render_draw_rows(r0, r1);
+    gfx_pop_clip();
+}
+
+static void render_scroll_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
+}
+
+static void render_scroll_redraw(void *ctx)
+{
+    (void)ctx;
+    g_br.top_line = (int)g_br.vscroll.pos;
+    render_draw_all();
+}
+
+void render_scroll_view_init(void)
+{
+    gfx_rect_t z = { 0, 0, 0, 0 };
+    ui_scroll_view_init(&g_br.vscroll_view, g_br.win, 0x7F02,
+                        &g_br.vscroll, &z, &z,
+                        render_scroll_content, render_scroll_chrome,
+                        render_scroll_redraw, 0);
+    ui_scroll_view_set_unit(&g_br.vscroll_view, g_br.fh);
+}
+
+void render_scroll_view_cancel(void)
+{
+    ui_scroll_view_cancel(&g_br.vscroll_view);
+}
+
+void render_scroll_view_sync(void)
+{
+    ui_scroll_view_sync(&g_br.vscroll_view, g_br.top_line);
+}
+
 /* Scrollbar-only redraw during deferred rapid scrolling */
 void render_draw_vscroll_only(void)
 {
@@ -926,44 +982,17 @@ void render_draw_sidebar(void)
     }
 }
 
-/* Fast ASM strip-only scrolling using Crisp OS's ui_win_begin_scroll + gfx_scroll_rect */
+/* All scrolling uses the shared controller's single/rapid policy. */
 void render_scroll_to(int new_top)
 {
     int vis = render_vis_rows();
     int max_top = g_br.page->nlines - vis;
-    int delta;
 
     if (max_top < 0) max_top = 0;
     if (new_top < 0) new_top = 0;
     if (new_top > max_top) new_top = max_top;
-
-    delta = new_top - g_br.top_line;
-    g_br.top_line = new_top;
     g_br.open_dropdown = -1;
-    ui_scroll_defer_sync(&g_br.vscroll_defer, new_top);
-    render_sync_scrollbar();
-    if (delta == 0) {
-        render_draw_vscroll_only();
-        return;
-    }
-
-    if (ui_win_begin_scroll(g_br.win) == 0) {
-        if (abs(delta) < vis) {
-            gfx_rect_t sc = g_br.lay.view_r;
-            sc.h = (int16_t)(vis * g_br.fh);
-            gfx_scroll_rect(&sc, 0, -delta * g_br.fh);
-            if (delta > 0)
-                render_draw_rows(vis - delta, vis);
-            else
-                render_draw_rows(0, -delta);
-        } else {
-            render_draw_rows(0, vis);
-        }
-        ui_draw_scrollbar(&g_br.lay.vscroll_r, &g_br.vscroll);
-        ui_win_end_draw();
-    } else {
-        render_draw_all();
-    }
+    ui_scroll_view_scroll(&g_br.vscroll_view, new_top);
 }
 
 /* ---- Hit testing & cursor ---- */

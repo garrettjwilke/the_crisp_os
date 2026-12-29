@@ -107,7 +107,7 @@ static rt_line_t *g_lines;
 static rt_doc_t g_doc;
 static int g_doc_built;
 static ui_scrollbar_t g_sb;
-static ui_scroll_defer_t g_sb_defer;
+static ui_scroll_view_t g_article_view;
 static int32_t g_scroll_y;
 static char g_status[80];
 static ui_statusbar_t g_st;
@@ -786,6 +786,9 @@ static void restore_session(void)
 }
 
 static void draw(void);
+static void wiki_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos);
+static void wiki_paint_chrome(void *ctx, int preview);
+static void wiki_redraw(void *ctx);
 
 static void request_redraw(void)
 {
@@ -1153,8 +1156,10 @@ static void sync_article_layout(const gfx_rect_t *body_r)
 		want_w = 24;
 	if (!g_doc_built || g_doc.layout_w != (uint16_t)want_w)
 		layout_doc(want_w);
+	ui_scroll_view_set_geometry(&g_article_view, body_r, &g_lay.sb_r);
 	g_sb.viewport = body_r->h;
 	g_sb.content = g_doc.total_h > 0 ? g_doc.total_h : 1;
+	g_sb.step = 12 * g_prefs.scroll_lines;
 	max_y = g_doc.total_h - body_r->h;
 	if (max_y < 0)
 		max_y = 0;
@@ -1162,7 +1167,8 @@ static void sync_article_layout(const gfx_rect_t *body_r)
 		g_scroll_y = max_y;
 	if (g_scroll_y < 0)
 		g_scroll_y = 0;
-	g_sb.pos = g_scroll_y;
+	if (!g_article_view.pending)
+		g_sb.pos = g_scroll_y;
 }
 
 static void draw_article_pane(const gfx_rect_t *body_r)
@@ -1239,9 +1245,9 @@ static void draw(void)
 		return;
 	}
 	if (!home) {
-		ui_scroll_defer_cancel(&g_sb_defer);
+		ui_scroll_view_cancel(&g_article_view);
 		sync_article_layout(&g_lay.body_r);
-		ui_scroll_defer_sync(&g_sb_defer, g_scroll_y);
+		ui_scroll_view_sync(&g_article_view, g_scroll_y);
 	}
 	do {
 		gfx_fill_rect(&g_lay.c, GFX_PAT_WHITE);
@@ -1284,12 +1290,34 @@ static void draw_query_fast(void)
 	}
 }
 
-static void draw_scroll_preview(const gfx_rect_t *sb_r)
+static void wiki_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
 {
-	if (sb_r->w <= 0 || ui_win_begin_scroll(g_win) != 0)
-		return;
-	ui_draw_scrollbar(sb_r, &g_sb);
-	ui_win_end_draw();
+	gfx_rect_t dc;
+	(void)ctx;
+	g_scroll_y = pos;
+	gfx_push_clip(clip);
+	gfx_fill_rect(clip, GFX_PAT_WHITE);
+	if (gfx_rect_intersect(&dc, clip, &g_article_view.view_r))
+		rt_draw(&g_doc, &dc,
+			pos + (int32_t)(dc.y - g_article_view.view_r.y));
+	if (g_prefs.dark_mode)
+		gfx_invert_rect(clip);
+	gfx_pop_clip();
+}
+
+static void wiki_paint_chrome(void *ctx, int preview)
+{
+	(void)ctx;
+	(void)preview;
+	if (g_article_view.sb_r.w > 0)
+		ui_draw_scrollbar(&g_article_view.sb_r, &g_sb);
+}
+
+static void wiki_redraw(void *ctx)
+{
+	(void)ctx;
+	g_scroll_y = g_sb.pos;
+	draw();
 }
 
 static int32_t article_page_delta(const gfx_rect_t *body_r)
@@ -1329,9 +1357,7 @@ static int article_scroll_delta(uint16_t key, int32_t page, int32_t *delta)
 static void scroll_article_to(int32_t new_y, const gfx_rect_t *body_r,
 			     const gfx_rect_t *sb_r)
 {
-	int32_t old_y = g_scroll_y;
-	int32_t dy;
-
+	(void)sb_r;
 	sync_article_layout(body_r);
 	if (new_y < 0)
 		new_y = 0;
@@ -1339,74 +1365,20 @@ static void scroll_article_to(int32_t new_y, const gfx_rect_t *body_r,
 		new_y = g_doc.total_h - body_r->h;
 	if (new_y < 0)
 		new_y = 0;
-	g_scroll_y = new_y;
-	g_sb.pos = new_y;
-	ui_scroll_defer_sync(&g_sb_defer, new_y);
-	if (new_y == old_y) {
-		draw_scroll_preview(sb_r);
-		return;
-	}
-	dy = new_y - old_y;
-	if (ui_win_begin_scroll(g_win) == 0) {
-		if (!g_prefs.dark_mode) {
-			rt_scroll(&g_doc, body_r, old_y, new_y);
-		} else if (dy >= (int32_t)body_r->h || dy <= -(int32_t)body_r->h) {
-			gfx_fill_rect(body_r, GFX_PAT_WHITE);
-			draw_article_pane(body_r);
-		} else {
-			gfx_rect_t strip;
-			int32_t strip_scroll;
-			gfx_scroll_rect(body_r, 0, (int)(-dy));
-			strip.x = body_r->x;
-			strip.w = body_r->w;
-			if (dy > 0) {
-				strip.y = (int16_t)(body_r->y + body_r->h - dy);
-				strip.h = (int16_t)dy;
-			} else {
-				strip.y = body_r->y;
-				strip.h = (int16_t)(-dy);
-			}
-			strip_scroll = new_y + (int32_t)(strip.y - body_r->y);
-			if (gfx_push_clip(&strip) == 0) {
-				gfx_fill_rect(&strip, GFX_PAT_WHITE);
-				rt_draw(&g_doc, &strip, strip_scroll);
-				gfx_invert_rect(&strip);
-				gfx_pop_clip();
-			}
-		}
-		ui_draw_scrollbar(sb_r, &g_sb);
-		ui_win_end_draw();
-	} else {
-		request_redraw();
-	}
+	ui_scroll_view_scroll(&g_article_view, new_y);
 }
 
 static void defer_article_scroll(int32_t new_y, const gfx_rect_t *body_r,
 				const gfx_rect_t *sb_r)
 {
-	int32_t max_y;
-	int sres;
-
-	sync_article_layout(body_r);
-	max_y = g_doc.total_h - body_r->h;
-	if (max_y < 0)
-		max_y = 0;
-	if (new_y < 0)
-		new_y = 0;
-	if (new_y > max_y)
-		new_y = max_y;
-
-	sres = ui_scroll_defer_notify(&g_sb_defer, &g_sb, new_y);
-	if (sres == UI_SCROLL_DEFER)
-		draw_scroll_preview(sb_r);
-	else
-		scroll_article_to(g_sb.pos, body_r, sb_r);
+	scroll_article_to(new_y, body_r, sb_r);
 }
 
 static void commit_article_scroll(const gfx_rect_t *body_r, const gfx_rect_t *sb_r)
 {
-	if (g_sb_defer.pending || g_sb.pos != g_scroll_y)
-		scroll_article_to(g_sb.pos, body_r, sb_r);
+	(void)body_r;
+	(void)sb_r;
+	ui_scroll_view_commit(&g_article_view);
 }
 
 static void activate_search(void)
@@ -1703,7 +1675,12 @@ int main(int argc, char **argv)
 	ui_win_set_menu(g_win, g_menus, 5, 0);
 	sync_menu_checks();
 	ui_win_menu_show(g_win, 1);
-	ui_scroll_defer_init(&g_sb_defer, g_win, SCROLL_TIMER, &g_sb);
+	{
+		gfx_rect_t z = { 0, 0, 0, 0 };
+		ui_scroll_view_init(&g_article_view, g_win, SCROLL_TIMER, &g_sb,
+				    &z, &z, wiki_paint_content, wiki_paint_chrome,
+				    wiki_redraw, 0);
+	}
 
 	open_arg[0] = '\0';
 	if (argc > 1 && argv[1] && argv[1][0]) {
@@ -1890,17 +1867,8 @@ int main(int argc, char **argv)
 			continue;
 		}
 
-		{
-			int sres = ui_scroll_defer_event(&g_sb_defer, &g_lay.sb_r, &g_sb, &ev);
-			if (sres == UI_SCROLL_DEFER) {
-				draw_scroll_preview(&g_lay.sb_r);
-				continue;
-			}
-			if (sres == UI_SCROLL_RENDER || sres == UI_SCROLL_COMMIT) {
-				scroll_article_to(g_sb.pos, &g_lay.body_r, &g_lay.sb_r);
-				continue;
-			}
-		}
+		if (ui_scroll_view_event(&g_article_view, &ev))
+			continue;
 
 		if (ev.type == UI_EV_MOUSE_MOVE) {
 			if (g_selecting) {
@@ -1954,7 +1922,7 @@ int main(int argc, char **argv)
 			page = article_page_delta(&g_lay.body_r);
 			if (!article_scroll_delta(ev.key, page, &delta))
 				continue;
-			next_y = (g_sb_defer.pending ? g_sb.pos : g_scroll_y) + delta;
+			next_y = (g_article_view.pending ? g_sb.pos : g_scroll_y) + delta;
 			{
 				ui_event_t next;
 				while (ui_poll_event(&next) > 0) {

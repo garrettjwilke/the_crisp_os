@@ -1694,15 +1694,22 @@ int main(int argc, char **argv)
         if (ui_win_content(g_win, &c) != 0)
             continue;
         layout(&c, &side, &page);
-        if (ui_w_sidebar_event(&side, &g_sb, &ev)) {
-            g_capturing_key = 0;
-            g_time_focus = -1;
-            g_date_dd.open = 0;
-            g_date_dd_hold = 0;
-            g_delay_dd.open = 0;
-            g_delay_dd_hold = 0;
-            ui_win_invalidate(g_win, 0);
-            continue;
+        {
+            int16_t old_sb_sel = g_sb.selected;
+            int sbev = ui_w_sidebar_event(&side, &g_sb, &ev);
+            /* A shared scroll preview/commit has already painted its region. */
+            if (sbev == 1 && g_sb.selected == old_sb_sel)
+                continue;
+            if (sbev) {
+                g_capturing_key = 0;
+                g_time_focus = -1;
+                g_date_dd.open = 0;
+                g_date_dd_hold = 0;
+                g_delay_dd.open = 0;
+                g_delay_dd_hold = 0;
+                ui_win_invalidate(g_win, 0);
+                continue;
+            }
         }
         if (g_sb.selected == PG_TIME) {
             gfx_rect_t dd;

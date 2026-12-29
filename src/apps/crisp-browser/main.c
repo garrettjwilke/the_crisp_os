@@ -1282,19 +1282,9 @@ static void handle_main_event(const ui_event_t *ev)
         }
     }
 
-    /* Deferred rapid-scroll state machine (timer + scrollbar thumb/arrow/track) */
-    {
-        int sres = ui_scroll_defer_event(&g_br.vscroll_defer, &g_br.lay.vscroll_r,
-                                         &g_br.vscroll, ev);
-        if (sres == UI_SCROLL_DEFER) {
-            render_draw_vscroll_only();
-            return;
-        }
-        if (sres == UI_SCROLL_RENDER || sres == UI_SCROLL_COMMIT) {
-            render_scroll_to((int)g_br.vscroll.pos);
-            return;
-        }
-    }
+    /* Shared scroll controller: preview during rapid input/drag, commit once. */
+    if (ui_scroll_view_event(&g_br.vscroll_view, ev))
+        return;
 
     if (ev->type == UI_EV_MENU) {
         handle_cmd((int)ev->key);
@@ -1692,7 +1682,7 @@ static void handle_main_event(const ui_event_t *ev)
     /* Page navigation keyboard shortcuts (routed through deferred rapid-scroll) */
     if (ev->type == UI_EV_KEY) {
         int vis = render_vis_rows();
-        int cur = g_br.vscroll_defer.pending ? (int)g_br.vscroll.pos : g_br.top_line;
+        int cur = g_br.vscroll_view.pending ? (int)g_br.vscroll.pos : g_br.top_line;
         int want = -1;
         if (ev->key == UI_KEY_DOWN || ev->key == 'j')
             want = cur + g_br.prefs.scroll_lines;
@@ -1713,10 +1703,7 @@ static void handle_main_event(const ui_event_t *ev)
             int max_top = g_br.page->nlines - vis;
             if (max_top < 0) max_top = 0;
             if (want > max_top) want = max_top;
-            if (ui_scroll_defer_notify(&g_br.vscroll_defer, &g_br.vscroll, want) == UI_SCROLL_DEFER)
-                render_draw_vscroll_only();
-            else
-                render_scroll_to((int)g_br.vscroll.pos);
+            render_scroll_to(want);
         }
     }
 }
@@ -1826,7 +1813,7 @@ int main(int argc, char **argv)
     ui_win_set_menu(g_br.win, g_menus, 5, 0);
     ui_win_set_overflow(g_br.win, UI_OVERFLOW_CLIP);
     ui_tooltip_init(&g_br.tip, g_br.win);
-    ui_scroll_defer_init(&g_br.vscroll_defer, g_br.win, 0x7F02, &g_br.vscroll);
+    render_scroll_view_init();
 
     {
         ui_win_info_t wi;

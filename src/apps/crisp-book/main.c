@@ -32,6 +32,7 @@
 #define RT_LINE_CAP   4096
 #define RT_PAGE_CAP   1024
 #define SCROLL_TIMER_ID 0x7F01
+#define TOC_SCROLL_TIMER_ID 0x7F06
 
 enum {
     CMD_OPEN = 1,
@@ -154,12 +155,19 @@ static int16_t     g_pages_h;
 static int32_t     g_scroll_y;
 static int32_t     g_anchor_char;
 static ui_scrollbar_t g_sb;
-static ui_scroll_defer_t g_sb_defer;
+static ui_scroll_view_t g_read_view;
+static ui_scroll_view_t g_toc_view;
 static int         g_selecting;
 static int32_t     g_sel_anchor;
 static char        g_busy[96];
 
 static void draw(void);
+static void read_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos);
+static void read_paint_chrome(void *ctx, int preview);
+static void read_redraw(void *ctx);
+static void toc_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos);
+static void toc_paint_chrome(void *ctx, int preview);
+static void toc_redraw(void *ctx);
 
 static int resolve_font_id(const char *name, int fallback)
 {
@@ -505,6 +513,24 @@ static void reader_layout(const gfx_rect_t *c, gfx_rect_t *toc_r,
     view->h = (int16_t)(rem.h - 6);
     if (view->w < 24) view->w = 24;
     if (view->h < 16) view->h = 16;
+
+    ui_scroll_view_set_geometry(&g_read_view, view, sb_r);
+    if (toc_r->w >= 24 && !(g_toc.flags & UI_W_COLLAPSED)) {
+        gfx_rect_t ti, ts;
+        int top = toc_r->y + ((g_toc.flags & UI_W_COLLAPSIBLE) ? 17 : 0);
+        ti.x = (int16_t)(toc_r->x + 2);
+        ti.y = (int16_t)(top + 2);
+        ti.w = (int16_t)(toc_r->w - g_m.scrollbar_w - 2);
+        ti.h = (int16_t)(toc_r->y + toc_r->h - top - 4);
+        ts.x = (int16_t)(toc_r->x + toc_r->w - g_m.scrollbar_w);
+        ts.y = (int16_t)top;
+        ts.w = (int16_t)g_m.scrollbar_w;
+        ts.h = (int16_t)(toc_r->y + toc_r->h - top);
+        ui_scroll_view_set_geometry(&g_toc_view, &ti, &ts);
+    } else {
+        gfx_rect_t z = { 0, 0, 0, 0 };
+        ui_scroll_view_set_geometry(&g_toc_view, &z, &z);
+    }
 }
 
 static void build_rt_doc(void)
@@ -898,7 +924,7 @@ static void sync_layout(const gfx_rect_t *view)
     }
 
     max_y = line_scroll_y(max_top);
-    if (!g_sb_defer.pending)
+    if (!g_read_view.pending)
         g_sb.pos = g_scroll_y;
     g_sb.viewport = view->h;
     g_sb.content = max_y > 0 ? (max_y + view->h) : view->h;
@@ -916,7 +942,8 @@ static void close_book(void)
 {
     if (!g_book_open)
         return;
-    ui_scroll_defer_cancel(&g_sb_defer);
+    ui_scroll_view_cancel(&g_read_view);
+    ui_scroll_view_cancel(&g_toc_view);
     save_notes();
     {
         int i;
@@ -953,7 +980,7 @@ static int load_chapter(int idx)
             busy_end();
         return -1;
     }
-    ui_scroll_defer_cancel(&g_sb_defer);
+    ui_scroll_view_cancel(&g_read_view);
     g_chapter = idx;
     g_scroll_y = 0;
     g_anchor_char = 0;
@@ -1207,7 +1234,7 @@ static void draw_status_bar(const gfx_rect_t *sr)
     gfx_fill_rect(sr, GFX_PAT_WHITE);
     gfx_hline(sr->x, sr->y, sr->w);
     if (g_book_open && g_chapter >= 0 && g_chapter < g_book.nchapters) {
-        int32_t cur_y = g_sb_defer.pending ? g_sb.pos : g_scroll_y;
+        int32_t cur_y = g_read_view.pending ? g_sb.pos : g_scroll_y;
         int cur_line = line_index_for_y(cur_y, g_sb.viewport > 0 ? g_sb.viewport : 100);
         int pg = page_for_line(cur_line) + 1;
         int np = g_npages > 0 ? g_npages : 1;
@@ -1219,6 +1246,83 @@ static void draw_status_bar(const gfx_rect_t *sr)
         if (sr->w > rw + 16)
             gfx_draw_text(sr->x + sr->w - rw - 6, sr->y + 3, right);
     }
+}
+
+/* Shared controller callbacks for chapter content and the TOC sidebar. */
+static void read_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t view = g_read_view.view_r;
+    gfx_rect_t pc = page_clip_view(&view, pos);
+    gfx_rect_t draw_clip;
+    int idx;
+    (void)ctx;
+
+    g_scroll_y = pos;
+    idx = line_index_for_y(pos, view.h);
+    g_anchor_char = (idx >= 0 && idx < (int)g_doc.line_count)
+                        ? g_doc.lines[idx].char_start : 0;
+
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+    if (gfx_rect_intersect(&draw_clip, &pc, clip))
+        rt_draw(&g_doc, &draw_clip,
+                pos + (int32_t)(draw_clip.y - view.y));
+    if (g_dark)
+        gfx_invert_rect(clip);
+    gfx_pop_clip();
+}
+
+static void read_paint_chrome(void *ctx, int preview)
+{
+    gfx_rect_t c, toc_r, view, sb_r, status_r;
+    (void)ctx;
+    (void)preview;
+    if (ui_win_content(g_win, &c) == 0) {
+        reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
+        if (sb_r.w > 0)
+            ui_draw_scrollbar(&sb_r, &g_sb);
+        draw_status_bar(&status_r);
+    }
+}
+
+static void read_redraw(void *ctx)
+{
+    int idx;
+    (void)ctx;
+    g_scroll_y = g_sb.pos;
+    idx = line_index_for_y(g_scroll_y, g_read_view.view_r.h);
+    g_anchor_char = (idx >= 0 && idx < (int)g_doc.line_count)
+                        ? g_doc.lines[idx].char_start : 0;
+    draw();
+}
+
+static void toc_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t c, toc_r, view, sb_r, status_r;
+    (void)ctx;
+    if (ui_win_content(g_win, &c) != 0)
+        return;
+    reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
+    if (toc_r.w < 24)
+        return;
+    g_toc.sb.pos = pos;
+    gfx_push_clip(clip);
+    ui_w_sidebar_draw(&toc_r, &g_toc);
+    gfx_pop_clip();
+}
+
+static void toc_paint_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (g_toc_view.sb_r.w > 0 && g_toc_view.sb_r.h > 16)
+        ui_draw_scrollbar(&g_toc_view.sb_r, &g_toc.sb);
+}
+
+static void toc_redraw(void *ctx)
+{
+    (void)ctx;
+    draw();
 }
 
 static void draw(void)
@@ -1233,9 +1337,11 @@ static void draw(void)
     }
     if (g_book_open && g_view == VIEW_READ) {
         reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
-        ui_scroll_defer_cancel(&g_sb_defer);
+        ui_scroll_view_cancel(&g_read_view);
         sync_layout(&view);
-        ui_scroll_defer_sync(&g_sb_defer, g_scroll_y);
+        ui_scroll_view_sync(&g_read_view, g_scroll_y);
+        ui_scroll_view_cancel(&g_toc_view);
+        ui_scroll_view_sync(&g_toc_view, (int32_t)g_toc.sb.pos);
     }
     do {
         gfx_fill_rect(&c, GFX_PAT_WHITE);
@@ -1261,92 +1367,21 @@ static void draw(void)
     ui_win_end_draw();
 }
 
-/* Lightweight scrollbar + status-bar-only update during rapid deferred scrolling */
-static void draw_scroll_preview(const gfx_rect_t *sb_r, const gfx_rect_t *status_r)
-{
-    if (ui_win_begin_scroll(g_win) != 0)
-        return;
-    if (sb_r->w > 0)
-        ui_draw_scrollbar(sb_r, &g_sb);
-    draw_status_bar(status_r);
-    ui_win_end_draw();
-}
-
 static void scroll_to_line_view(int idx, const gfx_rect_t *view,
                                 const gfx_rect_t *sb_r, const gfx_rect_t *status_r)
 {
     int max_top = find_max_top_line(view->h);
-    int32_t old_y = g_scroll_y;
     int32_t new_y;
+    (void)sb_r;
+    (void)status_r;
 
     if (idx < 0)
         idx = 0;
     if (idx > max_top)
         idx = max_top;
-
     new_y = line_scroll_y(idx);
     g_anchor_char = (g_doc.line_count > 0) ? g_doc.lines[idx].char_start : 0;
-    g_sb.pos = new_y;
-    ui_scroll_defer_sync(&g_sb_defer, new_y);
-    if (new_y == old_y) {
-        draw_scroll_preview(sb_r, status_r);
-        return;
-    }
-
-    g_scroll_y = new_y;
-
-    /* Fast 68k ASM strip-only scroll when in light mode; clean redraw in dark mode */
-    if (!g_dark && ui_win_begin_scroll(g_win) == 0) {
-        gfx_rect_t old_clip = page_clip_view(view, old_y);
-        gfx_rect_t new_clip = page_clip_view(view, new_y);
-        int32_t dy = new_y - old_y;
-
-        if (dy > 0 && dy < (int32_t)old_clip.h) {
-            gfx_rect_t strip;
-            int32_t kept = (int32_t)old_clip.h - dy;
-            gfx_scroll_rect(&old_clip, 0, (int)(-dy));
-            strip.x = view->x;
-            strip.w = view->w;
-            strip.y = (int16_t)(view->y + kept);
-            strip.h = (int16_t)(new_clip.h - kept);
-            if (strip.h > 0 && gfx_push_clip(&strip) == 0) {
-                gfx_fill_rect(&strip, GFX_PAT_WHITE);
-                rt_draw(&g_doc, &new_clip, new_y);
-                gfx_pop_clip();
-            }
-        } else if (dy < 0 && (-dy) < (int32_t)new_clip.h) {
-            gfx_rect_t strip;
-            gfx_scroll_rect(&new_clip, 0, (int)(-dy));
-            strip.x = view->x;
-            strip.w = view->w;
-            strip.y = view->y;
-            strip.h = (int16_t)(-dy);
-            if (gfx_push_clip(&strip) == 0) {
-                gfx_fill_rect(&strip, GFX_PAT_WHITE);
-                rt_draw(&g_doc, &new_clip, new_y);
-                gfx_pop_clip();
-            }
-        } else {
-            gfx_fill_rect(view, GFX_PAT_WHITE);
-            rt_draw(&g_doc, &new_clip, new_y);
-        }
-
-        if (new_clip.h < view->h) {
-            gfx_rect_t bot;
-            bot.x = view->x;
-            bot.y = (int16_t)(view->y + new_clip.h);
-            bot.w = view->w;
-            bot.h = (int16_t)(view->h - new_clip.h);
-            gfx_fill_rect(&bot, GFX_PAT_WHITE);
-        }
-
-        if (sb_r->w > 0)
-            ui_draw_scrollbar(sb_r, &g_sb);
-        draw_status_bar(status_r);
-        ui_win_end_draw();
-    } else {
-        draw();
-    }
+    ui_scroll_view_scroll(&g_read_view, new_y);
 }
 
 static void scroll_to(int32_t new_y, int force_step)
@@ -1386,17 +1421,14 @@ static void step_lines(int delta_lines, int allow_chapter_turn)
     reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
     sync_layout(&view);
 
-    cur_idx = g_sb_defer.pending ? line_index_for_y(g_sb.pos, view.h) : current_top_line();
+    cur_idx = g_read_view.pending ? line_index_for_y(g_sb.pos, view.h) : current_top_line();
     max_top = find_max_top_line(view.h);
 
     if (delta_lines > 0) {
         if (cur_idx < max_top) {
             target = cur_idx + delta_lines;
             if (target > max_top) target = max_top;
-            if (ui_scroll_defer_notify(&g_sb_defer, &g_sb, line_scroll_y(target)) == UI_SCROLL_DEFER)
-                draw_scroll_preview(&sb_r, &status_r);
-            else
-                scroll_to_line_view(target, &view, &sb_r, &status_r);
+            scroll_to_line_view(target, &view, &sb_r, &status_r);
         } else if (allow_chapter_turn && g_chapter + 1 < g_book.nchapters) {
             load_chapter(g_chapter + 1);
             draw();
@@ -1405,10 +1437,7 @@ static void step_lines(int delta_lines, int allow_chapter_turn)
         if (cur_idx > 0) {
             target = cur_idx + delta_lines;
             if (target < 0) target = 0;
-            if (ui_scroll_defer_notify(&g_sb_defer, &g_sb, line_scroll_y(target)) == UI_SCROLL_DEFER)
-                draw_scroll_preview(&sb_r, &status_r);
-            else
-                scroll_to_line_view(target, &view, &sb_r, &status_r);
+            scroll_to_line_view(target, &view, &sb_r, &status_r);
         } else if (allow_chapter_turn && g_chapter > 0) {
             if (load_chapter(g_chapter - 1) == 0) {
                 reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
@@ -1435,7 +1464,7 @@ static void step_page(int dir, int allow_chapter_turn)
     reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
     sync_layout(&view);
 
-    cur_idx = g_sb_defer.pending ? line_index_for_y(g_sb.pos, view.h) : current_top_line();
+    cur_idx = g_read_view.pending ? line_index_for_y(g_sb.pos, view.h) : current_top_line();
     max_top = find_max_top_line(view.h);
     p = page_for_line(cur_idx);
 
@@ -1444,10 +1473,7 @@ static void step_page(int dir, int allow_chapter_turn)
             target = (int)g_pages[p + 1];
             if (target > max_top)
                 target = max_top;
-            if (ui_scroll_defer_notify(&g_sb_defer, &g_sb, line_scroll_y(target)) == UI_SCROLL_DEFER)
-                draw_scroll_preview(&sb_r, &status_r);
-            else
-                scroll_to_line_view(target, &view, &sb_r, &status_r);
+            scroll_to_line_view(target, &view, &sb_r, &status_r);
         } else if (allow_chapter_turn && g_chapter + 1 < g_book.nchapters) {
             load_chapter(g_chapter + 1);
             draw();
@@ -1455,16 +1481,10 @@ static void step_page(int dir, int allow_chapter_turn)
     } else if (dir < 0) {
         if (cur_idx > (int)g_pages[p]) {
             target = (int)g_pages[p];
-            if (ui_scroll_defer_notify(&g_sb_defer, &g_sb, line_scroll_y(target)) == UI_SCROLL_DEFER)
-                draw_scroll_preview(&sb_r, &status_r);
-            else
-                scroll_to_line_view(target, &view, &sb_r, &status_r);
+            scroll_to_line_view(target, &view, &sb_r, &status_r);
         } else if (p > 0) {
             target = (int)g_pages[p - 1];
-            if (ui_scroll_defer_notify(&g_sb_defer, &g_sb, line_scroll_y(target)) == UI_SCROLL_DEFER)
-                draw_scroll_preview(&sb_r, &status_r);
-            else
-                scroll_to_line_view(target, &view, &sb_r, &status_r);
+            scroll_to_line_view(target, &view, &sb_r, &status_r);
         } else if (allow_chapter_turn && g_chapter > 0) {
             if (load_chapter(g_chapter - 1) == 0) {
                 reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
@@ -1675,7 +1695,16 @@ int main(int argc, char **argv)
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
     ui_win_set_menu(g_win, g_menus, 3, 0);
     ui_win_menu_show(g_win, 1);
-    ui_scroll_defer_init(&g_sb_defer, g_win, SCROLL_TIMER_ID, &g_sb);
+    {
+        gfx_rect_t z = { 0, 0, 0, 0 };
+        ui_scroll_view_init(&g_read_view, g_win, SCROLL_TIMER_ID, &g_sb,
+                            &z, &z, read_paint_content, read_paint_chrome,
+                            read_redraw, 0);
+        ui_scroll_view_init(&g_toc_view, g_win, TOC_SCROLL_TIMER_ID, &g_toc.sb,
+                            &z, &z, toc_paint_content, toc_paint_chrome,
+                            toc_redraw, 0);
+        ui_scroll_view_set_unit(&g_toc_view, 16);
+    }
 
     scan_library();
     draw();
@@ -1769,6 +1798,12 @@ int main(int argc, char **argv)
         reader_layout(&c, &toc_r, &view, &sb_r, &status_r);
         sync_layout(&view);
 
+        /* Both sidebar and chapter share the same scroll policy. */
+        if (ui_scroll_view_event(&g_toc_view, &ev))
+            continue;
+        if (ui_scroll_view_event(&g_read_view, &ev))
+            continue;
+
         if (toc_r.w > 0) {
             int old_sel = g_toc.selected;
             int sres = ui_w_sidebar_event(&toc_r, &g_toc, &ev);
@@ -1782,22 +1817,6 @@ int main(int argc, char **argv)
                     load_chapter(g_toc_ch_map[g_toc.selected]);
                     draw();
                 }
-                continue;
-            }
-        }
-
-        {
-            int sres = ui_scroll_defer_event(&g_sb_defer, &sb_r, &g_sb, &ev);
-            if (sres == UI_SCROLL_DEFER) {
-                draw_scroll_preview(&sb_r, &status_r);
-                continue;
-            }
-            if (sres == UI_SCROLL_RENDER) {
-                scroll_to(g_sb.pos, 1);
-                continue;
-            }
-            if (sres == UI_SCROLL_COMMIT) {
-                scroll_to(g_sb.pos, 0);
                 continue;
             }
         }

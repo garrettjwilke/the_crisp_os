@@ -19,6 +19,7 @@
 #define APPS_PAD           6
 #define POPUP_MAX          48
 #define SORT_BTN_W         32
+#define APPS_SCROLL_TIMER  0x7E10
 
 enum {
     PI_APP = 0,
@@ -60,6 +61,19 @@ static int g_sort_hot;
 static int g_hot = -1;
 static int g_held = -1;
 static int g_last_cursor = -1;
+static ui_scroll_view_t g_apps_scroll;
+static ui_scrollbar_t g_apps_sb;
+static gfx_rect_t g_apps_view_r;
+static gfx_rect_t g_apps_bar_r;
+static int g_apps_need_sb;
+static int g_apps_content_h;
+static int g_apps_view_w;
+
+static void apps_scroll_sync(void);
+static void apps_scroll_reset(void);
+static void apps_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos);
+static void apps_paint_chrome(void *ctx, int preview);
+static void apps_redraw(void *ctx);
 
 int apps_popup_is_open(void)
 {
@@ -74,9 +88,12 @@ int apps_popup_is_apps_mode(void)
 void apps_popup_close(void)
 {
     if (g_apps_win > 0) {
+        ui_scroll_view_cancel(&g_apps_scroll);
         ui_win_destroy(g_apps_win);
         g_apps_win = 0;
     }
+    g_apps_need_sb = 0;
+    g_apps_content_h = 0;
     g_dir_mode = 0;
     g_root_dir[0] = '\0';
     g_cur_dir[0] = '\0';
@@ -279,6 +296,7 @@ static int hit_cell(int x, int y)
 {
     int i;
     gfx_rect_t r;
+    y += (int)g_apps_sb.pos;
     for (i = 0; i < g_nitems; i++) {
         cell_rect(i, &r);
         if (gfx_rect_contains(&r, x, y))
@@ -299,12 +317,64 @@ static void set_hot(int h)
         return;
     if (old >= 0 && old < g_nitems) {
         cell_rect(old, &r);
+        r.y = (int16_t)(r.y - g_apps_sb.pos);
         ui_win_xor_rect(g_apps_win, &r);
     }
     if (h >= 0 && h < g_nitems) {
         cell_rect(h, &r);
+        r.y = (int16_t)(r.y - g_apps_sb.pos);
         ui_win_xor_rect(g_apps_win, &r);
     }
+}
+
+static void apps_scroll_reset(void)
+{
+    if (g_apps_win > 0)
+        ui_scroll_view_cancel(&g_apps_scroll);
+    g_apps_sb.pos = 0;
+    g_apps_scroll.rendered_pos = 0;
+    g_apps_scroll.pending = 0;
+    g_apps_sb.drag_part = 0;
+}
+
+static void apps_scroll_sync(void)
+{
+    gfx_rect_t c, z = { 0, 0, 0, 0 };
+    int sbw = (int)g_m.scrollbar_w;
+    int max_pos;
+
+    if (g_apps_win <= 0 || ui_win_content(g_apps_win, &c) != 0 ||
+        c.w <= 0 || c.h <= 0)
+        return;
+    g_apps_view_w = c.w - (g_apps_need_sb ? sbw : 0);
+    if (g_apps_view_w < 8)
+        g_apps_view_w = 8;
+    g_apps_view_r.x = 0;
+    g_apps_view_r.y = 0;
+    g_apps_view_r.w = (int16_t)g_apps_view_w;
+    g_apps_view_r.h = c.h;
+    if (g_apps_need_sb) {
+        g_apps_bar_r.x = (int16_t)g_apps_view_w;
+        g_apps_bar_r.y = 0;
+        g_apps_bar_r.w = (int16_t)sbw;
+        g_apps_bar_r.h = c.h;
+    } else {
+        g_apps_bar_r = z;
+    }
+    g_apps_sb.flags = (uint16_t)((g_apps_sb.flags &
+                                  (UI_SB_DEFER | UI_SB_DEFERRING)) |
+                                 UI_SB_VERTICAL);
+    g_apps_sb.content = g_apps_content_h > c.h ? g_apps_content_h : c.h;
+    g_apps_sb.viewport = c.h;
+    g_apps_sb.step = g_prefs.dock_apps_view ? APPS_LIST_ROW_H : APPS_CELL_H;
+    max_pos = (int)g_apps_sb.content - (int)g_apps_sb.viewport;
+    if (max_pos < 0)
+        max_pos = 0;
+    if (g_apps_sb.pos > max_pos)
+        g_apps_sb.pos = (int32_t)max_pos;
+    if (g_apps_sb.pos < 0)
+        g_apps_sb.pos = 0;
+    ui_scroll_view_set_geometry(&g_apps_scroll, &g_apps_view_r, &g_apps_bar_r);
 }
 
 static void popup_open_or_resize(void)
@@ -354,6 +424,8 @@ static void popup_open_or_resize(void)
 
     g_popup_x = x;
     g_popup_y = y;
+    g_apps_need_sb = need_sb;
+    g_apps_content_h = ch;
     g_hot = -1;
     g_held = -1;
     if (g_sort_hot) {
@@ -362,10 +434,9 @@ static void popup_open_or_resize(void)
     }
     if (g_apps_win > 0) {
         gfx_rect_t geom = { (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h };
+        apps_scroll_reset();
         ui_win_set_geom(g_apps_win, &geom);
-        ui_win_set_overflow(g_apps_win, need_sb ? UI_OVERFLOW_SCROLL : UI_OVERFLOW_CLIP);
-        if (need_sb)
-            ui_win_set_content_size(g_apps_win, 0, ch);
+        ui_win_set_overflow(g_apps_win, UI_OVERFLOW_CLIP);
         ui_win_invalidate(g_apps_win, 0);
         return;
     }
@@ -384,9 +455,14 @@ static void popup_open_or_resize(void)
 
     g_last_cursor = -1;
     g_apps_win = ui_win_create(&d);
-    if (g_apps_win > 0 && need_sb) {
-        ui_win_set_overflow(g_apps_win, UI_OVERFLOW_SCROLL);
-        ui_win_set_content_size(g_apps_win, 0, ch);
+    if (g_apps_win > 0) {
+        gfx_rect_t z = { 0, 0, 0, 0 };
+        ui_win_set_overflow(g_apps_win, UI_OVERFLOW_CLIP);
+        ui_scroll_view_init(&g_apps_scroll, g_apps_win, APPS_SCROLL_TIMER,
+                            &g_apps_sb, &z, &z,
+                            apps_paint_content, apps_paint_chrome,
+                            apps_redraw, 0);
+        apps_scroll_reset();
     }
 }
 
@@ -427,10 +503,74 @@ void apps_popup_toggle_dir(const char *dir_path, int anchor_x)
     popup_open_or_resize();
 }
 
+static void apps_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t r, isect, sb_btn;
+    int i;
+    (void)ctx;
+
+    if (!clip || clip->w <= 0 || clip->h <= 0)
+        return;
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+
+    if (g_nitems <= 0) {
+        gfx_draw_text(APPS_PAD + 4, APPS_PAD + 4 - (int)pos,
+                      g_dir_mode ? "Empty folder" : "No GUI apps found");
+        gfx_pop_clip();
+        return;
+    }
+
+    for (i = 0; i < g_nitems; i++) {
+        const gfx_icon_set_t *ic = item_icon(&g_items[i]);
+        cell_rect(i, &r);
+        r.y = (int16_t)(r.y - pos);
+        if (!gfx_rect_intersect(&isect, &r, clip))
+            continue;
+        if (g_prefs.dock_apps_view || (g_dir_mode && i == 0)) {
+            gfx_draw_icon_size(r.x + 2, r.y + 2, ic, GFX_ICON_SMALL);
+            gfx_draw_text(r.x + 22, r.y + 4, g_items[i].name);
+        } else {
+            int cx = r.x + r.w / 2;
+            gfx_draw_icon_size(cx - 16, r.y + 3, ic, GFX_ICON_LARGE);
+            gfx_draw_text(cx - g_items[i].label_w / 2, r.y + 37,
+                          g_items[i].label);
+        }
+        if (i == g_hot)
+            gfx_invert_rect(&r);
+    }
+    if (g_dir_mode) {
+        int cw = g_prefs.dock_apps_view ? APPS_LIST_W
+                 : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
+        int hy = APPS_PAD + APPS_LIST_ROW_H + 1 - (int)pos;
+        sort_btn_rect(cw, &sb_btn);
+        sb_btn.y = (int16_t)(sb_btn.y - pos);
+        if (gfx_rect_intersect(&isect, &sb_btn, clip))
+            ui_draw_button(&sb_btn, g_sort_recent ? "123" : "A-Z", 0);
+        if (hy >= clip->y && hy < clip->y + clip->h)
+            gfx_hline(APPS_PAD, hy, cw - APPS_PAD * 2);
+    }
+    gfx_pop_clip();
+}
+
+static void apps_paint_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (g_apps_need_sb && g_apps_bar_r.w > 0)
+        ui_draw_scrollbar(&g_apps_bar_r, &g_apps_sb);
+}
+
+static void apps_redraw(void *ctx)
+{
+    (void)ctx;
+    if (g_apps_win > 0)
+        ui_win_invalidate(g_apps_win, 0);
+}
+
 void apps_popup_draw(void)
 {
-    gfx_rect_t c, r, sb_r;
-    int rows, total_h, i;
+    gfx_rect_t c;
 
     if (g_apps_win <= 0)
         return;
@@ -440,50 +580,14 @@ void apps_popup_draw(void)
         ui_win_end_draw();
         return;
     }
-
-    if (g_prefs.dock_apps_view) {
-        rows = g_nitems > 0 ? g_nitems : 1;
-        total_h = rows * APPS_LIST_ROW_H + APPS_PAD * 2;
-    } else {
-        int grid_n = g_dir_mode ? (g_nitems > 0 ? g_nitems - 1 : 0) : g_nitems;
-        int top_off = g_dir_mode ? (APPS_LIST_ROW_H + 4) : 0;
-        rows = (grid_n + APPS_COLS - 1) / APPS_COLS;
-        if (rows < 1)
-            rows = 1;
-        total_h = top_off + rows * APPS_CELL_H + APPS_PAD * 2;
-    }
-    if (total_h < c.h)
-        total_h = c.h;
+    apps_scroll_sync();
+    ui_scroll_view_cancel(&g_apps_scroll);
+    ui_scroll_view_sync(&g_apps_scroll, g_apps_sb.pos);
 
     do {
-        gfx_rect_t fill = { 0, 0, c.w, (int16_t)total_h };
-        gfx_fill_rect(&fill, GFX_PAT_WHITE);
-
-        if (g_nitems <= 0) {
-            gfx_draw_text(APPS_PAD + 4, APPS_PAD + 4,
-                          g_dir_mode ? "Empty folder" : "No GUI apps found");
-            continue;
-        }
-        for (i = 0; i < g_nitems; i++) {
-            const gfx_icon_set_t *ic = item_icon(&g_items[i]);
-            cell_rect(i, &r);
-            if (g_prefs.dock_apps_view || (g_dir_mode && i == 0)) {
-                gfx_draw_icon_size(r.x + 2, r.y + 2, ic, GFX_ICON_SMALL);
-                gfx_draw_text(r.x + 22, r.y + 4, g_items[i].name);
-            } else {
-                int cx = r.x + r.w / 2;
-                gfx_draw_icon_size(cx - 16, r.y + 3, ic, GFX_ICON_LARGE);
-                gfx_draw_text(cx - g_items[i].label_w / 2, r.y + 37, g_items[i].label);
-            }
-            if (i == g_hot)
-                gfx_invert_rect(&r);
-        }
-        if (g_dir_mode) {
-            int cw = g_prefs.dock_apps_view ? APPS_LIST_W : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
-            sort_btn_rect(cw, &sb_r);
-            ui_draw_button(&sb_r, g_sort_recent ? "123" : "A-Z", 0);
-            gfx_hline(APPS_PAD, APPS_PAD + APPS_LIST_ROW_H + 1, cw - APPS_PAD * 2);
-        }
+        gfx_fill_rect(&c, GFX_PAT_WHITE);
+        apps_paint_content(0, &g_apps_view_r, g_apps_sb.pos);
+        apps_paint_chrome(0, 0);
     } while (ui_win_more_draw(g_apps_win));
     ui_win_end_draw();
 }
@@ -576,11 +680,17 @@ void apps_popup_event(const ui_event_t *ev)
     if (ev->win != (uint16_t)g_apps_win)
         return;
 
+    apps_scroll_sync();
+    if (ui_scroll_view_event(&g_apps_scroll, ev))
+        return;
+
     if (g_dir_mode) {
         gfx_rect_t sb_r;
         int cw = g_prefs.dock_apps_view ? APPS_LIST_W : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
         sort_btn_rect(cw, &sb_r);
-        if (gfx_rect_contains(&sb_r, ev->x, ev->y)) {
+        sb_r.y = (int16_t)(sb_r.y - g_apps_sb.pos);
+        if (gfx_rect_contains(&g_apps_view_r, ev->x, ev->y) &&
+            gfx_rect_contains(&sb_r, ev->x, ev->y)) {
             if (ev->type == UI_EV_MOUSE_MOVE) {
                 set_hot(-1);
                 if (!g_sort_hot) {

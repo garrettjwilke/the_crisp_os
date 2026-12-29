@@ -336,7 +336,6 @@ int main(int argc, char **argv)
             continue;
         }
         if (g_tabs.selected == TAB_PROC) {
-            int32_t old_pos = g_table.sb.pos;
             int16_t old_sel = g_table.selected;
             int tr = ui_w_table_event(&page, &g_table, &ev);
             if (tr == UI_TABLE_EV_SORT) {
@@ -346,7 +345,7 @@ int main(int argc, char **argv)
                 ui_win_invalidate(g_win, &page);
                 continue;
             }
-            if (tr == 1 && g_table.selected == old_sel && g_table.sb.pos != old_pos)
+            if (tr == 1 && g_table.selected == old_sel)
                 continue;
             if (tr) {
                 ui_win_invalidate(g_win, &page);

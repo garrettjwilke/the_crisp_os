@@ -125,33 +125,53 @@ void     ui_draw_icon_label_button(const gfx_rect_t *r, const gfx_icon_t *ic,
 int      ui_draw_scrollbar(const gfx_rect_t *r, const ui_scrollbar_t *sb);
 int      ui_scrollbar_event(const gfx_rect_t *r, ui_scrollbar_t *sb, const ui_event_t *ev);
 
-/* Deferred / rapid-scroll coalescing helper (shared across heavy-content apps) */
-#define UI_SCROLL_NONE     0  /* event not consumed / no change */
-#define UI_SCROLL_DEFER    1  /* rapid scroll active: redraw scrollbar only, skip content */
-#define UI_SCROLL_RENDER   2  /* single deliberate step: render content + scrollbar now */
-#define UI_SCROLL_COMMIT   3  /* rapid scroll settled / released: render content once at sb->pos */
+/* Shared scroll controller. It owns rapid-input coalescing, thumb dragging,
+ * arrow-hold repeat, settle timers and the strip/full commit split. Apps only
+ * paint clipped content at a committed offset and draw their own chrome.
+ * paint_content(ctx, clip, pos) paints only the visible clip in window/content
+ * coordinates. paint_chrome(ctx, preview) paints scrollbar/status overlays. */
+typedef void (*ui_scroll_paint_fn)(void *ctx, const gfx_rect_t *clip, int32_t pos);
+typedef void (*ui_scroll_chrome_fn)(void *ctx, int preview);
+typedef void (*ui_scroll_redraw_fn)(void *ctx);
 
 typedef struct {
-    int             win;          /* window id owning the settle/repeat timer */
-    ui_scrollbar_t *sb;           /* associated scrollbar (for UI_SB_DEFERRING flag) */
-    uint16_t        timer_id;     /* app-chosen ui_timer_set() id */
-    uint16_t rapid_ms;     /* gap threshold to enter rapid mode (0 = 180ms) */
-    uint16_t settle_ms;    /* idle delay before commit (0 = 180ms) */
-    uint16_t repeat_ms;    /* arrow-hold repeat interval (0 = 50ms) */
-    uint8_t  pending;      /* 1 = content render is currently deferred */
-    uint8_t  holding;      /* 1 = arrow button hold-repeat active */
-    uint8_t  flags;        /* reserved */
-    uint8_t  pad;
-    uint32_t last_tick;    /* 60Hz tick of previous scroll input */
-    int32_t  rendered_pos; /* last position actually rendered to content */
-} ui_scroll_defer_t;
+    int             win;
+    ui_scrollbar_t *sb;
+    uint16_t        timer_id;
+    uint16_t        rapid_ms;     /* 0 = 180 ms */
+    uint16_t        settle_ms;    /* 0 = 180 ms */
+    uint16_t        repeat_ms;    /* 0 = 50 ms */
+    uint8_t         pending;
+    uint8_t         holding;
+    uint8_t         pad[2];
+    uint32_t        last_tick;
+    int32_t         rendered_pos;
+    int32_t         unit;         /* pixels per scrollbar/content unit (1 = px) */
+    gfx_rect_t      view_r;       /* scrolling viewport, window coords */
+    gfx_rect_t      sb_r;         /* scrollbar rect, window coords */
+    ui_scroll_paint_fn paint_content;
+    ui_scroll_chrome_fn paint_chrome;
+    ui_scroll_redraw_fn redraw_all;
+    void           *ctx;
+} ui_scroll_view_t;
 
-void     ui_scroll_defer_init(ui_scroll_defer_t *sd, int win, uint16_t timer_id, ui_scrollbar_t *sb);
-int      ui_scroll_defer_event(ui_scroll_defer_t *sd, const gfx_rect_t *sb_r,
-                               ui_scrollbar_t *sb, const ui_event_t *ev);
-int      ui_scroll_defer_notify(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, int32_t new_pos);
-void     ui_scroll_defer_sync(ui_scroll_defer_t *sd, int32_t rendered_pos);
-void     ui_scroll_defer_cancel(ui_scroll_defer_t *sd);
+void     ui_scroll_view_init(ui_scroll_view_t *v, int win, uint16_t timer_id,
+                             ui_scrollbar_t *sb, const gfx_rect_t *view_r,
+                             const gfx_rect_t *sb_r,
+                             ui_scroll_paint_fn paint_content,
+                             ui_scroll_chrome_fn paint_chrome,
+                             ui_scroll_redraw_fn redraw_all, void *ctx);
+void     ui_scroll_view_set_geometry(ui_scroll_view_t *v,
+                                     const gfx_rect_t *view_r,
+                                     const gfx_rect_t *sb_r);
+/* For list/line scrollbars whose positions are row indexes instead of pixels. */
+void     ui_scroll_view_set_unit(ui_scroll_view_t *v, int32_t pixels_per_unit);
+void     ui_scroll_view_sync(ui_scroll_view_t *v, int32_t rendered_pos);
+void     ui_scroll_view_cancel(ui_scroll_view_t *v);
+void     ui_scroll_view_commit(ui_scroll_view_t *v);
+int      ui_scroll_view_scroll(ui_scroll_view_t *v, int32_t new_pos);
+int      ui_scroll_view_event(ui_scroll_view_t *v, const ui_event_t *ev);
+
 int      ui_w_focus_ring(const gfx_rect_t *r);
 int      ui_w_checkbox_draw(const gfx_rect_t *r, const ui_checkbox_t *cb);
 /* Handles input and immediately repaints the control with the fast in-place path. */

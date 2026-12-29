@@ -153,7 +153,7 @@ struct browser_state {
     char addr_buf[ADDR_MAX];
     ui_textfield_t addr_tf;
     ui_scrollbar_t vscroll;
-    ui_scroll_defer_t vscroll_defer;
+    ui_scroll_view_t vscroll_view;
     ui_statusbar_t ui_status;
     char status_buf[128];
 
@@ -225,6 +225,9 @@ void render_draw_ctrl(int ci);
 void render_draw_vscroll_only(void);
 void render_draw_sidebar(void);
 void render_scroll_to(int new_top);
+void render_scroll_view_init(void);
+void render_scroll_view_cancel(void);
+void render_scroll_view_sync(void);
 int  render_tb_enabled(int idx);
 int  render_tb_hit(int mx, int my);
 int  render_hit_link(int mx, int my);

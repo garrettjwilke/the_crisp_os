@@ -822,6 +822,18 @@ typedef struct {
     uint16_t    sel;       /* selection anchor; == cursor means no selection */
 } ui_textfield_t;
 
+/* Per-widget deferred-scroll state shared by list/table/sidebar/textview.
+ * Kept in the app-owned widget struct so no kernel-side pointer table is
+ * needed; timing and commit policy live in ui_w_scroll_filter(). */
+typedef struct {
+    int32_t  rendered_pos;
+    uint32_t last_tick;
+    uint16_t timer_id;
+    uint8_t  pending;
+    uint8_t  holding;
+    uint8_t  pad[2];
+} ui_w_scroll_t;
+
 typedef struct {
     const char *const *items;
     int16_t            count;
@@ -829,6 +841,7 @@ typedef struct {
     int16_t            row_h;    /* 0 = default (14px) */
     uint16_t           flags;
     ui_scrollbar_t     sb;
+    ui_w_scroll_t      wscroll;
 } ui_list_t;
 
 typedef struct {
@@ -866,6 +879,7 @@ typedef struct {
     uint8_t        caret_on;
     uint8_t        dragging;
     ui_scrollbar_t sb;
+    ui_w_scroll_t  wscroll;
 } ui_textview_t;
 
 #define UI_TERM_MAX_COLS 80
@@ -933,6 +947,7 @@ typedef struct {
     uint8_t            resize_on;      /* 1 while a header divider is being dragged */
     int8_t             resize_div;     /* left column of the dragged divider */
     int16_t            resize_x;       /* preview divider x in content coords */
+    ui_w_scroll_t      wscroll;
 } ui_table_t;
 
 typedef struct {
@@ -948,6 +963,7 @@ typedef struct {
     int16_t                  width;
     uint16_t                 flags;
     ui_scrollbar_t           sb;
+    ui_w_scroll_t            wscroll;
 } ui_sidebar_t;
 
 typedef struct {

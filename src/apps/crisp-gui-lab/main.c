@@ -98,7 +98,13 @@ static int g_main;
 static int g_wins[WT_COUNT];
 static ui_metrics_t g_m;
 static ui_scrollbar_t g_doc_sb;
+static ui_scroll_view_t g_doc_view;
 static ui_scrollbar_t g_font_sb;
+static ui_scroll_view_t g_font_view;
+static ui_scroll_view_t g_rt_view;
+static void draw_doc_window(void);
+static void draw_fonts_window(void);
+static void draw_richtext_window(void);
 static int g_font_sel;
 static uint32_t g_font_style;
 static ui_scrollbar_t g_rt_sb;
@@ -424,10 +430,60 @@ static void draw_main_window(void)
     ui_win_end_draw();
 }
 
+static void doc_scroll_geometry(const gfx_rect_t *c, gfx_rect_t *inner,
+                                gfx_rect_t *sb_r)
+{
+    gfx_rect_t view;
+    int line_h = g_m.font_h + 2;
+    doc_layout(c, &view, sb_r);
+    *inner = gfx_rect_inset(&view, 4, 3);
+    g_doc_sb.content = 40;
+    g_doc_sb.viewport = inner->h / line_h;
+    if (g_doc_sb.viewport < 1) g_doc_sb.viewport = 1;
+    if (g_doc_sb.pos > g_doc_sb.content - g_doc_sb.viewport) {
+        g_doc_sb.pos = g_doc_sb.content - g_doc_sb.viewport;
+        if (g_doc_sb.pos < 0) g_doc_sb.pos = 0;
+    }
+    ui_scroll_view_set_geometry(&g_doc_view, inner, sb_r);
+    ui_scroll_view_set_unit(&g_doc_view, line_h);
+}
+
+static void doc_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t inner = g_doc_view.view_r;
+    int line_h = g_m.font_h + 2;
+    int line, y;
+    (void)ctx;
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+    y = inner.y;
+    for (line = (int)pos; line < 40 && y < inner.y + inner.h;
+         line++, y += line_h) {
+        char row[44];
+        snprintf(row, sizeof(row), "Line %02d: shared scrollbar & clip", line + 1);
+        gfx_draw_text(inner.x, y, row);
+    }
+    gfx_pop_clip();
+}
+
+static void doc_paint_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (g_doc_view.sb_r.w > 0)
+        ui_draw_scrollbar(&g_doc_view.sb_r, &g_doc_sb);
+}
+
+static void doc_redraw(void *ctx)
+{
+    (void)ctx;
+    draw_doc_window();
+}
+
 static void draw_doc_window(void)
 {
     gfx_rect_t c;
-    gfx_rect_t view, sb_r;
+    gfx_rect_t view, inner, sb_r;
     char info[48];
     int line;
     int y;
@@ -443,13 +499,9 @@ static void draw_doc_window(void)
     }
 
     doc_layout(&c, &view, &sb_r);
-    g_doc_sb.content = 40;
-    g_doc_sb.viewport = (view.h - 6) / line_h;
-    if (g_doc_sb.viewport < 1) g_doc_sb.viewport = 1;
-    if (g_doc_sb.pos > g_doc_sb.content - g_doc_sb.viewport) {
-        g_doc_sb.pos = g_doc_sb.content - g_doc_sb.viewport;
-        if (g_doc_sb.pos < 0) g_doc_sb.pos = 0;
-    }
+    doc_scroll_geometry(&c, &inner, &sb_r);
+    ui_scroll_view_cancel(&g_doc_view);
+    ui_scroll_view_sync(&g_doc_view, g_doc_sb.pos);
 
     snprintf(info, sizeof(info), "%s  %dx%d",
              g_menu_msg, c.w, c.h);
@@ -831,6 +883,63 @@ static void font_layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *sb_
     *spec_r = right;
 }
 
+static void font_scroll_geometry(const gfx_rect_t *c, gfx_rect_t *inner,
+                                 gfx_rect_t *sb_r)
+{
+    gfx_rect_t list_r, spec_r, sbtns[6];
+    int nfonts = gfx_font_count();
+    int row_h = 14;
+    font_layout(c, &list_r, sb_r, &spec_r, sbtns);
+    *inner = gfx_rect_inset(&list_r, 2, 2);
+    g_font_sb.content = nfonts;
+    g_font_sb.viewport = inner->h / row_h;
+    if (g_font_sb.viewport < 1) g_font_sb.viewport = 1;
+    if (g_font_sb.pos > g_font_sb.content - g_font_sb.viewport) {
+        g_font_sb.pos = g_font_sb.content - g_font_sb.viewport;
+        if (g_font_sb.pos < 0) g_font_sb.pos = 0;
+    }
+    ui_scroll_view_set_geometry(&g_font_view, inner, sb_r);
+    ui_scroll_view_set_unit(&g_font_view, row_h);
+}
+
+static void font_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t inner = g_font_view.view_r;
+    gfx_font_info_t fi;
+    int nfonts = gfx_font_count();
+    int row_h = 14;
+    int i, y;
+    (void)ctx;
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+    y = inner.y;
+    for (i = (int)pos; i < nfonts && y < inner.y + inner.h; i++, y += row_h) {
+        if (gfx_font_info(i, &fi) == 0) {
+            gfx_rect_t rr = { inner.x, (int16_t)y, inner.w, (int16_t)row_h };
+            uint32_t st = (i == g_font_sel) ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
+            if (i == g_font_sel)
+                gfx_fill_rect(&rr, GFX_PAT_BLACK);
+            gfx_draw_text_ex(inner.x + 3, y + 1, fi.name, -1,
+                             GFX_FONT_GENEVA_9, st);
+        }
+    }
+    gfx_pop_clip();
+}
+
+static void font_paint_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (g_font_view.sb_r.w > 0)
+        ui_draw_scrollbar(&g_font_view.sb_r, &g_font_sb);
+}
+
+static void font_redraw(void *ctx)
+{
+    (void)ctx;
+    draw_fonts_window();
+}
+
 static void draw_fonts_window(void)
 {
     gfx_rect_t c, list_r, sb_r, spec_r, sbtns[6];
@@ -858,13 +967,12 @@ static void draw_fonts_window(void)
     if (g_font_sel >= nfonts)
         g_font_sel = 0;
     font_layout(&c, &list_r, &sb_r, &spec_r, sbtns);
-    g_font_sb.content = nfonts;
-    g_font_sb.viewport = (list_r.h - 4) / row_h;
-    if (g_font_sb.viewport < 1) g_font_sb.viewport = 1;
-    if (g_font_sb.pos > g_font_sb.content - g_font_sb.viewport) {
-        g_font_sb.pos = g_font_sb.content - g_font_sb.viewport;
-        if (g_font_sb.pos < 0) g_font_sb.pos = 0;
+    {
+        gfx_rect_t scroll_inner;
+        font_scroll_geometry(&c, &scroll_inner, &sb_r);
     }
+    ui_scroll_view_cancel(&g_font_view);
+    ui_scroll_view_sync(&g_font_view, g_font_sb.pos);
 
     do {
         /* Left font list */
@@ -1021,6 +1129,50 @@ static void rt_win_layout(const gfx_rect_t *c, gfx_rect_t *box_r,
     *view_r = gfx_rect_inset(box_r, 6, 4);
 }
 
+static void rt_scroll_geometry(const gfx_rect_t *c, gfx_rect_t *view_r,
+                               gfx_rect_t *sb_r)
+{
+    gfx_rect_t box_r;
+    rt_win_layout(c, &box_r, view_r, sb_r);
+    if (view_r->w > 16)
+        rt_layout(&g_rt_doc, view_r->w);
+    g_rt_sb.content = g_rt_doc.total_h;
+    g_rt_sb.viewport = view_r->h > 1 ? view_r->h : 1;
+    g_rt_sb.step = 16;
+    if (g_rt_sb.pos > g_rt_sb.content - g_rt_sb.viewport) {
+        g_rt_sb.pos = g_rt_sb.content - g_rt_sb.viewport;
+        if (g_rt_sb.pos < 0) g_rt_sb.pos = 0;
+    }
+    ui_scroll_view_set_geometry(&g_rt_view, view_r, sb_r);
+    ui_scroll_view_set_unit(&g_rt_view, 1);
+}
+
+static void rt_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
+{
+    gfx_rect_t view = g_rt_view.view_r;
+    gfx_rect_t dc;
+    (void)ctx;
+    gfx_push_clip(clip);
+    gfx_fill_rect(clip, GFX_PAT_WHITE);
+    if (gfx_rect_intersect(&dc, clip, &view))
+        rt_draw(&g_rt_doc, &dc, pos + (int32_t)(dc.y - view.y));
+    gfx_pop_clip();
+}
+
+static void rt_paint_chrome(void *ctx, int preview)
+{
+    (void)ctx;
+    (void)preview;
+    if (g_rt_view.sb_r.w > 0)
+        ui_draw_scrollbar(&g_rt_view.sb_r, &g_rt_sb);
+}
+
+static void rt_redraw(void *ctx)
+{
+    (void)ctx;
+    draw_richtext_window();
+}
+
 static void draw_richtext_window(void)
 {
     gfx_rect_t c, box_r, view_r, sb_r;
@@ -1036,15 +1188,9 @@ static void draw_richtext_window(void)
     }
 
     rt_win_layout(&c, &box_r, &view_r, &sb_r);
-    if (view_r.w > 16)
-        rt_layout(&g_rt_doc, view_r.w);
-    g_rt_sb.content = g_rt_doc.total_h;
-    g_rt_sb.viewport = view_r.h > 1 ? view_r.h : 1;
-    g_rt_sb.step = 16;
-    if (g_rt_sb.pos > g_rt_sb.content - g_rt_sb.viewport) {
-        g_rt_sb.pos = g_rt_sb.content - g_rt_sb.viewport;
-        if (g_rt_sb.pos < 0) g_rt_sb.pos = 0;
-    }
+    rt_scroll_geometry(&c, &view_r, &sb_r);
+    ui_scroll_view_cancel(&g_rt_view);
+    ui_scroll_view_sync(&g_rt_view, g_rt_sb.pos);
 
     do {
         gfx_box(&box_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
@@ -1690,6 +1836,19 @@ static void open_test_window(int wt)
 
     g_wins[wt] = ui_win_create(&d);
     if (g_wins[wt] > 0) {
+        gfx_rect_t z = { 0, 0, 0, 0 };
+        if (wt == WT_DOC)
+            ui_scroll_view_init(&g_doc_view, g_wins[wt], 0x7E30, &g_doc_sb,
+                                &z, &z, doc_paint_content, doc_paint_chrome,
+                                doc_redraw, 0);
+        else if (wt == WT_FONTS)
+            ui_scroll_view_init(&g_font_view, g_wins[wt], 0x7E31, &g_font_sb,
+                                &z, &z, font_paint_content, font_paint_chrome,
+                                font_redraw, 0);
+        else if (wt == WT_RICHTEXT)
+            ui_scroll_view_init(&g_rt_view, g_wins[wt], 0x7E32, &g_rt_sb,
+                                &z, &z, rt_paint_content, rt_paint_chrome,
+                                rt_redraw, 0);
         if (wt == WT_TOAST)
             ui_timer_set(g_wins[wt], TIMER_TOAST_HIDE, 4000);
         else if (wt == WT_TOOLTIP)
@@ -1859,11 +2018,15 @@ int main(int argc, char **argv)
         }
 
         if (ev.type == UI_EV_TIMER) {
-            if (ev.key == TIMER_TOAST_HIDE && g_wins[WT_TOAST] > 0)
+            if (ev.key == TIMER_TOAST_HIDE && g_wins[WT_TOAST] > 0) {
                 close_win_id(g_wins[WT_TOAST]);
-            else if (ev.key == TIMER_TOOLTIP_HIDE && g_wins[WT_TOOLTIP] > 0)
+                continue;
+            }
+            if (ev.key == TIMER_TOOLTIP_HIDE && g_wins[WT_TOOLTIP] > 0) {
                 close_win_id(g_wins[WT_TOOLTIP]);
-            else if (ev.key == TIMER_CARET_BLINK && g_wins[WT_CONTROLS] > 0) {
+                continue;
+            }
+            if (ev.key == TIMER_CARET_BLINK && g_wins[WT_CONTROLS] > 0) {
                 ui_timer_set(g_wins[WT_CONTROLS], TIMER_CARET_BLINK, 500);
                 if (g_ctrl_focus.focused == 0 && ui_win_content(g_wins[WT_CONTROLS], &c) == 0) {
                     ctrl_rects_t cr;
@@ -1871,8 +2034,9 @@ int main(int argc, char **argv)
                     ctrl_layout(&c, &cr);
                     ui_win_invalidate(g_wins[WT_CONTROLS], &cr.tf);
                 }
+                continue;
             }
-            continue;
+            /* Scroll-controller timers fall through to the window handlers. */
         }
 
         if (ev.type == UI_EV_MINIMIZE) {
@@ -2380,81 +2544,20 @@ int main(int argc, char **argv)
         }
 
         if (ev.win == (uint16_t)g_wins[WT_DOC] &&
-            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
-             ev.type == UI_EV_MOUSE_UP) &&
             ui_win_content(g_wins[WT_DOC], &c) == 0) {
-            gfx_rect_t view, sb_r;
-            gfx_rect_t hdr;
-            doc_layout(&c, &view, &sb_r);
-            if (ui_scrollbar_event(&sb_r, &g_doc_sb, &ev)) {
-                if (ui_win_begin_scroll(g_wins[WT_DOC]) == 0) {
-                    gfx_rect_t inner;
-                    int line, y;
-                    int line_h = g_m.font_h + 2;
-                    gfx_box(&view, GFX_BOX_FRAME, GFX_PAT_WHITE);
-                    inner = gfx_rect_inset(&view, 4, 3);
-                    if (gfx_push_clip(&inner) == 0) {
-                        y = inner.y;
-                        for (line = (int)g_doc_sb.pos;
-                             line < (int)g_doc_sb.content && y < inner.y + inner.h;
-                             line++, y += line_h) {
-                            char row[44];
-                            snprintf(row, sizeof(row), "Line %02d: shared scrollbar & clip", line + 1);
-                            gfx_draw_text(inner.x, y, row);
-                        }
-                        gfx_pop_clip();
-                    }
-                    ui_draw_scrollbar(&sb_r, &g_doc_sb);
-                    ui_win_end_draw();
-                } else {
-                    hdr.x = 0; hdr.y = 0; hdr.w = c.w; hdr.h = (int16_t)g_m.font_h;
-                    ui_win_invalidate(g_wins[WT_DOC], &hdr);
-                    ui_win_invalidate(g_wins[WT_DOC], &view);
-                    ui_win_invalidate(g_wins[WT_DOC], &sb_r);
-                }
+            gfx_rect_t inner, sb_r;
+            doc_scroll_geometry(&c, &inner, &sb_r);
+            if (ui_scroll_view_event(&g_doc_view, &ev))
                 continue;
-            }
         }
 
         if (ev.win == (uint16_t)g_wins[WT_FONTS] &&
-            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
-             ev.type == UI_EV_MOUSE_UP) &&
             ui_win_content(g_wins[WT_FONTS], &c) == 0) {
-            gfx_rect_t list_r, sb_r, spec_r, sbtns[6];
+            gfx_rect_t list_r, sb_r, spec_r, sbtns[6], inner;
             font_layout(&c, &list_r, &sb_r, &spec_r, sbtns);
-            if (ui_scrollbar_event(&sb_r, &g_font_sb, &ev)) {
-                if (ui_win_begin_scroll(g_wins[WT_FONTS]) == 0) {
-                    gfx_rect_t inner;
-                    gfx_font_info_t fi;
-                    int nfonts = gfx_font_count();
-                    int row_h = 14;
-                    int i, y;
-                    gfx_box(&list_r, GFX_BOX_FRAME, GFX_PAT_WHITE);
-                    inner = gfx_rect_inset(&list_r, 2, 2);
-                    if (gfx_push_clip(&inner) == 0) {
-                        y = inner.y;
-                        for (i = (int)g_font_sb.pos;
-                             i < nfonts && y < inner.y + inner.h;
-                             i++, y += row_h) {
-                            if (gfx_font_info(i, &fi) == 0) {
-                                gfx_rect_t rr = { inner.x, (int16_t)y, inner.w, (int16_t)row_h };
-                                uint32_t st = (i == g_font_sel) ? GFX_TEXT_INVERT : GFX_TEXT_NORMAL;
-                                if (i == g_font_sel)
-                                    gfx_fill_rect(&rr, GFX_PAT_BLACK);
-                                gfx_draw_text_ex(inner.x + 3, y + 1, fi.name, -1,
-                                                 GFX_FONT_GENEVA_9, st);
-                            }
-                        }
-                        gfx_pop_clip();
-                    }
-                    ui_draw_scrollbar(&sb_r, &g_font_sb);
-                    ui_win_end_draw();
-                } else {
-                    ui_win_invalidate(g_wins[WT_FONTS], &list_r);
-                    ui_win_invalidate(g_wins[WT_FONTS], &sb_r);
-                }
+            font_scroll_geometry(&c, &inner, &sb_r);
+            if (ui_scroll_view_event(&g_font_view, &ev))
                 continue;
-            }
             if (ev.type == UI_EV_MOUSE_DOWN) {
                 static const uint32_t sflags[6] = {
                     GFX_TEXT_BOLD, GFX_TEXT_ITALIC, GFX_TEXT_UNDERLINE,
@@ -2507,27 +2610,12 @@ int main(int argc, char **argv)
         }
 
         if (ev.win == (uint16_t)g_wins[WT_RICHTEXT] &&
-            (ev.type == UI_EV_MOUSE_DOWN || ev.type == UI_EV_MOUSE_MOVE ||
-             ev.type == UI_EV_MOUSE_UP) &&
             ui_win_content(g_wins[WT_RICHTEXT], &c) == 0) {
             gfx_rect_t box_r, view_r, sb_r;
-            int32_t old_pos = g_rt_sb.pos;
             rt_win_layout(&c, &box_r, &view_r, &sb_r);
-            if (ui_scrollbar_event(&sb_r, &g_rt_sb, &ev)) {
-                if (g_rt_sb.pos != old_pos) {
-                    if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
-                        rt_scroll(&g_rt_doc, &view_r, old_pos, g_rt_sb.pos);
-                        ui_draw_scrollbar(&sb_r, &g_rt_sb);
-                        ui_win_end_draw();
-                    } else {
-                        ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
-                        ui_win_invalidate(g_wins[WT_RICHTEXT], &sb_r);
-                    }
-                } else {
-                    ui_win_invalidate(g_wins[WT_RICHTEXT], &sb_r);
-                }
+            rt_scroll_geometry(&c, &view_r, &sb_r);
+            if (ui_scroll_view_event(&g_rt_view, &ev))
                 continue;
-            }
             if (ev.type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&view_r, ev.x, ev.y)) {
                 rt_hit_t hit;
                 if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0) {

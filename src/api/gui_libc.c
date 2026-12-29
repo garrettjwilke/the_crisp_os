@@ -1156,185 +1156,340 @@ static uint32_t sd_ms_to_ticks(uint16_t ms, uint16_t def_ms)
     return t ? t : 1U;
 }
 
-static void sd_set_pending(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, uint8_t on)
+/* ---- Shared scroll view controller ------------------------------------- */
+
+static void sv_set_pending(ui_scroll_view_t *v, int on)
 {
-    sd->pending = on;
-    if (!sb)
-        sb = sd->sb;
-    if (sb) {
+    v->pending = on ? 1 : 0;
+    if (v->sb) {
         if (on)
-            sb->flags |= UI_SB_DEFERRING;
+            v->sb->flags |= UI_SB_DEFERRING;
         else
-            sb->flags &= (uint16_t)~UI_SB_DEFERRING;
+            v->sb->flags &= (uint16_t)~UI_SB_DEFERRING;
     }
 }
 
-void ui_scroll_defer_init(ui_scroll_defer_t *sd, int win, uint16_t timer_id, ui_scrollbar_t *sb)
+static void sv_preview(ui_scroll_view_t *v)
+{
+    if (!v || !v->paint_chrome)
+        return;
+    if (ui_win_begin_scroll(v->win) == 0) {
+        v->paint_chrome(v->ctx, 1);
+        ui_win_end_draw();
+    }
+}
+
+static void sv_commit(ui_scroll_view_t *v)
+{
+    gfx_rect_t clip;
+    int32_t old_pos, delta;
+    int horiz, extent, ad;
+
+    if (!v || !v->sb)
+        return;
+    old_pos = v->rendered_pos;
+    if (v->sb->pos == old_pos) {
+        sv_set_pending(v, 0);
+        sv_preview(v);
+        return;
+    }
+    if (ui_win_begin_scroll(v->win) != 0) {
+        v->rendered_pos = v->sb->pos;
+        sv_set_pending(v, 0);
+        /* Let the app paint through its normal full-window path at the
+         * committed offset instead of relying on a generic window redraw. */
+        if (v->redraw_all)
+            v->redraw_all(v->ctx);
+        else
+            ui_win_invalidate(v->win, 0);
+        return;
+    }
+
+    horiz = (v->sb->flags & UI_SB_HORIZONTAL) != 0;
+    clip = v->view_r;
+    if (clip.w <= 0 || clip.h <= 0 || !v->paint_content) {
+        ui_win_end_draw();
+        v->rendered_pos = v->sb->pos;
+        sv_set_pending(v, 0);
+        ui_win_invalidate(v->win, 0);
+        return;
+    }
+
+    delta = (v->sb->pos - old_pos) * (v->unit > 0 ? v->unit : 1);
+    if (horiz) {
+        extent = clip.w;
+        ad = delta < 0 ? -delta : delta;
+        if (ad > 0 && ad < extent) {
+            gfx_scroll_rect(&clip, -delta, 0);
+            if (delta > 0) {
+                clip.x = (int16_t)(clip.x + clip.w - ad);
+                clip.w = (int16_t)ad;
+            } else {
+                clip.w = (int16_t)ad;
+            }
+        }
+    } else {
+        extent = clip.h;
+        ad = delta < 0 ? -delta : delta;
+        if (ad > 0 && ad < extent) {
+            gfx_scroll_rect(&clip, 0, -delta);
+            if (delta > 0) {
+                clip.y = (int16_t)(clip.y + clip.h - ad);
+                clip.h = (int16_t)ad;
+            } else {
+                clip.h = (int16_t)ad;
+            }
+        }
+    }
+
+    v->rendered_pos = v->sb->pos;
+    sv_set_pending(v, 0);
+    v->paint_content(v->ctx, &clip, v->sb->pos);
+    if (v->paint_chrome)
+        v->paint_chrome(v->ctx, 0);
+    ui_win_end_draw();
+}
+
+static void sv_schedule(ui_scroll_view_t *v)
+{
+    uint32_t now = get_ticks();
+    uint32_t rapid_ticks = sd_ms_to_ticks(v->rapid_ms, 180);
+    uint32_t settle_ms = v->settle_ms ? (uint32_t)v->settle_ms : 180U;
+    int rapid = v->pending ||
+                (v->last_tick != 0 && (now - v->last_tick) <= rapid_ticks);
+
+    v->last_tick = now;
+    if (rapid) {
+        sv_set_pending(v, 1);
+        ui_timer_set(v->win, v->timer_id, settle_ms);
+        sv_preview(v);
+    } else {
+        sv_commit(v);
+    }
+}
+
+void ui_scroll_view_init(ui_scroll_view_t *v, int win, uint16_t timer_id,
+                         ui_scrollbar_t *sb, const gfx_rect_t *view_r,
+                         const gfx_rect_t *sb_r,
+                         ui_scroll_paint_fn paint_content,
+                         ui_scroll_chrome_fn paint_chrome,
+                         ui_scroll_redraw_fn redraw_all, void *ctx)
 {
     uint8_t *p;
     unsigned int i;
 
-    if (!sd)
+    if (!v)
         return;
-    p = (uint8_t *)sd;
-    for (i = 0; i < sizeof(*sd); i++)
+    p = (uint8_t *)v;
+    for (i = 0; i < sizeof(*v); i++)
         p[i] = 0;
-    sd->win = win;
-    sd->sb = sb;
-    sd->timer_id = timer_id;
+    v->win = win;
+    v->timer_id = timer_id;
+    v->sb = sb;
+    v->paint_content = paint_content;
+    v->paint_chrome = paint_chrome;
+    v->redraw_all = redraw_all;
+    v->ctx = ctx;
+    v->unit = 1;
+    if (view_r)
+        v->view_r = *view_r;
+    if (sb_r)
+        v->sb_r = *sb_r;
     if (sb) {
         sb->flags |= UI_SB_DEFER;
         sb->flags &= (uint16_t)~UI_SB_DEFERRING;
-        sd->rendered_pos = sb->pos;
+        v->rendered_pos = sb->pos;
     }
 }
 
-void ui_scroll_defer_sync(ui_scroll_defer_t *sd, int32_t rendered_pos)
+void ui_scroll_view_set_geometry(ui_scroll_view_t *v,
+                                 const gfx_rect_t *view_r,
+                                 const gfx_rect_t *sb_r)
 {
-    if (!sd)
+    if (!v)
         return;
-    sd->rendered_pos = rendered_pos;
-    sd_set_pending(sd, sd->sb, 0);
+    if (view_r)
+        v->view_r = *view_r;
+    if (sb_r)
+        v->sb_r = *sb_r;
 }
 
-void ui_scroll_defer_cancel(ui_scroll_defer_t *sd)
+void ui_scroll_view_set_unit(ui_scroll_view_t *v, int32_t pixels_per_unit)
 {
-    if (!sd)
+    if (!v)
         return;
-    if (sd->pending || sd->holding)
-        ui_timer_cancel(sd->win, sd->timer_id);
-    sd_set_pending(sd, sd->sb, 0);
-    sd->holding = 0;
+    v->unit = pixels_per_unit > 0 ? pixels_per_unit : 1;
 }
 
-int ui_scroll_defer_notify(ui_scroll_defer_t *sd, ui_scrollbar_t *sb, int32_t new_pos)
+void ui_scroll_view_sync(ui_scroll_view_t *v, int32_t rendered_pos)
 {
-    uint32_t now, dt, rapid_ticks;
-    uint32_t settle_ms;
-    int rapid;
+    if (!v)
+        return;
+    v->rendered_pos = rendered_pos;
+    sv_set_pending(v, 0);
+}
 
-    if (!sd || !sb)
-        return UI_SCROLL_NONE;
+void ui_scroll_view_cancel(ui_scroll_view_t *v)
+{
+    if (!v)
+        return;
+    if (v->pending || v->holding)
+        ui_timer_cancel(v->win, v->timer_id);
+    sv_set_pending(v, 0);
+    v->holding = 0;
+    if (v->sb)
+        v->sb->drag_part = 0;
+}
 
-    sd->sb = sb;
-    sb->pos = new_pos;
-    sd_clamp_pos(sb);
+void ui_scroll_view_commit(ui_scroll_view_t *v)
+{
+    if (!v || !v->sb)
+        return;
+    if (v->pending || v->holding)
+        ui_timer_cancel(v->win, v->timer_id);
+    v->holding = 0;
+    v->sb->drag_part = 0;
+    sv_set_pending(v, 0);
+    if (v->sb->pos != v->rendered_pos)
+        sv_commit(v);
+    else
+        sv_preview(v);
+}
 
-    now = get_ticks();
-    rapid_ticks = sd_ms_to_ticks(sd->rapid_ms, 180);
-    settle_ms = sd->settle_ms ? (uint32_t)sd->settle_ms : 180U;
-    dt = now - sd->last_tick;
-    rapid = (sd->pending || (sd->last_tick != 0 && dt <= rapid_ticks));
-    sd->last_tick = now;
+int ui_scroll_view_scroll(ui_scroll_view_t *v, int32_t new_pos)
+{
+    int32_t old_pos;
 
-    if (rapid) {
-        sd_set_pending(sd, sb, 1);
-        ui_timer_set(sd->win, sd->timer_id, settle_ms);
-        return UI_SCROLL_DEFER;
+    if (!v || !v->sb)
+        return 0;
+    old_pos = v->sb->pos;
+    v->sb->pos = new_pos;
+    sd_clamp_pos(v->sb);
+    if (v->sb->pos == old_pos && !v->pending)
+        return 1;
+    sv_schedule(v);
+    return 1;
+}
+
+static void sv_cancel_to_rendered(ui_scroll_view_t *v)
+{
+    if (v->pending || v->holding)
+        ui_timer_cancel(v->win, v->timer_id);
+    v->holding = 0;
+    v->sb->drag_part = 0;
+    v->sb->pos = v->rendered_pos;
+    sv_set_pending(v, 0);
+}
+
+int ui_scroll_view_event(ui_scroll_view_t *v, const ui_event_t *ev)
+{
+    uint32_t repeat_ms;
+    int was_drag;
+
+    if (!v || !v->sb || !ev)
+        return 0;
+    repeat_ms = v->repeat_ms ? (uint32_t)v->repeat_ms : 50U;
+
+    /* Clicking content abandons an uncommitted preview and acts on what the
+     * user can actually see. Scrollbar clicks and wheel input keep the target. */
+    if (ev->type == UI_EV_MOUSE_DOWN && v->pending &&
+        !gfx_rect_contains(&v->sb_r, ev->x, ev->y)) {
+        sv_cancel_to_rendered(v);
+        sv_preview(v);
     }
-    return UI_SCROLL_RENDER;
-}
 
-int ui_scroll_defer_event(ui_scroll_defer_t *sd, const gfx_rect_t *sb_r,
-                          ui_scrollbar_t *sb, const ui_event_t *ev)
-{
-    uint32_t settle_ms, repeat_ms;
-
-    if (!sd || !sb || !ev)
-        return UI_SCROLL_NONE;
-
-    sd->sb = sb;
-    settle_ms = sd->settle_ms ? (uint32_t)sd->settle_ms : 180U;
-    repeat_ms = sd->repeat_ms ? (uint32_t)sd->repeat_ms : 50U;
-
-    if (ev->type == UI_EV_TIMER && ev->key == sd->timer_id) {
-        if (sb->drag_part == 1 || sb->drag_part == 2) {
-            int32_t step = sb->step > 0 ? sb->step : 1;
-            int32_t old_pos = sb->pos;
-            sb->pos += (sb->drag_part == 1) ? -step : step;
-            sd_clamp_pos(sb);
-            sd->holding = 1;
-            sd->last_tick = get_ticks();
-            ui_timer_set(sd->win, sd->timer_id, repeat_ms);
-            if (sb->pos != old_pos) {
-                sd_set_pending(sd, sb, 1);
-                return UI_SCROLL_DEFER;
+    if (ev->type == UI_EV_TIMER && ev->key == v->timer_id) {
+        if (v->sb->drag_part == 1 || v->sb->drag_part == 2) {
+            int32_t step = v->sb->step > 0 ? v->sb->step : 1;
+            int32_t old_pos = v->sb->pos;
+            v->sb->pos += (v->sb->drag_part == 1) ? -step : step;
+            sd_clamp_pos(v->sb);
+            v->holding = 1;
+            v->last_tick = get_ticks();
+            sv_set_pending(v, 1);
+            if (v->sb->pos != old_pos) {
+                ui_timer_set(v->win, v->timer_id, repeat_ms);
+                sv_preview(v);
             }
-            return UI_SCROLL_NONE;
+            return 1;
         }
-        sd->holding = 0;
-        if (sd->pending) {
-            sd_set_pending(sd, sb, 0);
-            return (sb->pos != sd->rendered_pos) ? UI_SCROLL_COMMIT : UI_SCROLL_NONE;
+        v->holding = 0;
+        if (v->pending) {
+            sv_set_pending(v, 0);
+            if (v->sb->pos != v->rendered_pos)
+                sv_commit(v);
+            else
+                sv_preview(v);
         }
-        return UI_SCROLL_NONE;
+        return 1;
     }
-
-    if (!sb_r || sb_r->w <= 0 || sb_r->h <= 0)
-        return UI_SCROLL_NONE;
 
     if (ev->type == UI_EV_MOUSE_UP) {
-        uint8_t was_drag = sb->drag_part;
-        int consumed = ui_scrollbar_event(sb_r, sb, ev);
-        if (!consumed && !was_drag)
-            return UI_SCROLL_NONE;
-        if (sd->holding || was_drag == 1 || was_drag == 2) {
-            ui_timer_cancel(sd->win, sd->timer_id);
-            sd->holding = 0;
-        }
-        if (was_drag != 0) {
-            if (sd->pending || sb->pos != sd->rendered_pos) {
-                ui_timer_cancel(sd->win, sd->timer_id);
-                sd_set_pending(sd, sb, 0);
-                return UI_SCROLL_COMMIT;
-            }
-            sd_set_pending(sd, sb, 0);
-            return UI_SCROLL_DEFER;
-        }
-        return UI_SCROLL_NONE;
+        was_drag = v->sb->drag_part;
+        if (was_drag == 0)
+            return 0;
+        ui_scrollbar_event(&v->sb_r, v->sb, ev);
+        v->holding = 0;
+        ui_timer_cancel(v->win, v->timer_id);
+        if (v->pending || v->sb->pos != v->rendered_pos)
+            sv_commit(v);
+        else
+            sv_preview(v);
+        return 1;
     }
 
-    if (ev->type == UI_EV_MOUSE_MOVE && sb->drag_part == 3) {
-        if (!ui_scrollbar_event(sb_r, sb, ev))
-            return UI_SCROLL_NONE;
-        sd_set_pending(sd, sb, 1);
-        sd->last_tick = get_ticks();
-        return UI_SCROLL_DEFER;
+    if (ev->type == UI_EV_MOUSE_MOVE && v->sb->drag_part == 3) {
+        v->last_tick = get_ticks();
+        if (ui_scrollbar_event(&v->sb_r, v->sb, ev)) {
+            sv_set_pending(v, 1);
+            sv_preview(v);
+        }
+        return 1;
     }
 
     if (ev->type == UI_EV_MOUSE_DOWN) {
-        uint32_t now, dt, rapid_ticks;
-        int rapid;
-        if (!ui_scrollbar_event(sb_r, sb, ev))
-            return UI_SCROLL_NONE;
-        now = get_ticks();
-        rapid_ticks = sd_ms_to_ticks(sd->rapid_ms, 180);
-        dt = now - sd->last_tick;
-        rapid = (sd->pending || (sd->last_tick != 0 && dt <= rapid_ticks));
-        sd->last_tick = now;
-
-        if (sb->drag_part == 3) {
-            sd_set_pending(sd, sb, 1);
-            return UI_SCROLL_DEFER;
+        if (!ui_scrollbar_event(&v->sb_r, v->sb, ev))
+            return 0;
+        if (v->sb->drag_part == 3) {
+            v->last_tick = get_ticks();
+            sv_set_pending(v, 1);
+            sv_preview(v);
+            return 1;
         }
-        if (sb->drag_part == 1 || sb->drag_part == 2) {
-            sd->holding = 1;
-            ui_timer_set(sd->win, sd->timer_id, 260U);
+        if (v->sb->drag_part == 1 || v->sb->drag_part == 2) {
+            uint32_t now = get_ticks();
+            uint32_t rapid_ticks = sd_ms_to_ticks(v->rapid_ms, 180);
+            int rapid = v->pending ||
+                        (v->last_tick != 0 &&
+                         (now - v->last_tick) <= rapid_ticks);
+            v->holding = 1;
+            v->last_tick = now;
+            ui_timer_set(v->win, v->timer_id, 260U);
             if (rapid) {
-                sd_set_pending(sd, sb, 1);
-                return UI_SCROLL_DEFER;
+                sv_set_pending(v, 1);
+                sv_preview(v);
+            } else {
+                sv_commit(v);
             }
-            return UI_SCROLL_RENDER;
+            return 1;
         }
-        if (rapid) {
-            sd_set_pending(sd, sb, 1);
-            ui_timer_set(sd->win, sd->timer_id, settle_ms);
-            return UI_SCROLL_DEFER;
-        }
-        return UI_SCROLL_RENDER;
+        sv_schedule(v);
+        return 1;
     }
 
-    return UI_SCROLL_NONE;
+    if (ev->type == UI_EV_MOUSE_WHEEL) {
+        int inside = gfx_rect_contains(&v->view_r, ev->x, ev->y) ||
+                     gfx_rect_contains(&v->sb_r, ev->x, ev->y);
+        if (!inside)
+            return 0;
+        if (ui_scrollbar_event(&v->sb_r, v->sb, ev))
+            sv_schedule(v);
+        else
+            sv_preview(v);
+        return 1;
+    }
+
+    return 0;
 }
 
 int ui_win_set_unsaved(int win, int unsaved)
