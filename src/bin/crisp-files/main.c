@@ -1924,7 +1924,7 @@ static void files_settings_modal(void)
         return;
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(mw, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)mw)
             break;

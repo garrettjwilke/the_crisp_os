@@ -284,7 +284,7 @@ int settings_pat_editor_run(const char *initial_ref, char *saved_ref_out, size_t
         return 0;
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -586,7 +586,7 @@ int settings_pat_picker_run(const char *title, char *cur_ref, size_t cap,
     g_ed_parent_redraw = pick_redraw_for_child;
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;

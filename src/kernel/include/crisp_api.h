@@ -201,6 +201,7 @@
 #define API_GFX_BATCH          186
 #define API_UI_PERF_GET        187
 #define API_UI_WIN_POWER_REPLY 188
+#define API_UI_WAIT_EVENT_WIN  189
 
 typedef struct {
     uint32_t api_calls;

@@ -2021,3 +2021,12 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
         geom_poll_saves();
     return rc;
 }
+
+int ui_wait_event_for(int win, ui_event_t *out)
+{
+    int rc = (int)api_call2(API_UI_WAIT_EVENT_WIN, (uint32_t)win,
+                            (uint32_t)(uintptr_t)out);
+    if (geom_event_check(out, rc))
+        geom_poll_saves();
+    return rc;
+}

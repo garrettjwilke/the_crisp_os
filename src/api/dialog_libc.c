@@ -497,7 +497,7 @@ static int dlg_run(const char *title, const char *msg, int confirm,
         crisp_beep();
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -636,7 +636,7 @@ int ui_confirm3(const char *title, const char *msg, const char *ok_label,
     crisp_beep();
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win) {
             result = UI_SAVE_CANCEL;
@@ -1504,7 +1504,7 @@ static int file_dialog(char *path, int cap, int save,
 
     for (;;) {
         gfx_rect_t c, bc_r, side_r, list_r, tf_r, type_r, view_r, hid_r, ok, cancel;
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -1931,7 +1931,7 @@ int ui_save_file_in_dir(const char *title, const char *dir,
         gfx_rect_t c, list_r, tf_r, hid_r, ok, cancel;
         int try_save = 0;
 
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -2275,7 +2275,7 @@ int ui_prompt(const char *title, const char *label, char *buf, int cap)
     tf.caret_on = 1;
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;

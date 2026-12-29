@@ -229,6 +229,7 @@ int      snd_write(const void *buf, uint32_t len);
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
 int      ui_wait_event_timeout(ui_event_t *out, uint32_t ms);
+int      ui_wait_event_for(int win, ui_event_t *out);
 int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags);
 int      ui_win_menu_show(int win, int visible);
 int      ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags);

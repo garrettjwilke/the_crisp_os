@@ -790,6 +790,20 @@ static void ev_push(const ui_event_t *ev)
     ev_push_client(ui_client_pid(ev_target_pid(ev)), ev);
 }
 
+static void ev_pop_commit(ui_client_t *c, const ui_event_t *ev)
+{
+    c->widget_fast = 0;
+    if (ev->type == UI_EV_REDRAW) {
+        c->redraw_queued = 0;
+        c->redraw_live = 1;
+        g_redraw_queued = any_redraw_queued();
+        g_redraw_live = 1;
+    } else {
+        c->redraw_live = 0;
+        g_redraw_live = 0;
+    }
+}
+
 static int ev_pop(ui_event_t *out)
 {
     ui_client_t *c = ui_client_cur();
@@ -806,17 +820,72 @@ static int ev_pop(ui_event_t *out)
     c->tail = (uint8_t)((c->tail + 1U) % UI_EV_QDEPTH);
     c->count--;
     irq_restore(sr);
-    c->widget_fast = 0;
-    if (out->type == UI_EV_REDRAW) {
-        c->redraw_queued = 0;
-        c->redraw_live = 1;
-        g_redraw_queued = any_redraw_queued();
-        g_redraw_live = 1;
-    } else {
-        c->redraw_live = 0;
-        g_redraw_live = 0;
-    }
+    ev_pop_commit(c, out);
     return 1;
+}
+
+static int ev_matches_win(const ui_event_t *ev, int win)
+{
+    /* REDRAW is process-wide (ev.win == 0); every window may repaint. */
+    return ev->type == UI_EV_REDRAW || ev->win == (uint16_t)win;
+}
+
+static int ev_has_for(ui_client_t *c, int win)
+{
+    int i;
+
+    if (!c)
+        return 0;
+    if (win <= 0)
+        return c->count > 0;
+    for (i = 0; i < (int)c->count; i++) {
+        uint8_t pos = (uint8_t)((c->tail + i) % UI_EV_QDEPTH);
+        if (ev_matches_win(&c->q[pos], win))
+            return 1;
+    }
+    return 0;
+}
+
+/* Pop the first event addressed to win (or a process-wide REDRAW), leaving
+ * events for other windows of this process queued for the main loop. */
+static int ev_pop_for(int win, ui_event_t *out)
+{
+    ui_client_t *c = ui_client_cur();
+    uint16_t sr;
+    int i, idx = -1;
+
+    if (!c)
+        return 0;
+    sr = irq_save();
+    for (i = 0; i < (int)c->count; i++) {
+        uint8_t pos = (uint8_t)((c->tail + i) % UI_EV_QDEPTH);
+        if (ev_matches_win(&c->q[pos], win)) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        irq_restore(sr);
+        return 0;
+    }
+    *out = c->q[(uint8_t)((c->tail + idx) % UI_EV_QDEPTH)];
+    for (i = idx; i + 1 < (int)c->count; i++) {
+        uint8_t dst = (uint8_t)((c->tail + i) % UI_EV_QDEPTH);
+        uint8_t src = (uint8_t)((c->tail + i + 1) % UI_EV_QDEPTH);
+        c->q[dst] = c->q[src];
+    }
+    c->count--;
+    c->head = (uint8_t)((c->head + UI_EV_QDEPTH - 1U) % UI_EV_QDEPTH);
+    irq_restore(sr);
+    ev_pop_commit(c, out);
+    return 1;
+}
+
+static int ev_pop_wait(int win, ui_event_t *out)
+{
+    if (win > 0)
+        return ev_pop_for(win, out);
+    return ev_pop(out);
 }
 
 static ui_win_t *win_get(int id)
@@ -7181,7 +7250,7 @@ static uint32_t ui_wait_ticks(void)
     return best;
 }
 
-int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
+static int ui_wait_event_filtered(int win, ui_event_t *out, uint32_t ms)
 {
     ui_client_t *c;
     uint32_t start;
@@ -7203,7 +7272,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
             ui_flush_frame();
         ui_gui_unlock();
         toast_fire_pending();
-        if (ev_pop(out)) {
+        if (ev_pop_wait(win, out)) {
             if (out->type == UI_EV_MOUSE_MOVE)
                 cursor_move_delivered();
             return 1;
@@ -7216,7 +7285,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
                 cursor_set_auto_busy(0);
             }
         }
-        if (ev_pop(out)) {
+        if (ev_pop_wait(win, out)) {
             if (c)
                 c->waiting = 0;
             if (out->type == UI_EV_MOUSE_MOVE)
@@ -7232,7 +7301,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
             if (!c->redraw_queued && pid_has_dirty(c->pid))
                 post_redraw();
             ui_gui_unlock();
-            if (ev_pop(out)) {
+            if (ev_pop_wait(win, out)) {
                 if (c)
                     c->waiting = 0;
                 if (out->type == UI_EV_MOUSE_MOVE)
@@ -7248,7 +7317,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
         }
         /* A key can land in the GUI ring while this client is asleep.
          * Do not sit out the idle timeout if input is already waiting. */
-        if (kbd_gui_pending() || (c && c->count > 0)) {
+        if (kbd_gui_pending() || ev_has_for(c, win)) {
             ui_gui_lock();
             ui_pump_input();
             ui_gui_unlock();
@@ -7271,7 +7340,7 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
             sr = irq_save();
             if (c && c->redraw_queued && c->count == 0)
                 c->redraw_queued = 0;
-            if (kbd_gui_pending() || (c && c->count > 0)) {
+            if (kbd_gui_pending() || ev_has_for(c, win)) {
                 irq_restore(sr);
                 continue;
             }
@@ -7283,9 +7352,19 @@ int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
     }
 }
 
+int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
+{
+    return ui_wait_event_filtered(0, out, ms);
+}
+
 int ui_wait_event(ui_event_t *out)
 {
-    return ui_wait_event_timeout(out, 0);
+    return ui_wait_event_filtered(0, out, 0);
+}
+
+int ui_wait_event_for(int win, ui_event_t *out)
+{
+    return ui_wait_event_filtered(win, out, 0);
 }
 
 static void ui_drop_pid_windows(uint16_t pid)

@@ -158,7 +158,7 @@ int ui_font_picker(const char *title, char *cur_font, int cap, int fallback_id,
         return 0;
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -357,7 +357,7 @@ int ui_choice_picker(const char *title, const char *const *items, int count,
 
     for (;;) {
         int lr;
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)win)
             break;
@@ -742,7 +742,7 @@ int ui_settings_run(const ui_settings_desc_t *desc)
     ui_win_set_overflow(sw.win, UI_OVERFLOW_CLIP);
 
     for (;;) {
-        if (ui_wait_event(&ev) <= 0)
+        if (ui_wait_event_for(sw.win, &ev) <= 0)
             continue;
         if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)sw.win)
             break;

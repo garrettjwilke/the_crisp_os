@@ -719,7 +719,7 @@ static int fmt_dialog(const entry_t *e)
     if (win < 0)
         return 0;
 
-    while (!done && ui_wait_event(&ev) > 0) {
+    while (!done && ui_wait_event_for(win, &ev) > 0) {
         gfx_rect_t c;
         fmt_layout_t l;
         int rc;

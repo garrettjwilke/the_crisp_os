@@ -128,6 +128,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_wait_event((ui_event_t *)(uintptr_t)a1);
     case API_UI_WAIT_EVENT_TO:
         return ui_wait_event_timeout((ui_event_t *)(uintptr_t)a1, a2);
+    case API_UI_WAIT_EVENT_WIN:
+        return ui_wait_event_for((int)a1, (ui_event_t *)(uintptr_t)a2);
     case API_UI_WIN_SET_MENU:
         return ui_win_set_menu((int)a1, (const ui_menu_t *)(uintptr_t)a2,
                                (int)a3, a4);

@@ -444,6 +444,7 @@ static inline int ui_focus_handle_key(ui_focus_t *f, const ui_event_t *ev)
 int      ui_poll_event(ui_event_t *out);
 int      ui_wait_event(ui_event_t *out);
 int      ui_wait_event_timeout(ui_event_t *out, uint32_t ms);
+int      ui_wait_event_for(int win, ui_event_t *out);
 int      ui_win_set_menu(int win, const ui_menu_t *menus, int nmenus, uint32_t flags);
 int      ui_win_menu_show(int win, int visible);
 int      ui_win_set_context_menu(int win, const ui_menu_item_t *items, int nitems);
