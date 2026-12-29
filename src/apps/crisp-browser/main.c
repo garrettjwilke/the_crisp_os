@@ -186,8 +186,8 @@ static void set_addr_text(const char *u)
 static void update_window_title(void)
 {
     char title[96];
-    if (g_br.page.title[0] && strcmp(g_br.page.title, "nugsurf") != 0)
-        snprintf(title, sizeof(title), "%s - %s", g_br.page.title, BROWSER_TITLE);
+    if (g_br.page->title[0] && strcmp(g_br.page->title, "nugsurf") != 0)
+        snprintf(title, sizeof(title), "%s - %s", g_br.page->title, BROWSER_TITLE);
     else
         snprintf(title, sizeof(title), "%s", BROWSER_TITLE);
     ui_win_set_title(g_br.win, title);
@@ -227,26 +227,26 @@ void browser_rebuild_sidebar(void)
     int i, n = 0;
 
     if (g_br.prefs.sb_mode == SB_BOOKMARKS) {
-        for (i = 0; i < g_br.bms.n && n < CACHE_MAX; i++) {
+        for (i = 0; i < g_br.bms->n && n < CACHE_MAX; i++) {
             snprintf(g_br.sb_labels[n], sizeof(g_br.sb_labels[0]), "%.44s",
-                     g_br.bms.item[i].title[0] ? g_br.bms.item[i].title : g_br.bms.item[i].url);
+                     g_br.bms->item[i].title[0] ? g_br.bms->item[i].title : g_br.bms->item[i].url);
             g_br.sb_items[n] = g_br.sb_labels[n];
             g_br.sb_map[n] = i;
             n++;
         }
     } else if (g_br.prefs.sb_mode == SB_SESSIONS) {
-        for (i = 0; i < g_br.sess.n && n < CACHE_MAX; i++) {
+        for (i = 0; i < g_br.sess->n && n < CACHE_MAX; i++) {
             snprintf(g_br.sb_labels[n], sizeof(g_br.sb_labels[0]), "%.34s (%d)",
-                     g_br.sess.item[i].name, g_br.sess.item[i].ntabs);
+                     g_br.sess->item[i].name, g_br.sess->item[i].ntabs);
             g_br.sb_items[n] = g_br.sb_labels[n];
             g_br.sb_map[n] = i;
             n++;
         }
     } else {
         int idxs[CACHE_MAX];
-        int cnt = cache_filter(&g_br.cache, g_br.sb_search_buf, idxs, CACHE_MAX);
+        int cnt = cache_filter(g_br.cache, g_br.sb_search_buf, idxs, CACHE_MAX);
         for (i = 0; i < cnt && n < CACHE_MAX; i++) {
-            const struct cache_entry *e = &g_br.cache.item[idxs[i]];
+            const struct cache_entry *e = &g_br.cache->item[idxs[i]];
             snprintf(g_br.sb_labels[n], sizeof(g_br.sb_labels[0]), "%.34s (%dK)",
                      e->title[0] ? e->title : e->url, (e->size + 1023) / 1024);
             g_br.sb_items[n] = g_br.sb_labels[n];
@@ -268,7 +268,7 @@ static void save_current_tab_meta(void)
     struct browser_tab *T = &g_br.tabs[g_br.cur_tab];
     snprintf(T->url, sizeof(T->url), "%s", g_br.cur_url);
     snprintf(T->title, sizeof(T->title), "%s",
-             g_br.page.title[0] ? g_br.page.title : BROWSER_TITLE);
+             g_br.page->title[0] ? g_br.page->title : BROWSER_TITLE);
     T->top_line = g_br.top_line;
     T->loaded = 1;
 }
@@ -355,15 +355,15 @@ static void fetch_status_cb(const char *msg, void *ctx)
 static void load_inline_images(void)
 {
     int i, max_w, max_h;
-    if (!g_br.prefs.inline_imgs || g_br.page.nimgs <= 0)
+    if (!g_br.prefs.inline_imgs || g_br.page->nimgs <= 0)
         return;
 
     max_w = g_br.lay.view_r.w - 12;
     if (max_w < 64) max_w = 64;
     max_h = g_br.prefs.img_max_h;
 
-    for (i = 0; i < g_br.page.nimgs; i++) {
-        struct html_img *I = &g_br.page.imgs[i];
+    for (i = 0; i < g_br.page->nimgs; i++) {
+        struct html_img *I = &g_br.page->imgs[i];
         unsigned char *body = NULL;
         int blen = 0;
         struct http_info info;
@@ -406,7 +406,7 @@ static void load_inline_images(void)
                 I->box_w = I->pic.w;
                 I->box_h = I->pic.h;
                 if (need != I->nlines)
-                    html_img_set_lines(&g_br.page, i, need);
+                    html_img_set_lines(g_br.page, i, need);
             } else {
                 I->state = IMG_FAILED;
             }
@@ -428,8 +428,8 @@ static void show_error_page(const char *title, const char *msg)
              "<p><a href=\"about:home\">Return to Home Page</a></p>"
              "</body></html>",
              title, title, msg);
-    html_free(&g_br.page);
-    html_parse(&g_br.page, buf, render_page_cols(), g_br.cur_url);
+    html_free(g_br.page);
+    html_parse(g_br.page, buf, render_page_cols(), g_br.cur_url);
     g_br.top_line = 0;
     g_br.hover_link = -1;
     g_br.hover_img = -1;
@@ -461,8 +461,8 @@ static void show_https_notice(const char *https_url)
 
     snprintf(g_br.cur_url, sizeof(g_br.cur_url), "%s", https_url);
     set_addr_text(g_br.cur_url);
-    html_free(&g_br.page);
-    html_parse(&g_br.page, html, render_page_cols(), g_br.cur_url);
+    html_free(g_br.page);
+    html_parse(g_br.page, html, render_page_cols(), g_br.cur_url);
     g_br.top_line = 0;
     update_window_title();
     save_current_tab_meta();
@@ -514,11 +514,11 @@ static void display_response(const char *req_url, const char *final_url,
         hist_push(g_br.cur_url);
 
     store_raw_doc(body, blen, mime);
-    html_free(&g_br.page);
+    html_free(g_br.page);
     if (mime && strcasecmp(mime, "text/plain") == 0)
-        html_parse_plain(&g_br.page, (const char *)body, render_page_cols(), filename);
+        html_parse_plain(g_br.page, (const char *)body, render_page_cols(), filename);
     else
-        html_parse(&g_br.page, (const char *)body, render_page_cols(), g_br.cur_url);
+        html_parse(g_br.page, (const char *)body, render_page_cols(), g_br.cur_url);
 
     g_br.top_line = 0;
     g_br.hover_link = -1;
@@ -529,7 +529,7 @@ static void display_response(const char *req_url, const char *final_url,
     update_window_title();
     save_current_tab_meta();
     sync_tab_labels();
-    cache_stage_put(g_br.cur_tab, req_url, furl, g_br.page.title,
+    cache_stage_put(g_br.cur_tab, req_url, furl, g_br.page->title,
                     g_br.raw_doc_mime, body, blen);
 
     {
@@ -553,11 +553,11 @@ void browser_reflow_page(void)
     int old_top = g_br.top_line;
     if (!g_br.raw_doc || g_br.raw_doc_len <= 0)
         return;
-    html_free(&g_br.page);
+    html_free(g_br.page);
     if (strcasecmp(g_br.raw_doc_mime, "text/plain") == 0)
-        html_parse_plain(&g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
+        html_parse_plain(g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
     else
-        html_parse(&g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
+        html_parse(g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
     g_br.top_line = old_top;
     g_br.hover_link = -1;
     g_br.hover_img = -1;
@@ -637,7 +637,7 @@ void browser_navigate(const char *raw, int push, int use_cache)
 
     if (use_cache) {
         char furl[ADDR_MAX], mime[64];
-        if (cache_get(&g_br.cache, url, furl, sizeof(furl), mime, sizeof(mime), &body, &blen) == 0) {
+        if (cache_get(g_br.cache, url, furl, sizeof(furl), mime, sizeof(mime), &body, &blen) == 0) {
             char fn[96];
             http_url_filename(furl, fn, sizeof(fn));
             display_response(url, furl, mime, fn, body, blen, push, 1);
@@ -687,13 +687,13 @@ void browser_submit_form(int form_idx, int submit_ctrl)
     char query[1024];
     int qlen = 0, i;
 
-    if (form_idx < 0 || form_idx >= g_br.page.nforms)
+    if (form_idx < 0 || form_idx >= g_br.page->nforms)
         return;
-    F = &g_br.page.forms[form_idx];
+    F = &g_br.page->forms[form_idx];
     query[0] = '\0';
 
-    for (i = 0; i < g_br.page.nctrls; i++) {
-        const struct html_ctrl *C = &g_br.page.ctrls[i];
+    for (i = 0; i < g_br.page->nctrls; i++) {
+        const struct html_ctrl *C = &g_br.page->ctrls[i];
         const char *v = NULL;
         char ek[128], ev[256];
 
@@ -774,16 +774,16 @@ static void save_current_tab_state(void)
     struct browser_tab *T = &g_br.tabs[g_br.cur_tab];
     save_current_tab_meta();
     free_tab_page(T);
-    if (g_br.page.nlines > 0 || g_br.raw_doc != NULL) {
+    if (g_br.page->nlines > 0 || g_br.raw_doc != NULL) {
         T->page = (struct html_page *)malloc(sizeof(struct html_page));
         if (T->page) {
-            *T->page = g_br.page;
+            *T->page = *g_br.page;
             T->raw_doc = g_br.raw_doc;
             T->raw_doc_len = g_br.raw_doc_len;
             snprintf(T->raw_doc_mime, sizeof(T->raw_doc_mime), "%s", g_br.raw_doc_mime);
             T->layout_cols = render_page_cols();
             T->has_page = 1;
-            memset(&g_br.page, 0, sizeof(g_br.page));
+            browser_page_clear(g_br.page);
             g_br.raw_doc = NULL;
             g_br.raw_doc_len = 0;
             g_br.raw_doc_mime[0] = '\0';
@@ -795,9 +795,9 @@ static void restore_tab_state(int idx)
 {
     struct browser_tab *T = &g_br.tabs[idx];
 
-    html_free(&g_br.page);
+    html_free(g_br.page);
     free(g_br.raw_doc);
-    g_br.page = *T->page;
+    *g_br.page = *T->page;
     free(T->page);
     T->page = NULL;
     g_br.raw_doc = T->raw_doc;
@@ -884,7 +884,7 @@ void browser_close_tab(int idx)
 
     closing_active = (idx == g_br.cur_tab);
     if (closing_active) {
-        html_free(&g_br.page);
+        html_free(g_br.page);
         free(g_br.raw_doc);
         g_br.raw_doc = NULL;
         g_br.raw_doc_len = 0;
@@ -919,9 +919,9 @@ void browser_close_tab(int idx)
 
 static void clear_text_focus(void)
 {
-    if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls) {
-        g_br.page.ctrls[g_br.focus_ctrl].nf.tf.flags &= (uint16_t)~UI_W_FOCUSED;
-        g_br.page.ctrls[g_br.focus_ctrl].nf.tf.caret_on = 0;
+    if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page->nctrls) {
+        g_br.page->ctrls[g_br.focus_ctrl].nf.tf.flags &= (uint16_t)~UI_W_FOCUSED;
+        g_br.page->ctrls[g_br.focus_ctrl].nf.tf.caret_on = 0;
     }
     g_br.focus_addr = 0;
     g_br.addr_tf.flags &= (uint16_t)~UI_W_FOCUSED;
@@ -959,7 +959,7 @@ static void handle_cmd(int cmd)
     }
     case CMD_SAVE_SITE:
         if (g_br.raw_doc && g_br.raw_doc_len > 0) {
-            if (cache_put(&g_br.cache, g_br.cur_url, g_br.cur_url, g_br.page.title,
+            if (cache_put(g_br.cache, g_br.cur_url, g_br.cur_url, g_br.page->title,
                           g_br.raw_doc_mime, "Saved", g_br.raw_doc, g_br.raw_doc_len) == 0) {
                 char msg[96];
                 snprintf(msg, sizeof(msg), "Saved offline (%d KB).", (g_br.raw_doc_len + 1023) / 1024);
@@ -1029,7 +1029,7 @@ static void handle_cmd(int cmd)
         browser_navigate("http://www.inode.com/", 1, 0);
         break;
     case CMD_BM_ADD:
-        if (bm_add(&g_br.bms, g_br.page.title, g_br.cur_url) == 0) {
+        if (bm_add(g_br.bms, g_br.page->title, g_br.cur_url) == 0) {
             browser_set_status("Bookmarked.");
             browser_rebuild_sidebar();
             render_draw_sidebar();
@@ -1085,17 +1085,17 @@ static void handle_cmd(int cmd)
         }
         break;
     case CTX_OPEN_IMG:
-        if (g_br.ctx_img_idx >= 0 && g_br.ctx_img_idx < g_br.page.nimgs)
-            pic_open_url(g_br.page.imgs[g_br.ctx_img_idx].url);
+        if (g_br.ctx_img_idx >= 0 && g_br.ctx_img_idx < g_br.page->nimgs)
+            pic_open_url(g_br.page->imgs[g_br.ctx_img_idx].url);
         break;
     case CTX_SB_DELETE:
         if (g_br.ctx_sb_idx >= 0) {
             if (g_br.prefs.sb_mode == SB_BOOKMARKS)
-                bm_del(&g_br.bms, g_br.ctx_sb_idx);
+                bm_del(g_br.bms, g_br.ctx_sb_idx);
             else if (g_br.prefs.sb_mode == SB_SESSIONS)
-                sessions_del(&g_br.sess, g_br.ctx_sb_idx);
+                sessions_del(g_br.sess, g_br.ctx_sb_idx);
             else
-                cache_del(&g_br.cache, g_br.ctx_sb_idx);
+                cache_del(g_br.cache, g_br.ctx_sb_idx);
             browser_rebuild_sidebar();
             render_draw_sidebar();
         }
@@ -1115,11 +1115,11 @@ static void activate_sidebar_row(int row)
     idx = g_br.sb_map[row];
 
     if (g_br.prefs.sb_mode == SB_BOOKMARKS) {
-        if (idx >= 0 && idx < g_br.bms.n)
-            browser_navigate(g_br.bms.item[idx].url, 1, 0);
+        if (idx >= 0 && idx < g_br.bms->n)
+            browser_navigate(g_br.bms->item[idx].url, 1, 0);
     } else if (g_br.prefs.sb_mode == SB_SESSIONS) {
-        if (idx >= 0 && idx < g_br.sess.n) {
-            const struct saved_session *S = &g_br.sess.item[idx];
+        if (idx >= 0 && idx < g_br.sess->n) {
+            const struct saved_session *S = &g_br.sess->item[idx];
             int i;
             g_br.ntabs = 0;
             for (i = 0; i < S->ntabs && i < SURF_TAB_MAX; i++) {
@@ -1139,8 +1139,8 @@ static void activate_sidebar_row(int row)
             }
         }
     } else {
-        if (idx >= 0 && idx < g_br.cache.n)
-            browser_navigate(g_br.cache.item[idx].url, 1, 1);
+        if (idx >= 0 && idx < g_br.cache->n)
+            browser_navigate(g_br.cache->item[idx].url, 1, 1);
     }
 }
 
@@ -1262,11 +1262,11 @@ static void handle_main_event(const ui_event_t *ev)
         g_br.ctx_sb_idx = -1;
 
         if (lk >= 0) {
-            snprintf(g_br.ctx_url, sizeof(g_br.ctx_url), "%s", g_br.page.links[lk].url);
+            snprintf(g_br.ctx_url, sizeof(g_br.ctx_url), "%s", g_br.page->links[lk].url);
             ui_win_set_context_menu(g_br.win, link_ctx, 3);
         } else if (im >= 0) {
             g_br.ctx_img_idx = im;
-            snprintf(g_br.ctx_url, sizeof(g_br.ctx_url), "%s", g_br.page.imgs[im].url);
+            snprintf(g_br.ctx_url, sizeof(g_br.ctx_url), "%s", g_br.page->imgs[im].url);
             ui_win_set_context_menu(g_br.win, img_ctx, 2);
         } else if (g_br.prefs.bm_open && gfx_rect_contains(&g_br.lay.sb_list_r, ev->x, ev->y)) {
             int row = g_br.sb_list.selected;
@@ -1292,10 +1292,10 @@ static void handle_main_event(const ui_event_t *ev)
                 render_draw_addr();
                 return;
             }
-            if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls) {
+            if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page->nctrls) {
                 gfx_rect_t cr;
                 if (render_ctrl_rect(g_br.focus_ctrl, &cr) &&
-                    ui_w_textfield_event(&cr, &g_br.page.ctrls[g_br.focus_ctrl].nf.tf, ev) > 0) {
+                    ui_w_textfield_event(&cr, &g_br.page->ctrls[g_br.focus_ctrl].nf.tf, ev) > 0) {
                     render_draw_ctrl(g_br.focus_ctrl);
                     return;
                 }
@@ -1501,8 +1501,8 @@ static void handle_main_event(const ui_event_t *ev)
     }
 
     /* Focused HTML form text control keyboard input */
-    if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page.nctrls && ev->type == UI_EV_KEY) {
-        struct html_ctrl *C = &g_br.page.ctrls[g_br.focus_ctrl];
+    if (g_br.focus_ctrl >= 0 && g_br.focus_ctrl < g_br.page->nctrls && ev->type == UI_EV_KEY) {
+        struct html_ctrl *C = &g_br.page->ctrls[g_br.focus_ctrl];
         gfx_rect_t cr;
         if (ev->key == UI_KEY_ESC) {
             int old_c = g_br.focus_ctrl;
@@ -1548,8 +1548,8 @@ static void handle_main_event(const ui_event_t *ev)
             render_draw_addr();
 
         /* Handle open dropdown popup click first */
-        if (g_br.open_dropdown >= 0 && g_br.open_dropdown < g_br.page.nctrls) {
-            struct html_ctrl *C = &g_br.page.ctrls[g_br.open_dropdown];
+        if (g_br.open_dropdown >= 0 && g_br.open_dropdown < g_br.page->nctrls) {
+            struct html_ctrl *C = &g_br.page->ctrls[g_br.open_dropdown];
             gfx_rect_t dr;
             if (C->type == CTRL_SELECT && render_ctrl_rect(g_br.open_dropdown, &dr)) {
                 ui_dropdown_t dd;
@@ -1576,7 +1576,7 @@ static void handle_main_event(const ui_event_t *ev)
 
         ci = render_hit_ctrl(ev->x, ev->y);
         if (ci >= 0) {
-            struct html_ctrl *C = &g_br.page.ctrls[ci];
+            struct html_ctrl *C = &g_br.page->ctrls[ci];
             if (C->type == CTRL_TEXT || C->type == CTRL_PASSWORD || C->type == CTRL_TEXTAREA) {
                 gfx_rect_t cr;
                 g_br.focus_ctrl = ci;
@@ -1590,18 +1590,18 @@ static void handle_main_event(const ui_event_t *ev)
                 render_draw_viewport();
             } else if (C->type == CTRL_RADIO) {
                 int j;
-                for (j = 0; j < g_br.page.nctrls; j++) {
-                    if (g_br.page.ctrls[j].type == CTRL_RADIO &&
-                        g_br.page.ctrls[j].form_idx == C->form_idx &&
-                        strcmp(g_br.page.ctrls[j].name, C->name) == 0)
-                        g_br.page.ctrls[j].checked = 0;
+                for (j = 0; j < g_br.page->nctrls; j++) {
+                    if (g_br.page->ctrls[j].type == CTRL_RADIO &&
+                        g_br.page->ctrls[j].form_idx == C->form_idx &&
+                        strcmp(g_br.page->ctrls[j].name, C->name) == 0)
+                        g_br.page->ctrls[j].checked = 0;
                 }
                 C->checked = 1;
                 render_draw_viewport();
             } else if (C->type == CTRL_SUBMIT) {
                 browser_submit_form(C->form_idx, ci);
             } else if (C->type == CTRL_RESET) {
-                html_form_reset(&g_br.page, C->form_idx);
+                html_form_reset(g_br.page, C->form_idx);
                 render_draw_viewport();
             } else if (C->type == CTRL_SELECT) {
                 g_br.open_dropdown = (g_br.open_dropdown == ci) ? -1 : ci;
@@ -1613,16 +1613,16 @@ static void handle_main_event(const ui_event_t *ev)
         g_br.focus_ctrl = -1;
         lk = render_hit_link(ev->x, ev->y);
         if (lk >= 0) {
-            browser_navigate(g_br.page.links[lk].url, 1, 0);
+            browser_navigate(g_br.page->links[lk].url, 1, 0);
             return;
         }
 
         im = render_hit_img(ev->x, ev->y);
         if (im >= 0) {
-            if (g_br.page.imgs[im].href[0])
-                browser_navigate(g_br.page.imgs[im].href, 1, 0);
-            else if (g_br.page.imgs[im].url[0])
-                pic_open_url(g_br.page.imgs[im].url);
+            if (g_br.page->imgs[im].href[0])
+                browser_navigate(g_br.page->imgs[im].href, 1, 0);
+            else if (g_br.page->imgs[im].url[0])
+                pic_open_url(g_br.page->imgs[im].url);
             return;
         }
 
@@ -1646,12 +1646,12 @@ static void handle_main_event(const ui_event_t *ev)
         else if (ev->key == UI_KEY_HOME)
             want = 0;
         else if (ev->key == UI_KEY_END)
-            want = g_br.page.nlines;
+            want = g_br.page->nlines;
         else if (ev->key == UI_KEY_ESC)
             g_br.stop_flag = 1;
 
         if (want >= 0) {
-            int max_top = g_br.page.nlines - vis;
+            int max_top = g_br.page->nlines - vis;
             if (max_top < 0) max_top = 0;
             if (want > max_top) want = max_top;
             if (ui_scroll_defer_notify(&g_br.vscroll_defer, &g_br.vscroll, want) == UI_SCROLL_DEFER)
@@ -1678,7 +1678,35 @@ int main(int argc, char **argv)
     if (ui_init() != 0)
         return 1;
 
-    memset(&g_br, 0, sizeof(g_br));
+    /* Large tab/index tables are heap arrays so launching the browser does not
+     * zero hundreds of KB of BSS. Only opened/loaded entries are initialized. */
+    g_br.tabs = (struct browser_tab *)malloc(sizeof(struct browser_tab) * SURF_TAB_MAX);
+    g_br.sb_labels = (char (*)[48])malloc((size_t)CACHE_MAX * 48);
+    g_br.bms = (struct bookmarks *)malloc(sizeof(*g_br.bms));
+    g_br.sess = (struct session_list *)malloc(sizeof(*g_br.sess));
+    g_br.cache = (struct cache_index *)malloc(sizeof(*g_br.cache));
+    g_br.page = (struct html_page *)malloc(sizeof(*g_br.page));
+    if (!g_br.tabs || !g_br.sb_labels || !g_br.bms || !g_br.sess ||
+        !g_br.cache || !g_br.page) {
+        ui_shutdown();
+        return 1;
+    }
+    browser_page_clear(g_br.page);
+    {
+        struct browser_tab *T0 = &g_br.tabs[0];
+        T0->url[0] = '\0';
+        T0->title[0] = '\0';
+        T0->top_line = 0;
+        T0->loaded = 0;
+        T0->has_page = 0;
+        T0->layout_cols = 0;
+        T0->page = NULL;
+        T0->raw_doc = NULL;
+        T0->raw_doc_len = 0;
+        T0->raw_doc_mime[0] = '\0';
+        T0->hist_n = 0;
+        T0->hist_i = -1;
+    }
     g_br.running = 1;
     g_br.hover_link = -1;
     g_br.hover_img = -1;
@@ -1687,9 +1715,9 @@ int main(int argc, char **argv)
     g_br.cur_cursor = UI_CURSOR_ARROW;
 
     prefs_load(&g_br.prefs);
-    bm_load(&g_br.bms);
-    sessions_load_all(&g_br.sess);
-    cache_load_index(&g_br.cache);
+    bm_load(g_br.bms);
+    sessions_load_all(g_br.sess);
+    cache_load_index(g_br.cache);
 
     render_init_metrics();
 
@@ -1833,7 +1861,7 @@ int main(int argc, char **argv)
     if (g_br.prefs.save_tabs_on_quit) {
         int i;
         for (i = 0; i < g_br.ntabs; i++)
-            cache_stage_commit(&g_br.cache, i, "Saved");
+            cache_stage_commit(g_br.cache, i, "Saved");
     }
     browser_save_session_state();
     prefs_save(&g_br.prefs);
@@ -1846,8 +1874,14 @@ int main(int argc, char **argv)
         for (i = 0; i < g_br.ntabs; i++)
             free_tab_page(&g_br.tabs[i]);
     }
-    html_free(&g_br.page);
+    html_free(g_br.page);
+    free(g_br.page);
     free(g_br.raw_doc);
+    free(g_br.tabs);
+    free(g_br.sb_labels);
+    free(g_br.bms);
+    free(g_br.sess);
+    free(g_br.cache);
     ui_win_destroy(g_br.win);
     ui_shutdown();
     return 0;

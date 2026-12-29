@@ -1,0 +1,157 @@
+--- a/session.c
++++ b/session.c
+@@ -3,13 +3,21 @@
+ 
+ #include <fcntl.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+ #define SESS_BUF 8192
+ 
+-static char sess_buf[SESS_BUF];
++static char *sess_buf;
+ 
++static char *session_buf(void)
++{
++	if (!sess_buf)
++		sess_buf = (char *)malloc(SESS_BUF);
++	return sess_buf;
++}
++
+ void session_clear(struct session_state *s)
+ {
+ 	memset(s, 0, sizeof(*s));
+@@ -140,10 +148,11 @@
+ int session_load(struct session_state *s)
+ {
+ 	char path[216];
++	char *buf = session_buf();
+ 	int fd, n, ok = -1;
+ 
+ 	session_clear(s);
+-	if (!prefs_home_ok())
++	if (!buf || !prefs_home_ok())
+ 		return -1;
+ 	prefs_cfg_file(path, (int)sizeof(path), "session");
+ 	fd = open(path, O_RDONLY);
+@@ -153,12 +162,12 @@
+ 		if (fd < 0)
+ 			return -1;
+ 	}
+-	n = (int)read(fd, sess_buf, sizeof(sess_buf) - 1);
++	n = (int)read(fd, buf, SESS_BUF - 1);
+ 	close(fd);
+ 	if (n < 0)
+ 		n = 0;
+-	sess_buf[n] = '\0';
+-	ok = parse_buf(s, sess_buf);
++	buf[n] = '\0';
++	ok = parse_buf(s, buf);
+ 	if (ok == 0)
+ 		return 0;
+ 	session_clear(s);
+@@ -286,20 +295,21 @@
+ int session_save(const struct session_state *s)
+ {
+ 	char path[216], tmp[224];
++	char *buf = session_buf();
+ 	int n, fd;
+ 
+-	if (!prefs_home_ok())
++	if (!buf || !prefs_home_ok())
+ 		return -1;
+ 	prefs_cfg_dir();
+ 	prefs_cfg_file(path, (int)sizeof(path), "session");
+ 	prefs_cfg_file(tmp, (int)sizeof(tmp), "session.tmp");
+-	n = format_session(s, sess_buf, (int)sizeof(sess_buf));
+-	if (n <= 0 || n >= (int)sizeof(sess_buf) - 1)
++	n = format_session(s, buf, SESS_BUF);
++	if (n <= 0 || n >= SESS_BUF - 1)
+ 		return -1;
+ 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+ 	if (fd < 0)
+ 		return -1;
+-	if (write_all(fd, sess_buf, n) < 0) {
++	if (write_all(fd, buf, n) < 0) {
+ 		close(fd);
+ 		unlink(tmp);
+ 		return -1;
+--- a/bookmarks.c
++++ b/bookmarks.c
+@@ -3,11 +3,21 @@
+ 
+ #include <fcntl.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+-static char bm_buf[4096];
++#define BM_BUF 4096
+ 
++static char *bm_buf;
++
++static char *bm_get_buf(void)
++{
++	if (!bm_buf)
++		bm_buf = (char *)malloc(BM_BUF);
++	return bm_buf;
++}
++
+ static void parse_buf(struct bookmarks *b, char *buf)
+ {
+ 	char *p, *e, *next;
+@@ -39,10 +49,11 @@
+ void bm_load(struct bookmarks *b)
+ {
+ 	char path[216];
++	char *buf = bm_get_buf();
+ 	int fd, n;
+ 
+ 	memset(b, 0, sizeof(*b));
+-	if (!prefs_home_ok())
++	if (!buf || !prefs_home_ok())
+ 		return;
+ 	prefs_cfg_file(path, (int)sizeof(path), "bookmarks");
+ 	fd = open(path, O_RDONLY);
+@@ -52,12 +63,12 @@
+ 		if (fd < 0)
+ 			return;
+ 	}
+-	n = (int)read(fd, bm_buf, sizeof(bm_buf) - 1);
++	n = (int)read(fd, buf, BM_BUF - 1);
+ 	close(fd);
+ 	if (n < 0)
+ 		n = 0;
+-	bm_buf[n] = '\0';
+-	parse_buf(b, bm_buf);
++	buf[n] = '\0';
++	parse_buf(b, buf);
+ }
+ 
+ static int write_all(int fd, const char *buf, int n)
+@@ -93,18 +104,19 @@
+ int bm_save(struct bookmarks *b)
+ {
+ 	char path[216], tmp[224];
++	char *buf = bm_get_buf();
+ 	int fd, l;
+ 
+-	if (!prefs_home_ok())
++	if (!buf || !prefs_home_ok())
+ 		return -1;
+ 	prefs_cfg_dir();
+ 	prefs_cfg_file(path, (int)sizeof(path), "bookmarks");
+ 	prefs_cfg_file(tmp, (int)sizeof(tmp), "bookmarks.tmp");
+-	l = format_bm(b, bm_buf, (int)sizeof(bm_buf));
++	l = format_bm(b, buf, BM_BUF);
+ 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+ 	if (fd < 0)
+ 		return -1;
+-	if (write_all(fd, bm_buf, l) < 0) {
++	if (write_all(fd, buf, l) < 0) {
+ 		close(fd);
+ 		unlink(tmp);
+ 		return -1;

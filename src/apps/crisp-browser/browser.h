@@ -91,6 +91,25 @@ struct browser_layout {
     gfx_rect_t vscroll_r;
 };
 
+/* Reset only the header/count fields of an html_page. Large inline arrays
+ * (links/imgs/forms/ctrls) are not cleared; consumers only inspect entries
+ * below the counts, and html_parse/html_parse_plain fill them as they go. */
+static inline void browser_page_clear(struct html_page *p)
+{
+    if (!p)
+        return;
+    p->title[0] = '\0';
+    p->lines = NULL;
+    p->lfmt = NULL;
+    p->lstyle = NULL;
+    p->nlines = 0;
+    p->lines_cap = 0;
+    p->nlinks = 0;
+    p->nimgs = 0;
+    p->nforms = 0;
+    p->nctrls = 0;
+}
+
 struct browser_state {
     int win;
     int running;
@@ -107,7 +126,7 @@ struct browser_state {
     int hdr_fh;     /* UI_FONT_HEADER height */
 
     /* Active page & raw buffer */
-    struct html_page page;
+    struct html_page *page;
     char cur_url[ADDR_MAX];
     unsigned char *raw_doc;
     int raw_doc_len;
@@ -120,8 +139,8 @@ struct browser_state {
     int focus_search;
     int open_dropdown; /* index into page.ctrls[] with open popup, or -1 */
 
-    /* Tabs */
-    struct browser_tab tabs[SURF_TAB_MAX];
+    /* Tabs (heap array; initialized per opened slot) */
+    struct browser_tab *tabs;
     int ntabs;
     int cur_tab;
     ui_tabs_t ui_tabs;
@@ -143,17 +162,17 @@ struct browser_state {
     ui_tabsidebar_t tabsb;
     ui_list_t sb_list;
     const char *sb_items[CACHE_MAX];
-    char sb_labels[CACHE_MAX][48];
+    char (*sb_labels)[48];
     int sb_map[CACHE_MAX]; /* maps visible list row -> underlying index */
     char sb_search_buf[64];
     ui_textfield_t sb_search_tf;
     ui_button_t sb_save_btn;
 
-    /* Persistent state */
+    /* Persistent state (index containers are heap-allocated at startup) */
     struct nugsurf_prefs prefs;
-    struct bookmarks bms;
-    struct session_list sess;
-    struct cache_index cache;
+    struct bookmarks *bms;
+    struct session_list *sess;
+    struct cache_index *cache;
 
     /* Picture windows */
     struct pic pics[PIC_MAX];

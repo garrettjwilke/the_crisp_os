@@ -625,3 +625,26 @@
  #elif TARGETOS_FreeBSD || TARGETOS_FreeBSD_kernel
          " FreeBSD"
  #elif TARGETOS_OpenBSD
+--- a/tccpp.c
++++ b/tccpp.c
+@@ -43,7 +43,7 @@
+ 
+ /* ------------------------------------------------------------------------- */
+ 
+-static TokenSym *hash_ident[TOK_HASH_SIZE];
++static TokenSym **hash_ident;
+ static char token_buf[STRING_MAX_SIZE + 1];
+ static CString cstr_buf;
+ static TokenString tokstr_buf;
+@@ -3706,7 +3706,10 @@
+     tal_new(&toksym_alloc, TOKSYM_TAL_SIZE);
+     tal_new(&tokstr_alloc, TOKSTR_TAL_SIZE);
+ 
+-    memset(hash_ident, 0, TOK_HASH_SIZE * sizeof(TokenSym *));
++    if (!hash_ident)
++        hash_ident = (TokenSym **)tcc_mallocz(TOK_HASH_SIZE * sizeof(TokenSym *));
++    else
++        memset(hash_ident, 0, TOK_HASH_SIZE * sizeof(TokenSym *));
+     memset(s->cached_includes_hash, 0, sizeof s->cached_includes_hash);
+ 
+     cstr_new(&tokcstr);

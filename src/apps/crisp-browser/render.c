@@ -14,19 +14,19 @@
 /* O(log N) binary search for links on line `li` (links are emitted sorted by line) */
 static void find_line_links(int li, int *first_out, int *end_out)
 {
-    int lo = 0, hi = g_br.page.nlinks;
+    int lo = 0, hi = g_br.page->nlinks;
     int first, end;
 
     while (lo < hi) {
         int mid = lo + ((hi - lo) >> 1);
-        if (g_br.page.links[mid].line < li)
+        if (g_br.page->links[mid].line < li)
             lo = mid + 1;
         else
             hi = mid;
     }
     first = lo;
     end = first;
-    while (end < g_br.page.nlinks && g_br.page.links[end].line == li)
+    while (end < g_br.page->nlinks && g_br.page->links[end].line == li)
         end++;
     *first_out = first;
     *end_out = end;
@@ -36,7 +36,7 @@ static int is_link_col_in(int first, int end, int col, int *link_idx_out)
 {
     int i;
     for (i = first; i < end; i++) {
-        const struct html_link *L = &g_br.page.links[i];
+        const struct html_link *L = &g_br.page->links[i];
         if (col >= L->x0 && col < L->x1) {
             if (link_idx_out)
                 *link_idx_out = i;
@@ -193,7 +193,7 @@ int render_page_cols(void)
 void render_sync_scrollbar(void)
 {
     int vis = render_vis_rows();
-    int max_top = g_br.page.nlines - vis;
+    int max_top = g_br.page->nlines - vis;
     if (max_top < 0)
         max_top = 0;
     if (g_br.top_line < 0)
@@ -203,7 +203,7 @@ void render_sync_scrollbar(void)
 
     if (!g_br.vscroll_defer.pending)
         g_br.vscroll.pos = g_br.top_line;
-    g_br.vscroll.content = g_br.page.nlines > 0 ? g_br.page.nlines : 1;
+    g_br.vscroll.content = g_br.page->nlines > 0 ? g_br.page->nlines : 1;
     g_br.vscroll.viewport = vis;
     g_br.vscroll.step = g_br.prefs.scroll_lines;
     g_br.vscroll.flags = (uint16_t)((g_br.vscroll.flags & (UI_SB_DEFER | UI_SB_DEFERRING)) | UI_SB_VERTICAL);
@@ -216,9 +216,9 @@ int render_ctrl_rect(int ci, gfx_rect_t *out)
     const struct html_ctrl *C;
     int row, x0, x1, y0;
 
-    if (ci < 0 || ci >= g_br.page.nctrls)
+    if (ci < 0 || ci >= g_br.page->nctrls)
         return 0;
-    C = &g_br.page.ctrls[ci];
+    C = &g_br.page->ctrls[ci];
     if (C->type == CTRL_HIDDEN || C->line < 0)
         return 0;
     row = C->line - g_br.top_line;
@@ -244,7 +244,7 @@ int render_ctrl_rect(int ci, gfx_rect_t *out)
 
 static void draw_form_ctrl(int ci)
 {
-    struct html_ctrl *C = &g_br.page.ctrls[ci];
+    struct html_ctrl *C = &g_br.page->ctrls[ci];
     gfx_rect_t r;
 
     if (!render_ctrl_rect(ci, &r))
@@ -320,8 +320,8 @@ static void draw_inline_images(int r0, int r1)
     int band_y0 = vy + r0 * g_br.fh;
     int band_y1 = vy + r1 * g_br.fh;
 
-    for (i = 0; i < g_br.page.nimgs; i++) {
-        const struct html_img *I = &g_br.page.imgs[i];
+    for (i = 0; i < g_br.page->nimgs; i++) {
+        const struct html_img *I = &g_br.page->imgs[i];
         int img_y0 = vy + (I->line - g_br.top_line) * g_br.fh;
         int img_h = I->nlines * g_br.fh;
         int img_y1 = img_y0 + img_h;
@@ -396,9 +396,9 @@ static void draw_inline_images(int r0, int r1)
 
 static void draw_rich_line(int li, int y)
 {
-    const char *s = g_br.page.lines[li];
-    const unsigned char *fmt = g_br.page.lfmt ? g_br.page.lfmt[li] : NULL;
-    unsigned char lst = g_br.page.lstyle ? g_br.page.lstyle[li] : HTML_LSTYLE_NORMAL;
+    const char *s = g_br.page->lines[li];
+    const unsigned char *fmt = g_br.page->lfmt ? g_br.page->lfmt[li] : NULL;
+    unsigned char lst = g_br.page->lstyle ? g_br.page->lstyle[li] : HTML_LSTYLE_NORMAL;
     int style_kind = lst & HTML_LSTYLE_MASK;
     int centered = (lst & HTML_LFLAG_CENTER) != 0;
     int cont_row = (lst & HTML_LFLAG_CONT) != 0;
@@ -426,7 +426,7 @@ static void draw_rich_line(int li, int y)
             int i, l0, l1;
             find_line_links(li, &l0, &l1);
             for (i = l0; i < l1; i++) {
-                const struct html_link *L = &g_br.page.links[i];
+                const struct html_link *L = &g_br.page->links[i];
                 int lx0 = tx + L->x0 * g_br.fw;
                 int lw = (L->x1 - L->x0) * g_br.fw;
                 gfx_hline(lx0, y + g_br.fh - 2, lw);
@@ -514,12 +514,12 @@ static void draw_rich_line(int li, int y)
 
                 /* Clamp end_col to current link end or next link start on this line */
                 if (is_lk) {
-                    int lx1 = g_br.page.links[lidx].x1;
+                    int lx1 = g_br.page->links[lidx].x1;
                     if (lx1 < end_col)
                         end_col = lx1;
                 } else {
                     for (i = l0; i < l1; i++) {
-                        int lx0 = g_br.page.links[i].x0;
+                        int lx0 = g_br.page->links[i].x0;
                         if (lx0 > start && lx0 < end_col)
                             end_col = lx0;
                     }
@@ -596,22 +596,22 @@ void render_draw_rows(int r0, int r1)
 
     for (r = r0; r < r1; r++) {
         int li = g_br.top_line + r;
-        if (li >= 0 && li < g_br.page.nlines)
+        if (li >= 0 && li < g_br.page->nlines)
             draw_rich_line(li, g_br.lay.view_r.y + r * g_br.fh);
     }
 
     draw_inline_images(r0, r1);
 
-    for (ci = 0; ci < g_br.page.nctrls; ci++) {
-        const struct html_ctrl *C = &g_br.page.ctrls[ci];
+    for (ci = 0; ci < g_br.page->nctrls; ci++) {
+        const struct html_ctrl *C = &g_br.page->ctrls[ci];
         int row = C->line - g_br.top_line;
         if (C->type != CTRL_HIDDEN && row >= r0 && row < r1)
             draw_form_ctrl(ci);
     }
 
     /* Draw open dropdown popup on top if any */
-    if (g_br.open_dropdown >= 0 && g_br.open_dropdown < g_br.page.nctrls) {
-        const struct html_ctrl *C = &g_br.page.ctrls[g_br.open_dropdown];
+    if (g_br.open_dropdown >= 0 && g_br.open_dropdown < g_br.page->nctrls) {
+        const struct html_ctrl *C = &g_br.page->ctrls[g_br.open_dropdown];
         gfx_rect_t dr;
         if (C->type == CTRL_SELECT && render_ctrl_rect(g_br.open_dropdown, &dr)) {
             ui_dropdown_t dd;
@@ -700,7 +700,7 @@ static void draw_toolbar_inner(void)
             ic = &crisp_icon_home;
         } else if (i == TB_SAVE_SITE) {
             ic = &crisp_icon_save;
-            if (en && cache_find_url(&g_br.cache, g_br.cur_url) >= 0)
+            if (en && cache_find_url(g_br.cache, g_br.cur_url) >= 0)
                 flags |= UI_BUTTON_TOGGLE | UI_BUTTON_ON;
         }
 
@@ -893,7 +893,7 @@ void render_draw_addr(void)
 /* Fast single-control redraw (used when typing in an HTML form input) */
 void render_draw_ctrl(int ci)
 {
-    if (ci < 0 || ci >= g_br.page.nctrls)
+    if (ci < 0 || ci >= g_br.page->nctrls)
         return;
     if (ui_win_begin_scroll(g_br.win) == 0) {
         gfx_push_clip(&g_br.lay.view_r);
@@ -930,7 +930,7 @@ void render_draw_sidebar(void)
 void render_scroll_to(int new_top)
 {
     int vis = render_vis_rows();
-    int max_top = g_br.page.nlines - vis;
+    int max_top = g_br.page->nlines - vis;
     int delta;
 
     if (max_top < 0) max_top = 0;
@@ -976,7 +976,7 @@ int render_hit_link(int mx, int my)
         return -1;
     row = (my - g_br.lay.view_r.y) / g_br.fh;
     li = g_br.top_line + row;
-    if (li < 0 || li >= g_br.page.nlines)
+    if (li < 0 || li >= g_br.page->nlines)
         return -1;
     col = (mx - (g_br.lay.view_r.x + 4)) / g_br.fw;
     find_line_links(li, &l0, &l1);
@@ -991,8 +991,8 @@ int render_hit_img(int mx, int my)
         return -1;
     row = (my - g_br.lay.view_r.y) / g_br.fh;
     li = g_br.top_line + row;
-    for (i = 0; i < g_br.page.nimgs; i++) {
-        const struct html_img *I = &g_br.page.imgs[i];
+    for (i = 0; i < g_br.page->nimgs; i++) {
+        const struct html_img *I = &g_br.page->imgs[i];
         if (li >= I->line && li < I->line + I->nlines)
             return i;
     }
@@ -1006,7 +1006,7 @@ int render_hit_ctrl(int mx, int my)
 
     if (!gfx_rect_contains(&g_br.lay.view_r, mx, my))
         return -1;
-    for (ci = 0; ci < g_br.page.nctrls; ci++) {
+    for (ci = 0; ci < g_br.page->nctrls; ci++) {
         if (render_ctrl_rect(ci, &r) && gfx_rect_contains(&r, mx, my))
             return ci;
     }
@@ -1022,12 +1022,12 @@ static void update_page_alt_tooltip(int mx, int my, int lk, int im)
     if (!g_br.show_alt_text)
         return;
 
-    if (im >= 0 && im < g_br.page.nimgs && g_br.page.imgs[im].alt[0]) {
+    if (im >= 0 && im < g_br.page->nimgs && g_br.page->imgs[im].alt[0]) {
         id = 1000 + im;
-        text = g_br.page.imgs[im].alt;
-    } else if (lk >= 0 && lk < g_br.page.nlinks && g_br.page.links[lk].url[0]) {
+        text = g_br.page->imgs[im].alt;
+    } else if (lk >= 0 && lk < g_br.page->nlinks && g_br.page->links[lk].url[0]) {
         id = 2000 + lk;
-        text = g_br.page.links[lk].url;
+        text = g_br.page->links[lk].url;
     }
 
     if (id != 0 && text) {
@@ -1055,7 +1055,7 @@ void render_update_cursor(int mx, int my)
     } else if (gfx_rect_contains(&g_br.lay.view_r, mx, my)) {
         int ci = render_hit_ctrl(mx, my);
         if (ci >= 0) {
-            int ct = g_br.page.ctrls[ci].type;
+            int ct = g_br.page->ctrls[ci].type;
             if (ct == CTRL_TEXT || ct == CTRL_PASSWORD || ct == CTRL_TEXTAREA)
                 want = UI_CURSOR_IBEAM;
             else
@@ -1066,22 +1066,22 @@ void render_update_cursor(int mx, int my)
                 want = UI_CURSOR_HAND;
             } else {
                 im = render_hit_img(mx, my);
-                if (im >= 0 && (g_br.page.imgs[im].href[0] || g_br.page.imgs[im].url[0]))
+                if (im >= 0 && (g_br.page->imgs[im].href[0] || g_br.page->imgs[im].url[0]))
                     want = UI_CURSOR_HAND;
             }
         }
     }
 
     if (lk != old_lk || im != old_im) {
-        int old_line = (old_lk >= 0 && old_lk < g_br.page.nlinks) ? g_br.page.links[old_lk].line : -1;
-        int new_line = (lk >= 0 && lk < g_br.page.nlinks) ? g_br.page.links[lk].line : -1;
+        int old_line = (old_lk >= 0 && old_lk < g_br.page->nlinks) ? g_br.page->links[old_lk].line : -1;
+        int new_line = (lk >= 0 && lk < g_br.page->nlinks) ? g_br.page->links[lk].line : -1;
 
         g_br.hover_link = lk;
         g_br.hover_img = im;
         if (lk >= 0)
-            browser_set_status(g_br.page.links[lk].url);
-        else if (im >= 0 && g_br.page.imgs[im].href[0])
-            browser_set_status(g_br.page.imgs[im].href);
+            browser_set_status(g_br.page->links[lk].url);
+        else if (im >= 0 && g_br.page->imgs[im].href[0])
+            browser_set_status(g_br.page->imgs[im].href);
         else if (!g_br.loading)
             browser_set_status(g_br.cur_url);
 

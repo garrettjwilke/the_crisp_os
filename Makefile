@@ -527,16 +527,25 @@ NUGWIKI_CORE := \
 	ports/nugwiki/src/prefs.c \
 	ports/nugwiki/src/bookmarks.c \
 	ports/nugwiki/src/session.c
+NUGWIKI_PATCHES := $(wildcard src/apps/crisp-wiki/patches/*.patch)
 
-$(OBJROOT)/apps_bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/help.md $(NUGWIKI_CORE) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
+$(OBJROOT)/apps_bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/help.md $(NUGWIKI_CORE) $(NUGWIKI_PATCHES) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-wiki $(OBJROOT)/ports/nugwiki
+	@rm -rf $(OBJROOT)/ports/nugwiki/src
+	@mkdir -p $(OBJROOT)/ports/nugwiki/src
+	@cp -R ports/nugwiki/src/. $(OBJROOT)/ports/nugwiki/src/
+	@for p in $(NUGWIKI_PATCHES); do \
+		[ -f "$$p" ] || continue; \
+		( cd $(OBJROOT)/ports/nugwiki/src && patch -p1 < "$(abspath $$p)" ); \
+	done
 	@set -e; \
 	objs=""; \
 	$(CC) $(APP_CFLAGS) -Iports/nugwiki/src -c src/apps/crisp-wiki/main.c -o $(OBJROOT)/src/apps/crisp-wiki/main.o; \
 	objs="$$objs $(OBJROOT)/src/apps/crisp-wiki/main.o"; \
 	for s in $(NUGWIKI_CORE); do \
 		o=$(OBJROOT)/ports/nugwiki/$$(basename $$s .c).o; \
-		$(CC) $(APP_CFLAGS) -O2 -fomit-frame-pointer -Wno-error -Wno-unused-parameter -Iports/nugwiki/src -c $$s -o $$o; \
+		src=$(OBJROOT)/ports/nugwiki/$${s#ports/nugwiki/}; \
+		$(CC) $(APP_CFLAGS) -O2 -fomit-frame-pointer -Wno-error -Wno-unused-parameter -I$(OBJROOT)/ports/nugwiki/src -Iports/nugwiki/src -c $$src -o $$o; \
 		objs="$$objs $$o"; \
 	done; \
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \

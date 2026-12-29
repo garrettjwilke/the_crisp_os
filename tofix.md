@@ -68,19 +68,24 @@ fixed libcrisp overhead that affects most GUI apps.
 
 ## Phase 2 — high-value app BSS / startup refactors
 
-- [ ] **crisp-browser: shrink/lazy-allocate `g_br` (419 KB).**
-  Main contributors: 8 tabs with `hist[32][512]` (~128 KB), `html_page` fixed
-  links/imgs/forms/ctrls arrays, `cache_index[128]`, `session_list[24]`,
-  `bookmarks[40]`. Move rare/large fields to heap or reduce caps; target BSS
-  < 100 KB and keep page/tab behaviour intact.
+- [x] **crisp-browser: shrink/lazy-allocate `g_br` (419 KB).**
+  Tabs, page struct, bookmarks, sessions, cache index and sidebar label buffers
+  are now heap arrays/pointers; `g_br` no longer gets a whole-struct `memset` at
+  startup and session/bookmark/cache loaders only set `n = 0` plus used entries.
+  BSS 429.6 KB -> 14.6 KB; home page renders correctly in emulator.
 - [x] **make: stop zeroing 82 KB at launch.** `Rule g_rules[24]` is 2.6 KB each
   (8 commands x 224 B + 12 deps x 64 B); `Var g_vars[32]` is 9 KB. Use dynamic
   arrays grown as rules/vars are parsed; initialize only used entries.
 - [x] **crisp-ota: 32 KB `g_io_buf`** -> heap-allocate on startup (not zeroed
   by kernel malloc); BSS 41.9 KB -> 9.2 KB.
-- [x] **edit / sh fixed line buffers** (32 KB / 20 KB): heap-allocate on use.
-  edit BSS 36.0 KB -> ~4 KB, sh BSS 28.4 KB -> 6.2 KB. wiki 34 KB still open.
-- [ ] **tcc `hash_ident` 64 KB**: allocate lazily on first compile if safe.
+- [x] **edit / sh / wiki fixed line buffers**: `edit` and `sh` heap-allocate
+  on use (BSS 36 KB -> 1.4 KB, 28.4 KB -> 6.2 KB). `crisp-wiki` heap-allocates
+  its tab/search/toc/bookmark arrays and uses a tracked patch
+  (`src/apps/crisp-wiki/patches/01-lazy-buffers.patch`) for nugwiki's
+  session/bookmark buffers; wiki BSS 34.1 KB -> 6.6 KB.
+- [x] **tcc `hash_ident` 64 KB**: now a pointer allocated in `tccpp_new()`
+  via `tcc_mallocz` (patch appended to `ports/tcc/patches/01-m68k-crisp.patch`).
+  tcc BSS 84.9 KB -> 19.4 KB.
 
 ## Phase 3 — event loops & persistence
 

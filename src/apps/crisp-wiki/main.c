@@ -76,8 +76,8 @@ static struct wiki_pack g_pack;
 static int g_pack_ok;
 static struct wiki_article g_art;
 static int g_art_loaded;
-static struct bookmarks g_bms;
-static tab_t g_tabs[SESSION_TAB_MAX];
+static struct bookmarks *g_bms;
+static tab_t *g_tabs;
 static int g_ntabs;
 static int g_cur;
 static const char *g_tab_labels[SESSION_TAB_MAX];
@@ -86,7 +86,7 @@ static ui_textfield_t g_query;
 static char g_query_buf[WIKI_TITLE_MAX];
 static ui_list_t g_hits;
 static const char *g_hit_items[WIKI_SEARCH_MAX];
-static char g_hit_titles[WIKI_SEARCH_MAX][WIKI_TITLE_MAX];
+static char (*g_hit_titles)[WIKI_TITLE_MAX];
 static int g_hit_entry[WIKI_SEARCH_MAX];
 static int g_nhits;
 static int g_searched;
@@ -94,7 +94,7 @@ static ui_list_t g_bm_list;
 static const char *g_bm_items[BM_MAX];
 static ui_list_t g_toc_list;
 static const char *g_toc_items[TOC_MAX];
-static char g_toc_titles[TOC_MAX][80];
+static char (*g_toc_titles)[80];
 static uint16_t g_toc_blk[TOC_MAX];
 static int g_ntoc;
 static ui_tabsidebar_t g_side;
@@ -268,12 +268,12 @@ static void refresh_hits(void)
 static void refresh_bms(void)
 {
 	int i;
-	for (i = 0; i < g_bms.n; i++)
-		g_bm_items[i] = g_bms.item[i].title;
+	for (i = 0; i < g_bms->n; i++)
+		g_bm_items[i] = g_bms->item[i].title;
 	g_bm_list.items = g_bm_items;
-	g_bm_list.count = (int16_t)g_bms.n;
-	if (g_bm_list.selected >= g_bms.n)
-		g_bm_list.selected = g_bms.n > 0 ? 0 : -1;
+	g_bm_list.count = (int16_t)g_bms->n;
+	if (g_bm_list.selected >= g_bms->n)
+		g_bm_list.selected = g_bms->n > 0 ? 0 : -1;
 	g_bm_list.row_h = 14;
 }
 
@@ -998,14 +998,14 @@ static void handle_cmd(int cmd)
 		break;
 	case CMD_BOOKMARK:
 		if (t && !t->home && g_art_loaded) {
-			int r = bm_add(&g_bms, g_art.title);
+			int r = bm_add(g_bms, g_art.title);
 			set_status(r == 0 ? "Bookmarked" : "Already bookmarked");
 			refresh_bms();
 		}
 		break;
 	case CMD_BM_DELETE:
-		if (g_bm_list.selected >= 0 && g_bm_list.selected < g_bms.n) {
-			bm_del(&g_bms, g_bm_list.selected);
+		if (g_bm_list.selected >= 0 && g_bm_list.selected < g_bms->n) {
+			bm_del(g_bms, g_bm_list.selected);
 			refresh_bms();
 		}
 		break;
@@ -1067,16 +1067,16 @@ static void handle_cmd(int cmd)
 		}
 		break;
 	case CTX_BM_OPEN:
-		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms.n)
-			open_title(g_bms.item[g_ctx_bm].title, 0);
+		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms->n)
+			open_title(g_bms->item[g_ctx_bm].title, 0);
 		break;
 	case CTX_BM_NEWTAB:
-		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms.n)
-			open_title(g_bms.item[g_ctx_bm].title, 1);
+		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms->n)
+			open_title(g_bms->item[g_ctx_bm].title, 1);
 		break;
 	case CTX_BM_DELETE:
-		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms.n) {
-			bm_del(&g_bms, g_ctx_bm);
+		if (g_ctx_bm >= 0 && g_ctx_bm < g_bms->n) {
+			bm_del(g_bms, g_ctx_bm);
 			refresh_bms();
 		}
 		break;
@@ -1514,7 +1514,7 @@ static int run_selftest(void)
 	queries[2] = NULL;
 
 	prefs_load(&g_prefs);
-	bm_load(&g_bms);
+	bm_load(g_bms);
 	wiki_article_init(&g_art);
 	if (try_open_corpus() != 0) {
 		puts("crisp-wiki-selftest: FAIL no corpus");
@@ -1570,17 +1570,17 @@ static int run_selftest(void)
 		nfail++;
 	}
 
-	if (bm_add(&g_bms, g_art.title[0] ? g_art.title : queries[0]) != 0 &&
-	    g_bms.n <= 0) {
+	if (bm_add(g_bms, g_art.title[0] ? g_art.title : queries[0]) != 0 &&
+	    g_bms->n <= 0) {
 		puts("crisp-wiki-selftest: FAIL bookmark add");
 		nfail++;
 	}
-	bm_load(&g_bms);
-	if (g_bms.n <= 0) {
+	bm_load(g_bms);
+	if (g_bms->n <= 0) {
 		puts("crisp-wiki-selftest: FAIL bookmark reopen");
 		nfail++;
 	} else {
-		printf("crisp-wiki-selftest: bookmark %s\n", g_bms.item[0].title);
+		printf("crisp-wiki-selftest: bookmark %s\n", g_bms->item[0].title);
 	}
 
 	wiki_article_free(&g_art);
@@ -1599,6 +1599,14 @@ int main(int argc, char **argv)
 	ui_event_t ev;
 	gfx_rect_t wa;
 	char open_arg[WIKI_TITLE_MAX];
+
+	/* Heap tables: avoid zeroing these large arrays in the executable BSS. */
+	g_bms = (struct bookmarks *)malloc(sizeof(*g_bms));
+	g_tabs = (tab_t *)malloc(sizeof(*g_tabs) * SESSION_TAB_MAX);
+	g_hit_titles = (char (*)[WIKI_TITLE_MAX])malloc(sizeof(*g_hit_titles) * WIKI_SEARCH_MAX);
+	g_toc_titles = (char (*)[80])malloc(sizeof(*g_toc_titles) * TOC_MAX);
+	if (!g_bms || !g_tabs || !g_hit_titles || !g_toc_titles)
+		return 1;
 
 	if (crisp_maybe_help(argc, argv, WIKI_APP))
 		return 0;
@@ -1619,7 +1627,7 @@ int main(int argc, char **argv)
 	ui_get_metrics(&g_m);
 	ui_get_work_area(&wa);
 	prefs_load(&g_prefs);
-	bm_load(&g_bms);
+	bm_load(g_bms);
 	refresh_bms();
 	sync_fonts();
 	sync_scroll_speed_idx();
@@ -1814,7 +1822,7 @@ int main(int argc, char **argv)
 				   gfx_rect_contains(&g_side.list_r, ev.x, ev.y)) {
 				sync_sidebar_list();
 				ui_w_tabsidebar_event(&g_lay.side_r, &g_side, &ev);
-				if (g_bm_list.selected >= 0 && g_bm_list.selected < g_bms.n) {
+				if (g_bm_list.selected >= 0 && g_bm_list.selected < g_bms->n) {
 					g_ctx_bm = g_bm_list.selected;
 					ui_win_set_context_menu(g_win, bm_ctx, 3);
 				}
@@ -1844,8 +1852,8 @@ int main(int argc, char **argv)
 				if (sres == UI_TABSIDE_EV_ACTIVATE) {
 					if (g_prefs.toc_tab == SIDE_TAB_BOOKMARKS &&
 					    g_bm_list.selected >= 0 &&
-					    g_bm_list.selected < g_bms.n)
-						open_title(g_bms.item[g_bm_list.selected].title, 0);
+					    g_bm_list.selected < g_bms->n)
+						open_title(g_bms->item[g_bm_list.selected].title, 0);
 					else if (!home)
 						jump_toc(g_toc_list.selected, &g_lay.body_r, &g_lay.sb_r);
 					request_redraw();

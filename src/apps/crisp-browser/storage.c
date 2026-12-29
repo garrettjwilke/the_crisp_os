@@ -319,7 +319,7 @@ void bm_load(struct bookmarks *b)
     FILE *fp;
     char line[384];
 
-    memset(b, 0, sizeof(*b));
+    b->n = 0;
     cfg_path("bookmarks", path, sizeof(path));
     fp = fopen(path, "r");
     if (!fp)
@@ -421,7 +421,11 @@ static int sess_load_one(const char *full, const char *fname, struct saved_sessi
     char line[640];
     if (!fp)
         return -1;
-    memset(s, 0, sizeof(*s));
+    s->name[0] = '\0';
+    s->filename[0] = '\0';
+    s->save_all = 0;
+    s->active = 0;
+    s->ntabs = 0;
     snprintf(s->filename, sizeof(s->filename), "%s", fname);
     while (fgets(line, sizeof(line), fp)) {
         strip_eol(line);
@@ -458,7 +462,7 @@ void sessions_load_all(struct session_list *sl)
     DIR *d;
     struct dirent *de;
 
-    memset(sl, 0, sizeof(*sl));
+    sl->n = 0;
     cfg_path("sessions", dir, sizeof(dir));
     d = opendir(dir);
     if (!d)
@@ -578,7 +582,7 @@ void cache_load_index(struct cache_index *ci)
     FILE *fp;
     char line[512];
 
-    memset(ci, 0, sizeof(*ci));
+    ci->n = 0;
     cfg_path("cache/index", path, sizeof(path));
     fp = fopen(path, "r");
     if (!fp)

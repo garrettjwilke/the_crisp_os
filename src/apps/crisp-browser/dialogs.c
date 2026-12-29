@@ -248,7 +248,7 @@ void session_save_dialog(void)
     struct saved_session s;
     int i;
 
-    snprintf(name, sizeof(name), "Session %d", g_br.sess.n + 1);
+    snprintf(name, sizeof(name), "Session %d", g_br.sess->n + 1);
     if (ui_prompt("Save Session", "Session name:", name, sizeof(name)) != 0 || !name[0])
         return;
 
@@ -262,10 +262,10 @@ void session_save_dialog(void)
         snprintf(s.tab[i].title, sizeof(s.tab[0].title), "%s", g_br.tabs[i].title);
         s.tab[i].top_line = g_br.tabs[i].top_line;
         if (s.save_all)
-            cache_stage_commit(&g_br.cache, i, s.name);
+            cache_stage_commit(g_br.cache, i, s.name);
     }
 
-    if (sessions_save(&g_br.sess, &s) == 0) {
+    if (sessions_save(g_br.sess, &s) == 0) {
         char msg[96];
         snprintf(msg, sizeof(msg), "Saved session \"%s\".", s.name);
         browser_set_status(msg);
@@ -327,13 +327,13 @@ static void st_on_action(uint16_t id, void *ctx)
         home_bundle_extract(hdir, 1);
         browser_set_status("Home page restored.");
     } else if (id == ST_ACT_CLEAR_BM) {
-        g_br.bms.n = 0;
-        bm_save(&g_br.bms);
+        g_br.bms->n = 0;
+        bm_save(g_br.bms);
         browser_rebuild_sidebar();
         render_draw_sidebar();
         browser_set_status("Bookmarks cleared.");
     } else if (id == ST_ACT_CLEAR_SAVED) {
-        cache_clear(&g_br.cache);
+        cache_clear(g_br.cache);
         browser_rebuild_sidebar();
         render_draw_sidebar();
         browser_set_status("Saved sites cleared.");
