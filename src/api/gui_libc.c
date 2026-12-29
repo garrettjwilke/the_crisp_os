@@ -1180,6 +1180,12 @@ int ui_busy_update(const char *msg)
     return (int)api_call1(API_UI_BUSY_UPDATE, (uint32_t)(uintptr_t)msg);
 }
 
+int ui_busy_progress(const char *msg, int32_t value, int32_t max)
+{
+    return (int)api_call3(API_UI_BUSY_PROGRESS, (uint32_t)(uintptr_t)msg,
+                          (uint32_t)value, (uint32_t)max);
+}
+
 int ui_busy_end(void)
 {
     return (int)api_call0(API_UI_BUSY_END);

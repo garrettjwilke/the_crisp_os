@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "kalloc.h"
 #include "proc.h"
+#include "gui.h"
 
 static int g_img_seq;
 
@@ -597,7 +598,7 @@ static int img_copy(const char *a, const char *b, int to_image)
     blk_dev_t *dev;
     int fd;
     uint8_t buf[512];
-    uint32_t i, n;
+    uint32_t i, n, step;
 
     if (!a || !b)
         return -1;
@@ -618,6 +619,11 @@ static int img_copy(const char *a, const char *b, int to_image)
         }
         floppy_format_mode(d, 1);
     }
+    step = n / 100U;
+    if (step < 1U)
+        step = 1U;
+    if (n)
+        ui_busy_progress(0, 0, (int)n);
     for (i = 0; i < n; i++) {
         if (to_image) {
             if (vfs_read(fd, buf, 512) != 512 || blk_write(dev, i, 1, buf) != 0) {
@@ -636,6 +642,8 @@ static int img_copy(const char *a, const char *b, int to_image)
                 return -1;
             }
         }
+        if ((i + 1U) % step == 0U || i + 1U == n)
+            ui_busy_progress(0, (int)(i + 1U), (int)n);
     }
     vfs_close(fd);
     if (to_image && floppy_index(dev) >= 0) {

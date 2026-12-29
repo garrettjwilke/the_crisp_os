@@ -248,6 +248,8 @@ int      ui_w_tabsidebar_event(const gfx_rect_t *r, ui_tabsidebar_t *ts, const u
 int      ui_set_cursor(int shape);
 int      ui_busy_begin(const char *msg, uint32_t flags);
 int      ui_busy_update(const char *msg);
+/* Update the busy box with an optional progress bar (value 0..max; max <= 0 hides it). */
+int      ui_busy_progress(const char *msg, int32_t value, int32_t max);
 int      ui_busy_end(void);
 int      ui_busy_cancelled(void);
 int      ui_win_set_overflow(int win, int mode);

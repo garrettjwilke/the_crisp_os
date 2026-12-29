@@ -578,6 +578,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_busy_end();
     case API_UI_BUSY_UPDATE:
         return ui_busy_update((const char *)(uintptr_t)a1);
+    case API_UI_BUSY_PROGRESS:
+        return ui_busy_progress((const char *)(uintptr_t)a1, (int)a2, (int)a3);
     case API_UI_BUSY_CANCELLED:
         return ui_busy_cancelled();
     case API_UI_PERF_GET:

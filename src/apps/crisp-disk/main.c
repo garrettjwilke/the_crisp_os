@@ -2,7 +2,8 @@
  * /apps/bin/crisp-disk — Disk Utility for the crisp OS
  *
  * Shows, renames, formats, images, ejects, and tests disks through the
- * shared disk API. The system disks are shown read-only.
+ * shared disk API. The system disks are shown read-only. Disks mount
+ * automatically, so Disk Utility only shows the actions the user needs.
  */
 #include <crisp_user.h>
 #include <crisp_gui.h>
@@ -22,7 +23,6 @@
 enum {
     CMD_CLOSE = 1,
     CMD_FORMAT,
-    CMD_MOUNT,
     CMD_EJECT,
     CMD_TEST,
     CMD_MOUNT_IMG,
@@ -31,11 +31,10 @@ enum {
     CMD_REFRESH
 };
 
-enum { B_FORMAT, B_MOUNT, B_EJECT, B_TEST, B_COUNT };
+enum { B_FORMAT, B_EJECT, B_WRITE_IMG, B_TEST, B_COUNT };
 
 static const ui_menu_item_t g_menu_items[] = {
     { CMD_FORMAT, 0, "Format...", 0, 0, 0, 0 },
-    { CMD_MOUNT, 0, "Mount", 0, 0, 0, 0 },
     { CMD_EJECT, 0, "Eject", 'e', UI_MOD_CMD, 0, 0 },
     { CMD_TEST, 0, "Test", 0, 0, 0, 0 },
     { 0, UI_MI_SEPARATOR, 0, 0, 0, 0, 0 },
@@ -47,7 +46,7 @@ static const ui_menu_item_t g_menu_items[] = {
     { CMD_CLOSE, 0, "Close", 'w', UI_MOD_CMD, 0, 0 }
 };
 static const ui_menu_t g_menus[] = {
-    { "Disk", g_menu_items, 11 }
+    { "Disk", g_menu_items, 10 }
 };
 
 typedef struct {
@@ -64,7 +63,7 @@ typedef struct {
 } entry_t;
 
 typedef struct {
-    gfx_rect_t side, img, pane, name, rename, btn[B_COUNT], status;
+    gfx_rect_t side, img, pane, name, rename, btn[B_COUNT];
     int        info_y;
 } layout_t;
 
@@ -87,7 +86,6 @@ static int  g_sel = -1;
 static int  g_quit;
 static int  g_fh = 12;
 static uint32_t g_sig;
-static char g_status[80];
 
 static ui_textfield_t g_name_tf;
 static char g_name[DISK_LABEL_MAX];
@@ -95,11 +93,11 @@ static ui_button_t g_img_btn = { "Mount Image...", 0, 0, 0 };
 static ui_button_t g_rename_btn = { "Rename", 0, 0, 0 };
 static ui_button_t g_btn[B_COUNT] = {
     { "Format...", 0, 0, 0 },
-    { "Mount", 0, 0, 0 },
     { "Eject", 0, 0, 0 },
+    { "Write Image...", 0, 0, 0 },
     { "Test", 0, 0, 0 }
 };
-static const uint8_t g_btn_cmd[B_COUNT] = { CMD_FORMAT, CMD_MOUNT, CMD_EJECT, CMD_TEST };
+static const uint8_t g_btn_cmd[B_COUNT] = { CMD_FORMAT, CMD_EJECT, CMD_WRITE_IMG, CMD_TEST };
 
 static void draw(void);
 
@@ -145,11 +143,6 @@ static void redraw_now(void)
 {
     ui_win_invalidate(g_win, 0);
     draw();
-}
-
-static void set_status(const char *s)
-{
-    copy_str(g_status, s, sizeof(g_status));
 }
 
 static int is_floppy(const entry_t *e)
@@ -453,13 +446,11 @@ static void update_controls(void)
         g_name_tf.flags = UI_W_DISABLED;
     }
     enable(&g_rename_btn, 0, 0);
-    g_btn[B_MOUNT].label = (e && e->mounted) ? "Unmount" : "Mount";
     enable(&g_btn[B_FORMAT], CMD_FORMAT, rw);
-    enable(&g_btn[B_MOUNT], CMD_MOUNT, open && e->fs[0] && (e->mounted ? e->ejectable : 1));
     enable(&g_btn[B_EJECT], CMD_EJECT,
            open && (is_floppy(e) || e->info.image || e->ejectable));
+    enable(&g_btn[B_WRITE_IMG], CMD_WRITE_IMG, rw);
     enable(&g_btn[B_TEST], CMD_TEST, rw && e->fs[0]);
-    ui_win_menu_set_item_flags(g_win, CMD_WRITE_IMG, rw ? 0 : UI_MI_DISABLED);
     ui_win_menu_set_item_flags(g_win, CMD_READ_IMG, open ? 0 : UI_MI_DISABLED);
 }
 
@@ -498,12 +489,11 @@ static void layout(const gfx_rect_t *c, layout_t *l)
 
     if (side_w > 170)
         side_w = 170;
-    l->status = rect(0, c->h - (g_fh + 6), c->w, g_fh + 6);
-    l->img = rect(2, l->status.y - 24, side_w - 4, 18);
+    l->img = rect(2, c->h - 24, side_w - 4, 18);
     l->side = rect(0, 0, side_w, l->img.y - 6);
     x = side_w + 10;
     w = c->w - x - 6;
-    l->pane = rect(x, 0, w, l->status.y);
+    l->pane = rect(x, 0, w, c->h);
     l->rename = rect(x + w - 62, 11, 62, 18);
     l->name = rect(x + 40, 11, w - 40 - 68, 18);
     l->info_y = 48;
@@ -577,18 +567,14 @@ static void draw(void)
 {
     gfx_rect_t c;
     layout_t l;
-    ui_statusbar_t st;
 
     if (ui_win_content(g_win, &c) != 0 || ui_win_begin_draw(g_win) != 0)
         return;
     layout(&c, &l);
-    memset(&st, 0, sizeof(st));
-    st.text = g_status;
     do {
         ui_w_sidebar_draw(&l.side, &g_side);
         ui_w_button_draw(&l.img, &g_img_btn);
         draw_pane(&l, selected());
-        ui_w_statusbar_draw(&l.status, &st);
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
 }
@@ -778,9 +764,9 @@ static int fmt_dialog(const entry_t *e)
 
 static void finish(int rc, const char *ok, const char *err, const char *dev)
 {
+    (void)ok;
     ui_busy_end();
     refresh(dev);
-    set_status(rc == 0 ? ok : err);
     redraw_now();
     if (rc != 0)
         alert(err);
@@ -825,29 +811,13 @@ static void do_format(entry_t *e)
     finish(disk_format(dev, fs, name), ok, "Could not format this disk. It may be in use.", dev);
 }
 
-static void do_mount(entry_t *e)
-{
-    char dev[DISK_NAME_MAX];
-
-    strcpy(dev, e->info.name);
-    if (e->mounted) {
-        ui_busy_begin("Unmounting disk...", UI_BUSY_CRITICAL);
-        finish(umount(e->path), "Disk unmounted.", "Could not unmount this disk. It may be in use.", dev);
-    } else {
-        ui_busy_begin("Mounting disk...", UI_BUSY_CRITICAL);
-        finish(disk_mount(dev), "Disk mounted.", "Could not mount this disk.", dev);
-    }
-}
-
 static void do_eject(entry_t *e)
 {
     char dev[DISK_NAME_MAX];
-    int rc;
 
     strcpy(dev, e->info.name);
-    rc = disk_eject_ui((is_floppy(e) || e->info.image) ? dev : e->path);
+    disk_eject_ui((is_floppy(e) || e->info.image) ? dev : e->path);
     refresh(dev);
-    set_status(rc == 0 ? "Disk ejected." : "");
 }
 
 static int run_test(const char *dev)
@@ -948,7 +918,9 @@ static void do_write_image(entry_t *e)
     redraw_now();
     if (!rc)
         return;
-    ui_busy_begin("Writing image...", UI_BUSY_CRITICAL);
+    snprintf(g_msg, sizeof(g_msg), "Writing image to %s...", display_name(e));
+    ui_busy_begin(g_msg, UI_BUSY_CRITICAL);
+    ui_busy_progress(g_msg, 0, (int32_t)e->info.sectors);
     rc = (e->mounted && umount(e->path) != 0) ? -1 : disk_image_write(g_path, dev);
     if (rc == 0)
         disk_mount(dev);
@@ -966,8 +938,11 @@ static void do_read_image(entry_t *e)
     redraw_now();
     if (rc != 0 || !g_path[0])
         return;
-    ui_busy_begin("Saving image...", UI_BUSY_CRITICAL);
-    finish(disk_image_read(dev, g_path), "Image saved.", "Could not save the image.", dev);
+    snprintf(g_msg, sizeof(g_msg), "Saving image from %s...", display_name(e));
+    ui_busy_begin(g_msg, UI_BUSY_CRITICAL);
+    ui_busy_progress(g_msg, 0, (int32_t)e->info.sectors);
+    rc = disk_image_read(dev, g_path);
+    finish(rc, "Image saved.", "Could not save the image.", dev);
 }
 
 static void handle_cmd(int cmd)
@@ -982,7 +957,6 @@ static void handle_cmd(int cmd)
     switch (cmd) {
     case CMD_CLOSE:     g_quit = 1; break;
     case CMD_FORMAT:    do_format(e); break;
-    case CMD_MOUNT:     do_mount(e); break;
     case CMD_EJECT:     do_eject(e); break;
     case CMD_TEST:      do_test(e); break;
     case CMD_MOUNT_IMG: do_mount_image(); break;
@@ -1014,7 +988,6 @@ static void select_step(int dir)
     if (k < 0 || k >= g_side.count)
         return;
     g_sel = g_item_ent[k];
-    set_status("");
     update_controls();
     ui_win_invalidate(g_win, 0);
 }
@@ -1104,7 +1077,6 @@ static void handle_event(const ui_event_t *ev)
         int k = g_side.selected;
         if (k >= 0 && k < g_side.count && g_item_ent[k] >= 0 && g_item_ent[k] != g_sel) {
             g_sel = g_item_ent[k];
-            set_status("");
             update_controls();
             ui_win_invalidate(g_win, 0);
         }
@@ -1138,7 +1110,8 @@ int main(int argc, char **argv)
     g_fh = gfx_font_height();
     if (g_fh < 8)
         g_fh = 12;
-    h = 48 + 7 * (g_fh + 4) + 94;
+    /* Info rows plus two button rows, sized for the window chrome. */
+    h = 48 + 6 * (g_fh + 4) + 10 + 24 + 18 + 8 + 30;
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_DOCUMENT;
     d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |

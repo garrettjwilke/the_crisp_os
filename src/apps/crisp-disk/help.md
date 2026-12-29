@@ -1,5 +1,5 @@
 # crisp-disk
-> Disk Utility: inspect, rename, format, mount, eject, test, and image disks.
+> Disk Utility: inspect, rename, format, eject, test, and image disks.
 
 - Open Disk Utility from the launcher (`Cmd-Space`) by searching for **disk utility** or **format**. From a shell, pass a device name to select that disk:
 `crisp-disk fd0`
@@ -14,8 +14,8 @@
 
 - **crispfs** works on every disk. 800K floppies can also use HFS or FAT, and larger disks can use HFS+. Only one FAT volume can be mounted at a time, so FAT is hidden while another FAT disk is mounted. Names can be up to 31 characters on crispfs, 27 on HFS and HFS+, and 11 on FAT.
 
-- **Mount** and **Unmount** attach or detach the file system and leave the disk in place. **Eject** removes a floppy from the drive, even if it is blank, or detaches an image. If changes cannot be written to a floppy, Disk Utility asks before ejecting it anyway.
+- Disks mount automatically when inserted. **Eject** removes a floppy from the drive, even if it is blank, or detaches an image. If changes cannot be written to a floppy, Disk Utility asks before ejecting it anyway.
 
-- **Test** writes a pattern to a temporary file on the disk and reads it back.
+- **Write Image...** opens a file chooser and copies a disk image of the same size onto the selected disk, such as a floppy, showing a progress bar while it writes. **Test** writes a pattern to a temporary file on the disk and reads it back.
 
-- **Mount Image...** attaches a `.dsk`, `.img`, or other raw disk image. In the Disk menu, **Write Image...** copies an image of the same size onto the selected disk, and **Save Image...** saves the selected disk to a file.
+- **Mount Image...** attaches a `.dsk`, `.img`, or other raw disk image. In the Disk menu, **Save Image...** saves the selected disk to a file.

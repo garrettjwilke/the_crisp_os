@@ -337,6 +337,8 @@ static uint32_t   g_busy_painted; /* windows drawn over the busy snapshot */
 static gfx_rect_t g_busy_box_rect;
 static gfx_rect_t g_busy_cancel_rect;
 static int        g_busy_cancel;
+static int        g_busy_progress;
+static int        g_busy_progress_max;
 static char       g_busy_msg[64];
 static uint16_t   g_launch_wait_pid;
 static volatile uint8_t g_launch_wait_phase;
@@ -2682,6 +2684,8 @@ void ui_kernel_init(void)
     g_busy_flags = 0;
     g_busy_box_shown = 0;
     g_busy_snap_owned = 0;
+    g_busy_progress = 0;
+    g_busy_progress_max = 0;
     g_busy_msg[0] = '\0';
     g_launch_wait_pid = 0;
     g_launch_wait_phase = 0;
@@ -2795,6 +2799,8 @@ int ui_init(void)
     g_busy_flags = 0;
     g_busy_box_shown = 0;
     g_busy_snap_owned = 0;
+    g_busy_progress = 0;
+    g_busy_progress_max = 0;
     g_busy_msg[0] = '\0';
     g_launch_wait_pid = 0;
     g_launch_wait_phase = 0;
@@ -4677,6 +4683,7 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     int font_id = ui_theme_font_chrome();
     int tw, fh, bw, bh, bx, by;
     int cancelable = (g_busy_flags & UI_BUSY_CANCELABLE) != 0;
+    int show_progress = !cancelable && g_busy_progress_max > 0;
     int dimmed_now = 0;
 
     if (!msg || !msg[0] || !fb || !fb->width || !fb->height)
@@ -4694,13 +4701,13 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     fh = (gfx_font_info(font_id, &fi) == 0 && fi.height > 0) ? (int)fi.height : 12;
 
     bw = tw + 40;
-    if (bw < (cancelable ? 200 : 180))
-        bw = cancelable ? 200 : 180;
+    if (bw < (cancelable || show_progress ? 200 : 180))
+        bw = (cancelable || show_progress) ? 200 : 180;
     if (is_update && g_busy_box_shown && bw < g_busy_box_rect.w - 2)
         bw = g_busy_box_rect.w - 2;
     if (bw > (int)fb->width - 32)
         bw = (int)fb->width - 32;
-    bh = cancelable ? (fh + 46) : (fh + 26);
+    bh = cancelable ? (fh + 46) : (show_progress ? (fh + 40) : (fh + 26));
     bx = ((int)fb->width - bw) / 2;
     by = ((int)fb->height - bh) / 2;
 
@@ -4724,8 +4731,44 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     gfx_box(bx, by, bw, bh, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
 
     req.x = (int16_t)(bx + (bw - tw) / 2);
-    req.y = (int16_t)(cancelable ? (by + 8) : (by + (bh - fh) / 2));
+    req.y = (int16_t)((cancelable || show_progress) ? (by + 8) : (by + (bh - fh) / 2));
     gfx_draw_text_ex(&req);
+
+    if (show_progress) {
+        gfx_rect_t bar;
+        ui_progress_t pb;
+        char label[8];
+        int pct = 0, li = 0;
+
+        pct = (g_busy_progress * 100 + g_busy_progress_max / 2) / g_busy_progress_max;
+        if (pct < 0)
+            pct = 0;
+        if (pct > 100)
+            pct = 100;
+        if (pct >= 100) {
+            label[li++] = '1';
+            label[li++] = '0';
+            label[li++] = '0';
+        } else {
+            if (pct >= 10)
+                label[li++] = (char)('0' + pct / 10);
+            label[li++] = (char)('0' + pct % 10);
+        }
+        label[li++] = '%';
+        label[li] = '\0';
+
+        bar.x = (int16_t)(bx + 16);
+        bar.y = (int16_t)(by + 8 + fh + 6);
+        bar.w = (int16_t)(bw - 32);
+        bar.h = 16;
+        if (bar.w < 20)
+            bar.w = 20;
+        kmemset(&pb, 0, sizeof(pb));
+        pb.value = g_busy_progress;
+        pb.max = g_busy_progress_max;
+        pb.label = label;
+        ui_w_progress_draw(&bar, &pb);
+    }
 
     if (cancelable) {
         g_busy_cancel_rect.x = (int16_t)(bx + (bw - 68) / 2);
@@ -4822,6 +4865,8 @@ int ui_busy_begin(const char *msg, uint32_t flags)
         g_busy_flags = flags;
         g_busy_depth = 1;
         g_busy_cancel = 0;
+        g_busy_progress = 0;
+        g_busy_progress_max = 0;
         g_busy_cancel_rect.x = g_busy_cancel_rect.y = 0;
         g_busy_cancel_rect.w = g_busy_cancel_rect.h = 0;
         g_auto_busy_ticks = 0;
@@ -4855,11 +4900,43 @@ int ui_busy_update(const char *msg)
         return 0;
 
     ui_gui_lock();
+    g_busy_progress = 0;
+    g_busy_progress_max = 0;
     if (!(g_busy_flags & UI_BUSY_CURSOR_ONLY)) {
         busy_draw_box_locked(cur->pid, msg, !(g_busy_flags & UI_BUSY_NO_DIM),
                              g_busy_box_shown ? 1 : 0);
     }
     ui_gui_unlock();
+    return 0;
+}
+
+int ui_busy_progress(const char *msg, int value, int max)
+{
+    proc_t *cur = proc_current();
+
+    if (!g_active || !cur || g_busy_depth <= 0 || g_busy_pid != cur->pid)
+        return -1;
+    if (max <= 0) {
+        g_busy_progress = 0;
+        g_busy_progress_max = 0;
+    } else {
+        if (value < 0)
+            value = 0;
+        if (value > max)
+            value = max;
+        g_busy_progress = value;
+        g_busy_progress_max = max;
+    }
+    if (msg && msg[0]) {
+        kstrncpy(g_busy_msg, msg, sizeof(g_busy_msg) - 1);
+        g_busy_msg[sizeof(g_busy_msg) - 1] = '\0';
+    }
+    if (g_busy_msg[0] && !(g_busy_flags & UI_BUSY_CURSOR_ONLY)) {
+        ui_gui_lock();
+        busy_draw_box_locked(cur->pid, g_busy_msg, !(g_busy_flags & UI_BUSY_NO_DIM),
+                             g_busy_box_shown ? 1 : 0);
+        ui_gui_unlock();
+    }
     return 0;
 }
 
@@ -4885,6 +4962,8 @@ int ui_busy_end(void)
         g_busy_pid = 0;
         g_busy_flags = 0;
         g_busy_cancel = 0;
+        g_busy_progress = 0;
+        g_busy_progress_max = 0;
         g_busy_cancel_rect.x = g_busy_cancel_rect.y = 0;
         g_busy_cancel_rect.w = g_busy_cancel_rect.h = 0;
         g_busy_msg[0] = '\0';
