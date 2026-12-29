@@ -354,7 +354,7 @@ void kmain(void)
     /* Auto-mount disks listed in /etc/mounts (e.g. HD20_the_crisp_home.hda -> /home) */
     mount_from_etc_mounts();
     vfs_mkdir("/media");
-    disk_automount_all();
+    disk_automount_fixed();
 
     /* Initialize user home directory & XDG env (runs /bin/setup on fresh home disk) */
     init_home_and_xdg();

@@ -22,6 +22,7 @@
 #define SONY_MOTORON   0x4
 #define SONY_TK0       0x5
 #define SONY_READY     0xD
+#define SONY_INSTALLED 0xE
 #define SONY_EJECT     0xE
 #define SONY_MOTOROFF  0xC
 
@@ -46,6 +47,9 @@ static uint8_t g_saved_have[12];
 static int g_fd_busy;
 static int g_media_cached[2];
 static int g_media_known[2];
+static uint32_t g_media_when[2];
+static int g_read_blocked[2];
+static int g_mac_plus;
 
 static void floppy_io_begin(void)
 {
@@ -77,11 +81,33 @@ static void iwm_phase(int phase, int on)
     IWM_RD(phase * 2 + (on ? 1 : 0));
 }
 
+/* Desktop VBL draws the cursor and polls the mouse. Those IRQs must not
+ * land in the middle of an IWM/VIA handshake: kernel boot senses with the
+ * cursor off, then the GUI turns it on and the same sense starts failing. */
+static uint16_t iwm_hw_lock(void)
+{
+    return irq_save();
+}
+
+static void iwm_hw_unlock(uint16_t sr)
+{
+    irq_restore(sr);
+}
+
 static uint8_t iwm_status(void)
 {
-    IWM_RD(12); /* Q6 off */
+    uint8_t st;
+    uint16_t sr = iwm_hw_lock();
+
+    /* Apple/NetBSD: Q7 off, Q6 on, then the Sony sense bit is the q7L
+     * read. The Q6H access only enters status mode; it does not return
+     * the drive register. Reading Q6H made an empty slot look occupied. */
     IWM_RD(14); /* Q7 off */
-    return IWM_RD(13); /* Q6 on -> status */
+    IWM_RD(13); /* Q6 on */
+    st = IWM_RD(14); /* Q7 off -> status */
+    IWM_RD(12); /* Q6 off so later IWM users see a known state */
+    iwm_hw_unlock(sr);
+    return st;
 }
 
 static void iwm_delay(void)
@@ -90,14 +116,39 @@ static void iwm_delay(void)
         ;
 }
 
+static void iwm_settle(void)
+{
+    /* Real Sony sense lines need a short settle after the address changes.
+     * Snow is instant; hardware is not. */
+    for (volatile int i = 0; i < 80; i++)
+        ;
+}
+
+static void iwm_keep_overlay_off(void)
+{
+    uint16_t sr;
+
+    /* Mac Plus PA4 is ROM overlay. Leaving it high maps ROM over the
+     * kernel at 0x1000 and freezes the machine. */
+    if (!g_mac_plus)
+        return;
+    sr = iwm_hw_lock();
+    VIA_ORA = (uint8_t)(VIA_ORA & (uint8_t)~0x10U);
+    iwm_hw_unlock(sr);
+}
+
 static void iwm_enable(int on)
 {
+    uint16_t sr = iwm_hw_lock();
+
     IWM_RD(on ? 9 : 8);
+    iwm_hw_unlock(sr);
     iwm_delay();
 }
 
 static void iwm_sel(int sel)
 {
+    uint16_t sr = iwm_hw_lock();
     /* VIA PA5 is the Sony SEL line (head / register bit 0). */
     uint8_t ora = VIA_ORA;
     if (sel)
@@ -105,18 +156,30 @@ static void iwm_sel(int sel)
     else
         ora &= (uint8_t)~0x20;
     VIA_ORA = ora;
+    iwm_hw_unlock(sr);
     iwm_delay();
 }
 
 static void iwm_select(int drive)
 {
-    /* VIA PA4 selects the second internal drive on SE/Classic. */
-    uint8_t ora = VIA_ORA;
-    if (drive)
-        ora |= 0x10;
-    else
-        ora &= (uint8_t)~0x10;
-    VIA_ORA = ora;
+    uint16_t sr = iwm_hw_lock();
+
+    if (g_mac_plus) {
+        /* Plus: PA4 is overlay, not drive select. IWM SELECT picks the
+         * internal (fd0) or external (fd1) connector. */
+        iwm_keep_overlay_off();
+        IWM_RD(drive ? 11 : 10);
+    } else {
+        /* SE/Classic: PA4 selects the second internal drive. */
+        uint8_t ora = VIA_ORA;
+        if (drive)
+            ora |= 0x10;
+        else
+            ora &= (uint8_t)~0x10;
+        VIA_ORA = ora;
+        IWM_RD(10);
+    }
+    iwm_hw_unlock(sr);
     iwm_delay();
 }
 
@@ -141,14 +204,23 @@ static void iwm_strobe(void)
 
 static int iwm_sense_reg(int reg)
 {
+    uint16_t sr = iwm_hw_lock();
+    int v;
+
     iwm_set_reg(reg);
-    return (iwm_status() & 0x80) ? 1 : 0;
+    iwm_settle();
+    v = (iwm_status() & 0x80) ? 1 : 0;
+    iwm_hw_unlock(sr);
+    return v;
 }
 
 static void iwm_write_reg(int reg)
 {
+    uint16_t sr = iwm_hw_lock();
+
     iwm_set_reg(reg);
     iwm_strobe();
+    iwm_hw_unlock(sr);
 }
 
 static void iwm_set_mode(uint8_t mode)
@@ -167,6 +239,11 @@ static void iwm_motor(int on)
     iwm_write_reg(on ? SONY_MOTORON : SONY_MOTOROFF);
 }
 
+static int iwm_disk_in(void)
+{
+    return iwm_sense_reg(SONY_CISTN) == 0;
+}
+
 static int iwm_wait_sense(int reg, int want, uint32_t ticks)
 {
     uint32_t t0 = via_get_ticks();
@@ -175,6 +252,8 @@ static int iwm_wait_sense(int reg, int want, uint32_t ticks)
     /* Bound both VBL ticks and a spin cap. Tick waits keep the rest of
      * the machine alive; the spin cap still exits if VBL is stalled. */
     while ((via_get_ticks() - t0) < ticks && spins++ < 80000U) {
+        if (reg != SONY_CISTN && !iwm_disk_in())
+            return -1;
         if (iwm_sense_reg(reg) == want)
             return 0;
     }
@@ -183,14 +262,26 @@ static int iwm_wait_sense(int reg, int want, uint32_t ticks)
 
 static int iwm_wait_ready(void)
 {
-    /* Sony spin-up is well under two seconds. */
-    return iwm_wait_sense(SONY_READY, 0, 90U);
+    uint32_t t0 = via_get_ticks();
+    uint32_t spins = 0;
+
+    /* Sony spin-up is well under two seconds. An empty slot never
+     * becomes ready, and CSTIN goes high as soon as the disk is gone. */
+    while ((via_get_ticks() - t0) < 90U && spins++ < 80000U) {
+        if (iwm_sense_reg(SONY_CISTN) != 0)
+            return -1;
+        if (iwm_sense_reg(SONY_READY) == 0)
+            return 0;
+    }
+    return -1;
 }
 
 static int floppy_track_flush(void);
 static int patch_track_sector(int want_sect, const uint8_t *buf);
 static int extract_revolution(int cyl);
 static int read_sector(int want_sect, uint8_t *out);
+static int floppy_media_sense(int drive);
+static void floppy_media_gone(int drive);
 
 static void floppy_motor_off(void)
 {
@@ -210,8 +301,23 @@ static int floppy_motor_on(int drive)
     iwm_select(drive);
     iwm_enable(1);
     iwm_motor(1);
+    /* Sense drops ENABLE. Put the drive back on before waiting for READY. */
+    if (!floppy_media_sense(drive)) {
+        iwm_select(drive);
+        iwm_enable(1);
+        iwm_motor(0);
+        /* An empty or unready slot must not be retried every desktop poll. */
+        if (drive >= 0 && drive < 2)
+            g_read_blocked[drive] = 1;
+        return -1;
+    }
+    iwm_select(drive);
+    iwm_enable(1);
     if (iwm_wait_ready() != 0) {
         iwm_motor(0);
+        /* An empty or unready slot must not be retried every desktop poll. */
+        if (drive >= 0 && drive < 2)
+            g_read_blocked[drive] = 1;
         return -1;
     }
     g_motor_drive = drive;
@@ -317,6 +423,8 @@ static int iwm_recal(int drive)
             g_cyl_known[drive] = 1;
             return 0;
         }
+        if (iwm_sense_reg(SONY_CISTN) != 0)
+            return -1;
         if (iwm_step_once() != 0)
             return -1;
     }
@@ -450,10 +558,20 @@ static void floppy_mark_unreadable(int drive)
     floppy_track_drop();
 }
 
-static int capture_track(int drive, int cyl, int side)
+static int capture_bytes(int nbytes)
 {
     uint16_t sr;
+    int rc;
 
+    sr = irq_save();
+    iwm_data_mode();
+    rc = floppy_iwm_capture(g_track_raw, nbytes);
+    irq_restore(sr);
+    return rc;
+}
+
+static int capture_track(int drive, int cyl, int side)
+{
     if (g_unreadable[drive])
         return -1;
     if (g_trk_valid && g_trk_drive == drive &&
@@ -464,32 +582,38 @@ static int capture_track(int drive, int cyl, int side)
      * the requested head before every capture. */
     iwm_select(drive);
     iwm_enable(1);
+    if (!iwm_disk_in()) {
+        floppy_media_gone(drive);
+        g_media_known[drive] = 1;
+        g_media_cached[drive] = 0;
+        return -1;
+    }
     if (step_to(drive, cyl) != 0)
         return -1;
     iwm_sel(side);
     gcr_init();
-    sr = irq_save();
-    iwm_data_mode();
-    if (floppy_iwm_capture(g_track_raw, TRACK_SAMPLE) != 0) {
-        irq_restore(sr);
+    if (capture_bytes(TRACK_SAMPLE) != 0) {
+        /* Empty slot: the drive can click without a disk. Do not cache
+         * that as blank media that later asks to be formatted. */
+        if (!floppy_media_sense(drive)) {
+            floppy_media_gone(drive);
+            g_media_known[drive] = 1;
+            g_media_cached[drive] = 0;
+            return -1;
+        }
         /* No GCR stream: blank or unformatted media. Cache that until
          * the disk leaves the drive so later probes return immediately. */
         floppy_mark_unreadable(drive);
         return -1;
     }
-    irq_restore(sr);
     if (!track_has_valid_header(TRACK_SAMPLE)) {
         floppy_mark_unreadable(drive);
         return -1;
     }
-    sr = irq_save();
-    iwm_data_mode();
-    if (floppy_iwm_capture(g_track_raw, TRACK_CAPTURE) != 0) {
-        irq_restore(sr);
+    if (capture_bytes(TRACK_CAPTURE) != 0) {
         floppy_mark_unreadable(drive);
         return -1;
     }
-    irq_restore(sr);
     if (!track_has_valid_header(TRACK_CAPTURE)) {
         floppy_mark_unreadable(drive);
         return -1;
@@ -587,16 +711,36 @@ static int read_sector(int want_sect, uint8_t *out)
 
 static int floppy_media_sense(int drive)
 {
-    int cistn;
+    int i;
+    int present = 0;
 
     if (drive < 0 || drive > 1 || !g_fd_drive[drive])
         return 0;
     iwm_select(drive);
     iwm_enable(1);
-    IWM_RD(10); /* internal connector; PA4 selects the second SE drive */
-    /* Sony CISTN: sense bit high means the slot is empty. */
-    cistn = iwm_sense_reg(SONY_CISTN);
-    return cistn ? 0 : 1;
+    iwm_settle();
+    /* No drive on this connector: do not treat a floating CSTIN as a disk. */
+    if (iwm_sense_reg(SONY_INSTALLED) != 0)
+        goto out;
+    /* Sony CISTN: 0 only when a disk is in the drive. Every sample must
+     * agree, otherwise an empty slot can look occupied for one poll. */
+    for (i = 0; i < 5; i++) {
+        if (iwm_sense_reg(SONY_CISTN) != 0)
+            goto out;
+        iwm_settle();
+    }
+    present = 1;
+out:
+    iwm_select(0);
+    iwm_enable(0);
+    iwm_keep_overlay_off();
+    return present;
+}
+
+static void floppy_block_reads(int drive)
+{
+    if (drive >= 0 && drive < 2)
+        g_read_blocked[drive] = 1;
 }
 
 static void floppy_drop_cache(int drive)
@@ -617,12 +761,22 @@ static void floppy_media_gone(int drive)
 
 void floppy_init(void)
 {
+    const boot_info_t *bi = (const boot_info_t *)BOOT_INFO_ADDR;
+
     kmemset(g_fd_drive, 0, sizeof(g_fd_drive));
     kmemset(g_fd_blk, 0, sizeof(g_fd_blk));
     kmemset(g_cyl_known, 0, sizeof(g_cyl_known));
     kmemset(g_unreadable, 0, sizeof(g_unreadable));
-    VIA_DDRA = (uint8_t)(VIA_DDRA | 0x30U); /* PA4 drive select, PA5 SEL */
-    IWM_RD(10); /* internal connector */
+    kmemset(g_read_blocked, 0, sizeof(g_read_blocked));
+    kmemset(g_media_when, 0, sizeof(g_media_when));
+    g_mac_plus = (bi->magic == BOOT_INFO_MAGIC &&
+                  bi->rom_version == MAC_ROM_VER_PLUS) ? 1 : 0;
+    if (g_mac_plus) {
+        VIA_DDRA = (uint8_t)(VIA_DDRA | 0x20U); /* PA5 SEL; PA4 stays overlay */
+        iwm_keep_overlay_off();
+    } else {
+        VIA_DDRA = (uint8_t)(VIA_DDRA | 0x30U); /* PA4 drive select, PA5 SEL */
+    }
     iwm_phase(3, 0);
     iwm_set_mode(0x1F);
     iwm_select(0);
@@ -639,6 +793,8 @@ void floppy_init(void)
         kprintf("floppy: /dev/fd%d ready (IWM/SWIM 800K)\n", d);
     }
     iwm_select(0);
+    iwm_enable(0);
+    iwm_keep_overlay_off();
 }
 
 int floppy_drive_present(int drive)
@@ -646,31 +802,63 @@ int floppy_drive_present(int drive)
     return (drive >= 0 && drive < 2 && g_fd_drive[drive]) ? 1 : 0;
 }
 
-int floppy_present(int drive)
+static int floppy_sense_now(int drive)
 {
     int media;
-    int tries;
 
+    /* One noisy "inserted" sample must not invent a disk in an empty slot. */
+    media = floppy_media_sense(drive);
+    if (media && !floppy_media_sense(drive))
+        media = 0;
+    if (!media)
+        g_read_blocked[drive] = 0;
+    else if (g_read_blocked[drive])
+        media = 0;
+    g_media_known[drive] = 1;
+    g_media_cached[drive] = media;
+    g_media_when[drive] = via_get_ticks();
+    if (!media)
+        floppy_media_gone(drive);
+    return media;
+}
+
+int floppy_refresh(int drive)
+{
+    if (!floppy_drive_present(drive))
+        return 0;
+    if (g_fd_busy) {
+        if (g_media_known[drive])
+            return g_media_cached[drive];
+        return 0;
+    }
+    return floppy_sense_now(drive);
+}
+
+int floppy_present(int drive)
+{
     if (!floppy_drive_present(drive))
         return 0;
     /* Desktop polling must not touch the IWM while a read or write owns it. */
     if (g_fd_busy) {
         if (g_media_known[drive])
             return g_media_cached[drive];
-        return 1;
+        return 0;
     }
-    media = 0;
-    for (tries = 0; tries < 3; tries++) {
-        if (floppy_media_sense(drive)) {
-            media = 1;
-            break;
-        }
+    if (g_read_blocked[drive]) {
+        g_media_known[drive] = 1;
+        g_media_cached[drive] = 0;
+        g_media_when[drive] = via_get_ticks();
+        return 0;
     }
-    g_media_known[drive] = 1;
-    g_media_cached[drive] = media;
-    if (!media)
-        floppy_media_gone(drive);
-    return media;
+    if (g_media_known[drive]) {
+        /* An empty slot stays quiet. Rechecking it selects the drive and
+         * sounds like a read even when no disk is inserted. */
+        if (!g_media_cached[drive])
+            return 0;
+        if ((via_get_ticks() - g_media_when[drive]) < 30U)
+            return g_media_cached[drive];
+    }
+    return floppy_sense_now(drive);
 }
 
 blk_dev_t *floppy_blk(int drive)
@@ -684,8 +872,21 @@ static int floppy_read_locked(int drive, uint32_t lba, void *buf)
 {
     int cyl, side, sect, rc;
 
-    if (!floppy_present(drive) || !buf || lba >= 1600U)
+    if (!buf || lba >= 1600U)
         return -1;
+    /* Presence polling must stay cheap. A sector read starts the motor,
+     * so refuse immediately when the slot is empty. */
+    if (g_read_blocked[drive])
+        return -1;
+    if (!floppy_media_sense(drive)) {
+        floppy_media_gone(drive);
+        g_media_known[drive] = 1;
+        g_media_cached[drive] = 0;
+        g_read_blocked[drive] = 0;
+        return -1;
+    }
+    g_media_known[drive] = 1;
+    g_media_cached[drive] = 1;
     if (g_unreadable[drive])
         return -1;
     if (g_sec_lba[drive] == lba) {
@@ -698,12 +899,18 @@ static int floppy_read_locked(int drive, uint32_t lba, void *buf)
     iwm_enable(1);
     if (floppy_motor_on(drive) != 0) {
         kprintf("floppy: fd%d motor not ready\n", drive);
+        if (!floppy_media_sense(drive)) {
+            floppy_media_gone(drive);
+            g_media_known[drive] = 1;
+            g_media_cached[drive] = 0;
+        }
         return -1;
     }
     if (step_to(drive, cyl) != 0) {
         kprintf("floppy: fd%d seek %d failed (cyl %d)\n", drive, cyl, g_cyl[drive]);
         floppy_motor_off();
         floppy_drop_cache(drive);
+        floppy_block_reads(drive);
         return -1;
     }
     if (iwm_wait_ready() != 0) {
@@ -714,17 +921,20 @@ static int floppy_read_locked(int drive, uint32_t lba, void *buf)
     iwm_sel(side); /* SEL is the 800K side/head select */
     if (capture_track(drive, cyl, side) != 0) {
         floppy_drop_cache(drive);
-        if (capture_track(drive, cyl, side) != 0)
-            return -1;
+        floppy_motor_off();
+        return -1;
     }
     rc = read_sector(sect, g_sec_cache[drive]);
     if (rc != 0) {
         floppy_drop_cache(drive);
-        if (capture_track(drive, cyl, side) != 0)
+        if (capture_track(drive, cyl, side) != 0) {
+            floppy_motor_off();
             return -1;
+        }
         rc = read_sector(sect, g_sec_cache[drive]);
         if (rc != 0) {
             floppy_drop_cache(drive);
+            floppy_motor_off();
             return -1;
         }
     }
@@ -1012,6 +1222,7 @@ static int floppy_track_flush(void)
 {
     uint16_t sr;
     int drive, cyl, side;
+    int wr;
 
     if (!g_trk_valid || !g_trk_dirty)
         return 0;
@@ -1034,13 +1245,13 @@ static int floppy_track_flush(void)
     }
     iwm_sel(side);
     sr = irq_save();
-    if (write_track_raw() != 0) {
-        irq_restore(sr);
+    wr = write_track_raw();
+    irq_restore(sr);
+    if (wr != 0) {
         kprintf("floppy: fd%d write cyl %d side %d timed out\n",
                 drive, cyl, side);
         return -1;
     }
-    irq_restore(sr);
     g_trk_dirty = 0;
     /* Read the track back so a failed write cannot hide in the cache. */
     g_trk_valid = 0;
@@ -1069,7 +1280,7 @@ static int floppy_write_locked(int drive, uint32_t lba, const void *buf)
     int cyl, side, sect;
     int have_track = 0;
 
-    if (!floppy_present(drive) || !buf || lba >= g_fd_blk[drive].num_sectors)
+    if (!floppy_refresh(drive) || !buf || lba >= g_fd_blk[drive].num_sectors)
         return -1;
     if (lba_to_chs(lba, &cyl, &side, &sect) != 0)
         return -1;
@@ -1210,6 +1421,7 @@ int floppy_eject(int drive)
     if (drive >= 0 && drive < 2) {
         g_media_known[drive] = 1;
         g_media_cached[drive] = 0;
+        g_read_blocked[drive] = 0;
     }
     floppy_io_end();
     return 0;

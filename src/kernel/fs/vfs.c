@@ -442,6 +442,10 @@ int vfs_probe(const char *dev_name, char *fs_out, uint32_t cap)
 
     if (!dev || !fs_out || cap == 0)
         return -1;
+    /* An empty floppy slot must not start a motor read or look unformatted. */
+    if (dev->scsi_id == 0xFF &&
+        !floppy_refresh(dev->name[2] == '1' ? 1 : 0))
+        return -1;
     vfs_fs_init();
     for (i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (g_mounts[i].active && g_mounts[i].dev == dev &&

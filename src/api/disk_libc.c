@@ -19,6 +19,11 @@ int disk_list(disk_info_t *out, int max)
     return diskctl(DISKCTL_LIST, (uint32_t)(uintptr_t)out, (uint32_t)max, 0);
 }
 
+int disk_list_cached(disk_info_t *out, int max)
+{
+    return diskctl(DISKCTL_LIST, (uint32_t)(uintptr_t)out, (uint32_t)max, 1);
+}
+
 int disk_fstypes(fs_type_info_t *out, int max)
 {
     return diskctl(DISKCTL_FSTYPES, (uint32_t)(uintptr_t)out, (uint32_t)max, 0);

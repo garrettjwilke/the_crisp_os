@@ -8,6 +8,7 @@
 #include "syscall.h"
 
 int disk_list(disk_info_t *out, int max);
+int disk_list_cached(disk_info_t *out, int max);
 int disk_fstypes(fs_type_info_t *out, int max);
 int disk_probe(const char *dev, char *fs_out, uint32_t cap);
 int disk_format(const char *dev, const char *fstype, const char *label);

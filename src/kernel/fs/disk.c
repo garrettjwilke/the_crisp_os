@@ -20,7 +20,7 @@ static int disk_copy_name(char *dst, uint32_t cap, const char *src)
     return 0;
 }
 
-static int disk_list(disk_info_t *out, int max)
+static int disk_list_ex(disk_info_t *out, int max, int refresh)
 {
     int n = 0, i;
 
@@ -32,7 +32,7 @@ static int disk_list(disk_info_t *out, int max)
         disk_copy_name(out[n].vendor, sizeof(out[n].vendor), "Sony floppy");
         out[n].sectors = floppy_blk(0) ? floppy_blk(0)->num_sectors : 1600;
         out[n].removable = 1;
-        out[n].present = (uint8_t)floppy_present(0);
+        out[n].present = (uint8_t)(refresh ? floppy_refresh(0) : floppy_present(0));
         n++;
     }
     if (floppy_drive_present(1) && n < max) {
@@ -41,7 +41,7 @@ static int disk_list(disk_info_t *out, int max)
         disk_copy_name(out[n].vendor, sizeof(out[n].vendor), "Sony floppy");
         out[n].sectors = floppy_blk(1) ? floppy_blk(1)->num_sectors : 1600;
         out[n].removable = 1;
-        out[n].present = (uint8_t)floppy_present(1);
+        out[n].present = (uint8_t)(refresh ? floppy_refresh(1) : floppy_present(1));
         n++;
     }
     for (i = 0; i < blk_count() && n < max; i++) {
@@ -58,6 +58,11 @@ static int disk_list(disk_info_t *out, int max)
         n++;
     }
     return n;
+}
+
+static int disk_list(disk_info_t *out, int max)
+{
+    return disk_list_ex(out, max, 1);
 }
 
 static int disk_fstypes(fs_type_info_t *out, int max)
@@ -218,7 +223,7 @@ static int mount_media(const char *dev, const char *fstype)
     return -1;
 }
 
-int disk_automount_all(void)
+static int disk_automount_ex(int mount_floppy)
 {
     int i, mounted = 0;
     disk_info_t disks[16];
@@ -234,6 +239,8 @@ int disk_automount_all(void)
             kstrcmp(disks[i].name, "sd0") == 0 ||
             kstrcmp(disks[i].name, "boot") == 0)
             continue;
+        if (!mount_floppy && disks[i].name[0] == 'f' && disks[i].name[1] == 'd')
+            continue;
         for (j = 0; j < VFS_MAX_MOUNTS; j++) {
             const vfs_mount_t *m = vfs_get_mount(j);
             if (m && m->dev && kstrcmp(m->dev->name, disks[i].name) == 0) {
@@ -247,6 +254,18 @@ int disk_automount_all(void)
             mounted++;
     }
     return mounted;
+}
+
+int disk_automount_all(void)
+{
+    return disk_automount_ex(1);
+}
+
+int disk_automount_fixed(void)
+{
+    /* Boot mounts SCSI volumes only. The desktop mounts fd0 after the
+     * slot stays occupied, so an empty drive cannot stall startup. */
+    return disk_automount_ex(0);
 }
 
 static int vol_eject(const char *path)
@@ -361,7 +380,7 @@ int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     switch (cmd) {
     case DISKCTL_LIST:
-        return disk_list((disk_info_t *)(uintptr_t)a1, (int)a2);
+        return disk_list_ex((disk_info_t *)(uintptr_t)a1, (int)a2, a3 ? 0 : 1);
     case DISKCTL_FSTYPES:
         return disk_fstypes((fs_type_info_t *)(uintptr_t)a1, (int)a2);
     case DISKCTL_PROBE:
@@ -384,7 +403,7 @@ int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
         if (r->dev[0] == 'f' && r->dev[1] == 'd') {
             int tries;
             int drive = (r->dev[2] == '1') ? 1 : 0;
-            for (tries = 0; tries < 10 && !floppy_present(drive); tries++) {
+            for (tries = 0; tries < 10 && !floppy_refresh(drive); tries++) {
                 uint32_t start = via_get_ticks();
                 while ((via_get_ticks() - start) < 12U)
                     ;

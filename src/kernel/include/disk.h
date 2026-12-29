@@ -61,5 +61,6 @@ typedef struct {
 
 int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3);
 int disk_automount_all(void);
+int disk_automount_fixed(void);
 
 #endif
