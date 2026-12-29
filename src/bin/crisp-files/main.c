@@ -33,7 +33,8 @@ static int g_place_trash;
 
 typedef struct {
     char name[256];
-    char label[256];
+    char icon_label[32];
+    const gfx_icon_set_t *icon;
     uint16_t mode;
     uint32_t size;
     uint32_t mtime;
@@ -98,7 +99,7 @@ typedef struct {
     int truncated;
 } files_win_t;
 
-static files_win_t g_fwins[FILES_MAX_WINS];
+static files_win_t *g_fwins[FILES_MAX_WINS];
 static files_win_t *W;
 static ui_metrics_t g_m;
 static char g_clip[1024];
@@ -109,6 +110,12 @@ static int g_pref_sort_col = FCOL_NAME;
 static int g_pref_sort_desc = 0;
 static uint8_t g_pref_col_mask = FCOL_MASK_ALL;
 static int16_t g_pref_col_w[FCOL_COUNT] = { 160, 64, 56, 72 };
+static int g_pref_save_valid;
+static int g_pref_save_icon_view;
+static int g_pref_save_sort_col;
+static int g_pref_save_sort_desc;
+static uint8_t g_pref_save_col_mask;
+static int16_t g_pref_save_col_w[FCOL_COUNT];
 
 #define g_win (W->win)
 #define g_menus_init (W->menus_init)
@@ -344,27 +351,32 @@ static void files_prefs_load(void)
 
     if (crisp_config_app_path("files", "prefs", path, sizeof(path)) != 0)
         return;
-    if (crisp_config_get(path, "view", val, sizeof(val)) == 0 && val[0])
-        g_pref_icon_view = atoi(val) ? 1 : 0;
-    if (crisp_config_get(path, "sort_col", val, sizeof(val)) == 0 && val[0]) {
-        int c = atoi(val);
-        if (c >= FCOL_NAME && c < FCOL_COUNT)
-            g_pref_sort_col = c;
+    {
+        char buf[1024];
+        if (crisp_config_read_file(path, buf, sizeof(buf)) < 0)
+            return;
+        if (crisp_config_buf_get(buf, "view", val, sizeof(val)) == 0 && val[0])
+            g_pref_icon_view = atoi(val) ? 1 : 0;
+        if (crisp_config_buf_get(buf, "sort_col", val, sizeof(val)) == 0 && val[0]) {
+            int c = atoi(val);
+            if (c >= FCOL_NAME && c < FCOL_COUNT)
+                g_pref_sort_col = c;
+        }
+        if (crisp_config_buf_get(buf, "sort_desc", val, sizeof(val)) == 0 && val[0])
+            g_pref_sort_desc = atoi(val) ? 1 : 0;
+        if (crisp_config_buf_get(buf, "cols", val, sizeof(val)) == 0 && val[0]) {
+            int m = atoi(val);
+            g_pref_col_mask = (uint8_t)((m & FCOL_MASK_ALL) | FCOL_BIT_NAME);
+        }
+        if (crisp_config_buf_get(buf, "colw_name", val, sizeof(val)) == 0 && val[0])
+            g_pref_col_w[FCOL_NAME] = (int16_t)atoi(val);
+        if (crisp_config_buf_get(buf, "colw_type", val, sizeof(val)) == 0 && val[0])
+            g_pref_col_w[FCOL_TYPE] = (int16_t)atoi(val);
+        if (crisp_config_buf_get(buf, "colw_size", val, sizeof(val)) == 0 && val[0])
+            g_pref_col_w[FCOL_SIZE] = (int16_t)atoi(val);
+        if (crisp_config_buf_get(buf, "colw_date", val, sizeof(val)) == 0 && val[0])
+            g_pref_col_w[FCOL_DATE] = (int16_t)atoi(val);
     }
-    if (crisp_config_get(path, "sort_desc", val, sizeof(val)) == 0 && val[0])
-        g_pref_sort_desc = atoi(val) ? 1 : 0;
-    if (crisp_config_get(path, "cols", val, sizeof(val)) == 0 && val[0]) {
-        int m = atoi(val);
-        g_pref_col_mask = (uint8_t)((m & FCOL_MASK_ALL) | FCOL_BIT_NAME);
-    }
-    if (crisp_config_get(path, "colw_name", val, sizeof(val)) == 0 && val[0])
-        g_pref_col_w[FCOL_NAME] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_type", val, sizeof(val)) == 0 && val[0])
-        g_pref_col_w[FCOL_TYPE] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_size", val, sizeof(val)) == 0 && val[0])
-        g_pref_col_w[FCOL_SIZE] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_date", val, sizeof(val)) == 0 && val[0])
-        g_pref_col_w[FCOL_DATE] = (int16_t)atoi(val);
     if (!(g_pref_col_mask & (uint8_t)(1U << g_pref_sort_col))) {
         g_pref_sort_col = FCOL_NAME;
         g_pref_sort_desc = 0;
@@ -385,7 +397,6 @@ static void files_apply_prefs(files_win_t *fw)
 
 static void files_prefs_save(void)
 {
-    char path[128], body[256];
     ui_file_browser_prefs_t fb;
 
     g_pref_icon_view = g_icon_view;
@@ -394,30 +405,28 @@ static void files_prefs_save(void)
     g_pref_col_mask = g_col_mask;
     memcpy(g_pref_col_w, g_col_w, sizeof(g_pref_col_w));
 
+    if (g_pref_save_valid &&
+        g_pref_save_icon_view == g_pref_icon_view &&
+        g_pref_save_sort_col == g_pref_sort_col &&
+        g_pref_save_sort_desc == g_pref_sort_desc &&
+        g_pref_save_col_mask == g_pref_col_mask &&
+        memcmp(g_pref_save_col_w, g_pref_col_w, sizeof(g_pref_col_w)) == 0)
+        return;
+
     ui_file_browser_prefs_load("files", &fb);
     fb.icon_view = g_icon_view ? 1 : 0;
     fb.sort_col = g_sort_col;
     fb.sort_desc = g_sort_desc ? 1 : 0;
     fb.col_mask = (uint8_t)(g_col_mask | FCOL_BIT_NAME);
     memcpy(fb.col_w, g_col_w, sizeof(fb.col_w));
-    ui_file_browser_prefs_save("files", &fb);
-
-    if (crisp_config_app_path("files", "prefs", path, sizeof(path)) != 0)
-        return;
-    snprintf(body, sizeof(body),
-             "view=%d\n"
-             "sort_col=%d\n"
-             "sort_desc=%d\n"
-             "cols=%u\n"
-             "colw_name=%d\n"
-             "colw_type=%d\n"
-             "colw_size=%d\n"
-             "colw_date=%d\n",
-             g_icon_view ? 1 : 0, g_sort_col, g_sort_desc ? 1 : 0,
-             (unsigned)(g_col_mask | FCOL_BIT_NAME),
-             (int)g_col_w[FCOL_NAME], (int)g_col_w[FCOL_TYPE],
-             (int)g_col_w[FCOL_SIZE], (int)g_col_w[FCOL_DATE]);
-    crisp_config_write(path, body);
+    if (ui_file_browser_prefs_save("files", &fb) == 0) {
+        g_pref_save_valid = 1;
+        g_pref_save_icon_view = g_pref_icon_view;
+        g_pref_save_sort_col = g_pref_sort_col;
+        g_pref_save_sort_desc = g_pref_sort_desc;
+        g_pref_save_col_mask = g_pref_col_mask;
+        memcpy(g_pref_save_col_w, g_pref_col_w, sizeof(g_pref_save_col_w));
+    }
 }
 
 static int ci_cmp(const char *a, const char *b)
@@ -506,21 +515,43 @@ static int file_ent_cmp(const file_ent_t *a, const file_ent_t *b)
 static void sort_entries(void)
 {
     char keep_name[28];
-    int i, j;
+    uint8_t order[FILES_MAX];
+    uint8_t dest[FILES_MAX];
+    int i, n = g_nents, gap;
 
     keep_name[0] = '\0';
     if (g_sel >= 0 && g_sel < g_nents) {
         strncpy(keep_name, g_ents[g_sel].name, sizeof(keep_name) - 1);
         keep_name[sizeof(keep_name) - 1] = '\0';
     }
-    for (i = 1; i < g_nents; i++) {
-        file_ent_t cur = g_ents[i];
-        j = i - 1;
-        while (j >= 0 && file_ent_cmp(&g_ents[j], &cur) > 0) {
-            g_ents[j + 1] = g_ents[j];
-            j--;
+    if (n > 1) {
+        for (i = 0; i < n; i++)
+            order[i] = (uint8_t)i;
+        for (gap = n / 2; gap > 0; gap /= 2) {
+            for (i = gap; i < n; i++) {
+                uint8_t cur = order[i];
+                int j = i;
+                while (j >= gap &&
+                       file_ent_cmp(&g_ents[order[j - gap]], &g_ents[cur]) > 0) {
+                    order[j] = order[j - gap];
+                    j -= gap;
+                }
+                order[j] = cur;
+            }
         }
-        g_ents[j + 1] = cur;
+        for (i = 0; i < n; i++)
+            dest[order[i]] = (uint8_t)i;
+        for (i = 0; i < n; i++) {
+            while (dest[i] != (uint8_t)i) {
+                int j = dest[i];
+                file_ent_t tmp = g_ents[i];
+                uint8_t t = dest[i];
+                g_ents[i] = g_ents[j];
+                g_ents[j] = tmp;
+                dest[i] = dest[j];
+                dest[j] = t;
+            }
+        }
     }
     if (keep_name[0]) {
         memset(g_sel_map, 0, sizeof(g_sel_map));
@@ -741,17 +772,21 @@ static void load_dir(void)
             continue;
         strncpy(g_ents[g_nents].name, ent->d_name, sizeof(g_ents[0].name) - 1);
         g_ents[g_nents].name[sizeof(g_ents[0].name) - 1] = '\0';
-        fit_icon_label(g_ents[g_nents].label, sizeof(g_ents[0].label),
-                       g_ents[g_nents].name, 74);
         g_ents[g_nents].mode = ent->d_mode;
         g_ents[g_nents].size = ent->d_size;
         g_ents[g_nents].mtime = ent->d_mtime;
+        g_ents[g_nents].icon = ui_file_icon(g_ents[g_nents].name,
+                                            g_ents[g_nents].mode);
+        fit_icon_label(g_ents[g_nents].icon_label,
+                       sizeof(g_ents[g_nents].icon_label),
+                       g_ents[g_nents].name, 74);
         g_nents++;
     }
     closedir(d);
     g_table.sb.pos = 0;
     sort_entries();
-    rebuild_table(g_last_table_w);
+    if (!g_icon_view)
+        rebuild_table(g_last_table_w);
     sync_sidebar();
     fill_breadcrumb();
     if (W->truncated && !g_reload_quiet)
@@ -819,7 +854,6 @@ static void go_place(int idx)
 static void sync_sidebar(void)
 {
     int i;
-    files_rebuild_places();
     g_sb.items = g_places;
     g_sb.count = (int16_t)g_place_n;
     g_sb.selected = -1;
@@ -841,7 +875,6 @@ static void go_path(const char *path)
         return;
     strncpy(g_cwd, path, sizeof(g_cwd) - 1);
     g_cwd[sizeof(g_cwd) - 1] = '\0';
-    sync_sidebar();
     load_dir();
 }
 
@@ -867,6 +900,8 @@ static void join_path(char *out, size_t cap, const char *dir, const char *name)
 
 static const gfx_icon_set_t *icon_for(const file_ent_t *e)
 {
+    if (e->icon)
+        return e->icon;
     return ui_file_icon(e->name, e->mode);
 }
 
@@ -1137,7 +1172,7 @@ static void draw(void)
                     gfx_rect_t ir = { (int16_t)(cx - 16), (int16_t)(y + 2), 32, 32 };
                     gfx_invert_rect(&ir);
                 }
-                gfx_draw_icon_label(cx, y + 36, g_ents[ri].label, sel);
+                gfx_draw_icon_label(cx, y + 36, g_ents[ri].icon_label, sel);
             }
             gfx_pop_clip();
             gfx_frame_rect(&list_box);
@@ -1723,14 +1758,21 @@ enum {
     POPT_EMPTY_TRASH = 2
 };
 
+static int g_panel_pub_valid;
+static uint8_t g_panel_pub_list;
+
 static void publish_panel_opts(void)
 {
     crisp_app_panel_opt_t opts[2];
+    uint8_t list_val = g_icon_view ? 0 : 1;
+
+    if (g_panel_pub_valid && g_panel_pub_list == list_val)
+        return;
 
     memset(opts, 0, sizeof(opts));
     opts[0].id = POPT_LIST_VIEW;
     opts[0].kind = CRISP_POPT_TOGGLE;
-    opts[0].value = g_icon_view ? 0 : 1;
+    opts[0].value = list_val;
     strcpy(opts[0].label, "List view");
 
     opts[1].id = POPT_EMPTY_TRASH;
@@ -1738,7 +1780,10 @@ static void publish_panel_opts(void)
     opts[1].value = 0;
     strcpy(opts[1].label, "Empty Trash");
 
-    crisp_app_panel_publish("Files", opts, 2);
+    if (crisp_app_panel_publish("Files", opts, 2) == 0) {
+        g_panel_pub_valid = 1;
+        g_panel_pub_list = list_val;
+    }
 }
 
 static void files_settings_modal(void)
@@ -1894,7 +1939,8 @@ static void files_settings_modal(void)
                 }
                 files_prefs_save();
                 sort_entries();
-                rebuild_table(g_last_table_w);
+                if (!g_icon_view)
+                    rebuild_table(g_last_table_w);
                 refresh_menus();
                 publish_panel_opts();
                 ui_win_invalidate(g_win, 0);
@@ -1992,7 +2038,7 @@ static void files_show_props(void)
     if (idx >= 0 && idx < g_nents) {
         format_date(g_ents[idx].mtime, date, (int)sizeof(date));
         snprintf(msg, sizeof(msg), "%s\n%s\n%lu bytes\n%s\n%s/%s",
-                 g_ents[idx].label,
+                 g_ents[idx].name,
                  is_dir_mode(g_ents[idx].mode) ? "Folder" : "File",
                  (unsigned long)g_ents[idx].size,
                  date, g_cwd, g_ents[idx].name);
@@ -2078,7 +2124,7 @@ static int files_win_count(void)
 {
     int i, n = 0;
     for (i = 0; i < FILES_MAX_WINS; i++) {
-        if (g_fwins[i].used)
+        if (g_fwins[i] && g_fwins[i]->used)
             n++;
     }
     return n;
@@ -2089,34 +2135,43 @@ static files_win_t *files_find_win(uint16_t win_id)
     int i;
     if (win_id != 0) {
         for (i = 0; i < FILES_MAX_WINS; i++) {
-            if (g_fwins[i].used && (uint16_t)g_fwins[i].win == win_id)
-                return &g_fwins[i];
+            if (g_fwins[i] && g_fwins[i]->used &&
+                (uint16_t)g_fwins[i]->win == win_id)
+                return g_fwins[i];
         }
     }
     {
         int front = ui_win_front();
         if (front > 0) {
             for (i = 0; i < FILES_MAX_WINS; i++) {
-                if (g_fwins[i].used && g_fwins[i].win == front)
-                    return &g_fwins[i];
+                if (g_fwins[i] && g_fwins[i]->used &&
+                    g_fwins[i]->win == front)
+                    return g_fwins[i];
             }
         }
     }
     for (i = 0; i < FILES_MAX_WINS; i++) {
-        if (g_fwins[i].used)
-            return &g_fwins[i];
+        if (g_fwins[i] && g_fwins[i]->used)
+            return g_fwins[i];
     }
     return 0;
 }
 
 static void files_close_win(files_win_t *fw)
 {
+    int i;
     if (!fw || !fw->used)
         return;
     if (fw->win > 0)
         ui_win_destroy(fw->win);
-    memset(fw, 0, sizeof(*fw));
+    for (i = 0; i < FILES_MAX_WINS; i++) {
+        if (g_fwins[i] == fw)
+            g_fwins[i] = 0;
+    }
     if (W == fw)
+        W = 0;
+    free(fw);
+    if (!W)
         W = files_find_win(0);
 }
 
@@ -2126,9 +2181,9 @@ static void files_draw_all(void)
     int i;
 
     for (i = 0; i < FILES_MAX_WINS; i++) {
-        if (!g_fwins[i].used)
+        if (!g_fwins[i] || !g_fwins[i]->used)
             continue;
-        W = &g_fwins[i];
+        W = g_fwins[i];
         draw();
     }
     W = save;
@@ -2141,9 +2196,9 @@ static void files_reload_all(void)
 
     g_reload_quiet = 1;
     for (i = 0; i < FILES_MAX_WINS; i++) {
-        if (!g_fwins[i].used)
+        if (!g_fwins[i] || !g_fwins[i]->used)
             continue;
-        W = &g_fwins[i];
+        W = g_fwins[i];
         load_dir();
         if (g_win > 0)
             ui_win_invalidate(g_win, 0);
@@ -2165,15 +2220,18 @@ static int files_open_window(const char *path, int cascade)
         return -1;
     }
     for (i = 0; i < FILES_MAX_WINS; i++) {
-        if (!g_fwins[i].used) {
+        if (!g_fwins[i]) {
             slot = i;
             break;
         }
     }
     if (slot < 0)
         return -1;
-    fw = &g_fwins[slot];
+    fw = (files_win_t *)malloc(sizeof(files_win_t));
+    if (!fw)
+        return -1;
     memset(fw, 0, sizeof(*fw));
+    g_fwins[slot] = fw;
     fw->used = 1;
     files_rebuild_places();
     fw->sb.items = g_places;
@@ -2201,8 +2259,9 @@ static int files_open_window(const char *path, int cascade)
         ui_win_geom_restore(&d, "files");
     fw->win = ui_win_create(&d);
     if (fw->win < 0) {
-        fw->used = 0;
+        g_fwins[slot] = 0;
         W = files_find_win(0);
+        free(fw);
         return -1;
     }
     ui_win_set_icon(fw->win, crisp_app_icon("files"));
@@ -2237,7 +2296,6 @@ int main(int argc, char **argv)
         return 1;
     ui_get_metrics(&g_m);
     files_prefs_load();
-    ensure_trash();
     if (files_open_window((argc > 1 && argv[1]) ? argv[1] : 0, 0) < 0) {
         ui_shutdown();
         return 1;
@@ -2246,7 +2304,7 @@ int main(int argc, char **argv)
     while (files_win_count() > 0) {
         uint16_t pid_opt;
         uint8_t pval;
-        int got = ui_wait_event_timeout(&ev, 200);
+        int got = ui_wait_event_timeout(&ev, 1000);
         files_win_t *fw;
 
         if (got <= 0) {
@@ -2268,7 +2326,8 @@ int main(int argc, char **argv)
                 g_icon_view = pval ? 0 : 1;
                 g_top = 0;
                 files_prefs_save();
-                rebuild_table(g_last_table_w);
+                if (!g_icon_view)
+                    rebuild_table(g_last_table_w);
                 refresh_menus();
                 publish_panel_opts();
                 ui_win_invalidate(g_win, 0);
@@ -2627,7 +2686,7 @@ int main(int argc, char **argv)
                             gfx_rect_t ir = { (int16_t)(cx - 16), (int16_t)(y + 2), 32, 32 };
                             gfx_invert_rect(&ir);
                         }
-                        gfx_draw_icon_label(cx, y + 36, g_ents[ri].label, sel);
+                        gfx_draw_icon_label(cx, y + 36, g_ents[ri].icon_label, sel);
                     }
                 }
                 gfx_pop_clip();
@@ -2740,7 +2799,7 @@ int main(int argc, char **argv)
     }
     crisp_app_panel_clear();
     for (i = 0; i < FILES_MAX_WINS; i++)
-        files_close_win(&g_fwins[i]);
+        files_close_win(g_fwins[i]);
     ui_shutdown();
     return 0;
 }

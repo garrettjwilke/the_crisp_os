@@ -1374,30 +1374,45 @@ static int geom_path(const char *app_id, char *out, size_t cap)
     return crisp_config_app_path(app_id, "window", out, cap);
 }
 
+static int geom_buf_int(const char *buf, const char *key, int def, int min_v, int max_v)
+{
+    char val[32];
+    int v;
+    if (crisp_config_buf_get(buf, key, val, sizeof(val)) != 0 || !val[0])
+        return def;
+    v = atoi(val);
+    if (v < min_v) v = min_v;
+    if (v > max_v) v = max_v;
+    return v;
+}
+
 static int geom_load(const char *app_id, int *x, int *y, int *w, int *h,
                      int *maximized, int *fullscreen)
 {
     char path[160];
+    char buf[512];
     int sw, sh;
 
     if (geom_path(app_id, path, sizeof(path)) != 0)
         return -1;
-    sw = crisp_config_get_int(path, "w", 0, 0, 4096);
-    sh = crisp_config_get_int(path, "h", 0, 0, 4096);
+    if (crisp_config_read_file(path, buf, sizeof(buf)) < 0)
+        return -1;
+    sw = geom_buf_int(buf, "w", 0, 0, 4096);
+    sh = geom_buf_int(buf, "h", 0, 0, 4096);
     if (sw < 64 || sh < 40)
         return -1;
     if (x)
-        *x = crisp_config_get_int(path, "x", 0, -4096, 4096);
+        *x = geom_buf_int(buf, "x", 0, -4096, 4096);
     if (y)
-        *y = crisp_config_get_int(path, "y", 0, -4096, 4096);
+        *y = geom_buf_int(buf, "y", 0, -4096, 4096);
     if (w)
         *w = sw;
     if (h)
         *h = sh;
     if (maximized)
-        *maximized = crisp_config_get_int(path, "maximized", 0, 0, 1);
+        *maximized = geom_buf_int(buf, "maximized", 0, 0, 1);
     if (fullscreen)
-        *fullscreen = crisp_config_get_int(path, "fullscreen", 0, 0, 1);
+        *fullscreen = geom_buf_int(buf, "fullscreen", 0, 0, 1);
     return 0;
 }
 

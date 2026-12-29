@@ -161,7 +161,7 @@ static void fb_resolve_app(const char *app, char *out, int cap)
 
 int ui_file_browser_prefs_load(const char *app, ui_file_browser_prefs_t *prefs)
 {
-    char id[32], path[160], val[512];
+    char id[32], path[160], val[512], buf[1024];
 
     if (!prefs)
         return -1;
@@ -169,25 +169,27 @@ int ui_file_browser_prefs_load(const char *app, ui_file_browser_prefs_t *prefs)
     fb_resolve_app(app, id, (int)sizeof(id));
     if (crisp_config_app_path(id, "filebrowser", path, sizeof(path)) != 0)
         return 0;
-    if (crisp_config_get(path, "view", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_read_file(path, buf, sizeof(buf)) < 0)
+        return 0;
+    if (crisp_config_buf_get(buf, "view", val, sizeof(val)) == 0 && val[0])
         prefs->icon_view = atoi(val) ? 1 : 0;
-    if (crisp_config_get(path, "sort_col", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "sort_col", val, sizeof(val)) == 0 && val[0])
         prefs->sort_col = atoi(val);
-    if (crisp_config_get(path, "sort_desc", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "sort_desc", val, sizeof(val)) == 0 && val[0])
         prefs->sort_desc = atoi(val) ? 1 : 0;
-    if (crisp_config_get(path, "cols", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "cols", val, sizeof(val)) == 0 && val[0])
         prefs->col_mask = (uint8_t)((atoi(val) & DLG_COL_MASK_ALL) | DLG_COL_BIT_NAME);
-    if (crisp_config_get(path, "colw_name", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "colw_name", val, sizeof(val)) == 0 && val[0])
         prefs->col_w[0] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_type", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "colw_type", val, sizeof(val)) == 0 && val[0])
         prefs->col_w[1] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_size", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "colw_size", val, sizeof(val)) == 0 && val[0])
         prefs->col_w[2] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "colw_date", val, sizeof(val)) == 0 && val[0])
+    if (crisp_config_buf_get(buf, "colw_date", val, sizeof(val)) == 0 && val[0])
         prefs->col_w[3] = (int16_t)atoi(val);
-    if (crisp_config_get(path, "last_open_dir", val, sizeof(val)) == 0)
+    if (crisp_config_buf_get(buf, "last_open_dir", val, sizeof(val)) == 0)
         strncpy(prefs->last_open_dir, val, sizeof(prefs->last_open_dir) - 1);
-    if (crisp_config_get(path, "last_save_dir", val, sizeof(val)) == 0)
+    if (crisp_config_buf_get(buf, "last_save_dir", val, sizeof(val)) == 0)
         strncpy(prefs->last_save_dir, val, sizeof(prefs->last_save_dir) - 1);
     if (prefs->sort_col < 0 || prefs->sort_col > DLG_COL_DATE)
         prefs->sort_col = DLG_COL_NAME;

@@ -207,6 +207,70 @@ int crisp_config_path(const char *rel, char *out, size_t cap)
     return 0;
 }
 
+int crisp_config_read_file(const char *path, char *buf, size_t cap)
+{
+    int fd;
+    size_t used = 0;
+
+    if (!path || !buf || cap == 0)
+        return -1;
+    buf[0] = '\0';
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    while (used + 1 < cap) {
+        int n = (int)read(fd, buf + used, cap - 1 - used);
+        if (n <= 0)
+            break;
+        used += (size_t)n;
+    }
+    close(fd);
+    buf[used] = '\0';
+    return (int)used;
+}
+
+int crisp_config_buf_get(const char *buf, const char *key, char *val, size_t cap)
+{
+    size_t klen;
+    const char *p;
+
+    if (!buf || !key || !val || cap == 0)
+        return -1;
+    val[0] = '\0';
+    klen = strlen(key);
+    p = buf;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        const char *s = p;
+        const char *end = eol ? eol : p + strlen(p);
+
+        while (s < end && (*s == ' ' || *s == '\t'))
+            s++;
+        if (s < end && *s != '#' && (size_t)(end - s) >= klen &&
+            strncmp(s, key, klen) == 0 &&
+            (s[klen] == '=' || s[klen] == ' ')) {
+            size_t n = 0;
+            s += klen;
+            if (s < end && *s == '=') {
+                s++;
+            } else {
+                while (s < end && *s == ' ')
+                    s++;
+                if (s < end && *s == '=')
+                    s++;
+            }
+            while (s < end && *s != '\r' && n + 1 < cap)
+                val[n++] = *s++;
+            val[n] = '\0';
+            return 0;
+        }
+        if (!eol)
+            break;
+        p = eol + 1;
+    }
+    return -1;
+}
+
 int crisp_config_get(const char *path, const char *key, char *val, size_t cap)
 {
     if (!path || !key || !val || cap == 0)

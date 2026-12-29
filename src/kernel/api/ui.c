@@ -15,6 +15,7 @@
 #include "proc.h"
 #include "kalloc.h"
 #include "kstring.h"
+#include "radius.h"
 
 #define UI_WIN_MAX    16
 #define UI_EV_QDEPTH  32
@@ -4691,10 +4692,46 @@ void ui_vbl_busy_tick(void)
     }
 }
 
+/* On 68020 systems prefer the /bin020 (or /apps/bin020) build of an app
+ * when it exists. Both variants are installed by make; the 68000 build is the
+ * fallback. */
+static const char *launch_pick_020(const char *path, char *buf, uint32_t cap)
+{
+    const char *rest = NULL;
+    const char *prefix = NULL;
+    vfs_stat_t st;
+    uint32_t n;
+
+    if (!path)
+        return path;
+    if (!arch_is_68020())
+        return path;
+    if (kstrncmp(path, "/bin/", 5) == 0) {
+        prefix = "/bin020/";
+        rest = path + 5;
+    } else if (kstrncmp(path, "/apps/bin/", 10) == 0) {
+        prefix = "/apps/bin020/";
+        rest = path + 10;
+    } else {
+        return path;
+    }
+    if (!rest[0])
+        return path;
+    n = (uint32_t)kstrlen(prefix);
+    if (n + (uint32_t)kstrlen(rest) + 1U > cap)
+        return path;
+    kstrcpy(buf, prefix);
+    kstrcpy(buf + n, rest);
+    if (vfs_stat(buf, &st) == 0 && S_ISREG(st.mode))
+        return buf;
+    return path;
+}
+
 int ui_app_launch_arg(const char *path, const char *arg)
 {
     proc_t *cur = proc_current();
     char *argv[3];
+    char launch_path[128];
     char load_msg[64];
     const char *bn;
     int pid;
@@ -4703,6 +4740,7 @@ int ui_app_launch_arg(const char *path, const char *arg)
 
     if (!path || !cur || !g_active || !ui_client_attached(cur->pid))
         return -1;
+    path = launch_pick_020(path, launch_path, sizeof(launch_path));
     bn = kstrrchr(path, '/');
     bn = bn ? (bn + 1) : path;
     for (i = 0; i < PROC_MAX; i++) {

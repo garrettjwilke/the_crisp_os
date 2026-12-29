@@ -12,7 +12,7 @@ struct dirent {
     char     d_name[256];
 };
 
-#define DIR_BATCH_MAX 16
+#define DIR_BATCH_MAX 64
 
 typedef struct {
     char          path[512];

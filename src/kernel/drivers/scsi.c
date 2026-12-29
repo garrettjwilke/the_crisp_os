@@ -71,8 +71,8 @@
 static blk_dev_t g_devs[BLK_MAX_DEVS];
 static int       g_dev_count;
 
-/* 64-sector (32 KB) 2-way set-associative LRU block cache (32 sets x 2 ways) */
-#define BCACHE_SETS  32
+/* 128-sector (64 KB) 2-way set-associative LRU block cache (64 sets x 2 ways) */
+#define BCACHE_SETS  64
 #define BCACHE_SLOTS (BCACHE_SETS * 2)
 typedef struct {
     bool     valid;
