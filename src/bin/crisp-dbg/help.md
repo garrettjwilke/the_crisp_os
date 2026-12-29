@@ -21,3 +21,12 @@ logs from real Macintosh hardware.
 
 If the interface is down on startup, `crisp-dbg` runs `net up` automatically.
 Press **Ctrl-C** to stop the agent.
+
+## Floppy diagnostics
+
+```
+python3 scripts/crisp-dbg.py floppy status
+python3 scripts/crisp-dbg.py floppy stats
+python3 scripts/crisp-dbg.py floppy test [--full]
+python3 scripts/crisp-dbg.py floppy write 79 1 --erase
+```

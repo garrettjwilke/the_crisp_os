@@ -746,7 +746,7 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         uint8_t *dst = (uint8_t *)buf;
         int drive = (dev->name[2] == '1') ? 1 : 0;
         for (uint32_t i = 0; i < count; i++) {
-            if (floppy_read(drive, lba + i, dst + i * 512U) != 0)
+            if (floppy_bread(drive, lba + i, dst + i * 512U) != 0)
                 return -1;
         }
         return 0;

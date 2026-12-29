@@ -71,8 +71,12 @@ int main(int argc, char **argv)
         return 0;
     }
     if (!strcmp(argv[1], "eject") && argc >= 3) {
-        if (vol_eject(argv[2]) != 0) {
-            printf("diskutil: eject failed\n");
+        int force = !strcmp(argv[2], "-f") && argc >= 4;
+        int rc = disk_eject(argv[force ? 3 : 2], force);
+        if (rc != 0) {
+            printf("diskutil: %s\n", disk_eject_error(rc));
+            if (rc == DISK_E_FLUSH)
+                printf("Use 'diskutil eject -f %s' to eject anyway.\n", argv[2]);
             return 1;
         }
         return 0;

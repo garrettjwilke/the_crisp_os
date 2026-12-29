@@ -1976,10 +1976,8 @@ static void files_eject_selected_vol(void)
         return;
     if (!(g_places[idx].flags & UI_SB_EJECT))
         return;
-    if (vol_eject(g_place_path[idx]) != 0) {
-        ui_alert("Files", "Could not eject that disk. Close files on it and try again.");
+    if (disk_eject_ui(g_place_path[idx]) != 0)
         return;
-    }
     files_rebuild_places();
     go_place(PL_HOME);
     files_reload_all();

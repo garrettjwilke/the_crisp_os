@@ -224,6 +224,10 @@ uint32_t via_get_seconds(void);
 uint32_t rtc_unix_time(void);
 void     rtc_set_unix_time(uint32_t unix_time);
 bool     via_consume_vbl(void);
+uint16_t via_t1_count(void);
+void     via_delay_us(uint32_t us);
+void     via_delay_ms(uint32_t ms);
+void     via_credit_ticks(uint32_t t1_counts);
 
 /* SCC serial (kernel/drivers/scc.c) */
 void scc_init(void);

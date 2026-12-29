@@ -107,6 +107,7 @@ typedef struct vfs_mount {
 void vfs_init(void);
 int  vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type);
 int  vfs_umount(const char *mountpoint);
+int  vfs_sync_mount(const char *mountpoint);
 void vfs_umount_all(void);
 const vfs_mount_t *vfs_get_mount(int index);
 bool               vfs_is_mounted(const char *mountpoint);

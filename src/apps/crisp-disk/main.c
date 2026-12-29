@@ -317,6 +317,15 @@ static void do_eject(void)
 
     if (!d)
         return;
+    if (!d->image && d->name[0] == 'f' && d->name[1] == 'd') {
+        if (!d->present) {
+            ui_alert("Disk Utility", "That drive is empty.");
+            return;
+        }
+        disk_eject_ui(d->name);
+        refresh_disks();
+        return;
+    }
     n = vol_list(vols, 16);
     for (i = 0; i < n; i++) {
         if (!strcmp(vols[i].dev, d->name)) {

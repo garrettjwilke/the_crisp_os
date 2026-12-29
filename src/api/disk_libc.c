@@ -58,6 +58,51 @@ int vol_eject(const char *mountpoint)
     return diskctl(DISKCTL_EJECT, (uint32_t)(uintptr_t)mountpoint, 0, 0);
 }
 
+int disk_eject(const char *target, int force)
+{
+    return diskctl(DISKCTL_EJECT, (uint32_t)(uintptr_t)target,
+                   force ? DISK_EJECT_FORCE : 0, 0);
+}
+
+const char *disk_eject_error(int rc)
+{
+    if (rc == DISK_E_BUSY)
+        return "The disk is in use.";
+    if (rc == DISK_E_FLUSH)
+        return "Changes could not be written to the disk.";
+    return "Could not eject that disk.";
+}
+
+int disk_eject_ui(const char *target)
+{
+    int rc;
+
+    ui_busy_begin("Ejecting disk...", UI_BUSY_CRITICAL);
+    rc = disk_eject(target, 0);
+    ui_busy_end();
+    if (rc == DISK_E_FLUSH) {
+        if (!ui_confirm_ex("Eject", "Changes could not be written to the disk. Eject anyway?",
+                           "Eject", "Cancel"))
+            return rc;
+        ui_busy_begin("Ejecting disk...", UI_BUSY_CRITICAL);
+        rc = disk_eject(target, 1);
+        ui_busy_end();
+    }
+    if (rc != 0)
+        ui_alert("Eject", disk_eject_error(rc));
+    return rc;
+}
+
+int disk_poll(int drive, disk_poll_t *out, uint32_t flags)
+{
+    return diskctl(DISKCTL_POLL, (uint32_t)drive, (uint32_t)(uintptr_t)out, flags);
+}
+
+int disk_fddiag(fd_diag_t *req, void *out)
+{
+    return diskctl(DISKCTL_FDDIAG, (uint32_t)(uintptr_t)req, (uint32_t)(uintptr_t)out, 0);
+}
+
 int disk_automount(void)
 {
     return diskctl(DISKCTL_AUTOMOUNT, 0, 0, 0);

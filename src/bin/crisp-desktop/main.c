@@ -396,63 +396,51 @@ static int mountlist_has(const char *dev, const char *mp)
     return 0;
 }
 
+static crisp_saver_host_t g_saver;
+
 static void desk_refresh_ctx(void);
 
-static int floppy_media_in_drive(int refresh)
-{
-    disk_info_t disks[16];
-    int n, i;
-
-    /* Only fd0 is the internal drive the desktop watches. Cached listing
-     * never touches an empty slot; a refresh is for open/eject checks. */
-    n = refresh ? disk_list(disks, 16) : disk_list_cached(disks, 16);
-    for (i = 0; i < n; i++) {
-        if (!strcmp(disks[i].name, "fd0") && disks[i].present)
-            return 1;
-    }
-    return 0;
-}
+#define DESK_FLOPPY_MS 2000
 
 static char g_disk_mp[64];
-static int g_disk_miss;
+static int g_disk_drv = -1;        /* drive behind the icon, -1 for an image */
+static uint32_t g_asked_gen[2];
+static int g_asked[2];
+static int g_have_drive = 1;
 
-static int desk_find_floppy_vol(char *mp, int cap, char *label, int lcap)
+static void desk_floppy_poll(void);
+
+static void desk_floppy_hide(void)
 {
-    vol_info_t vols[16];
-    int n, i;
-
-    n = vol_list(vols, 16);
-    for (i = 0; i < n; i++) {
-        if (!strcmp(vols[i].dev, "fd0") || !strcmp(vols[i].dev, "im0")) {
-            if (mp)
-                strncpy(mp, vols[i].path, (size_t)cap - 1);
-            if (label) {
-                strncpy(label, vols[i].label[0] ? vols[i].label : vols[i].dev,
-                        (size_t)lcap - 1);
-                label[lcap - 1] = '\0';
-            }
-            if (mp)
-                mp[cap - 1] = '\0';
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void desk_floppy_eject(void)
-{
-    if (g_disk_mp[0])
-        vol_eject(g_disk_mp);
     g_disk_mounted = 0;
     g_disk_mp[0] = '\0';
     g_disk_label[0] = '\0';
     g_disk_shown = 0;
+    g_disk_drv = -1;
     g_dsel_mask &= ~(1u << DI_DISK);
+}
+
+static void desk_floppy_eject_target(const char *target)
+{
+    char t[64];
+
+    strncpy(t, target, sizeof(t) - 1);
+    t[sizeof(t) - 1] = '\0';
+    if (disk_eject_ui(t) == 0)
+        desk_floppy_hide();
     desk_refresh_ctx();
-    if (g_desk > 0) {
-        ui_timer_cancel(g_desk, DESK_TIMER_FLOPPY);
+    if (g_desk > 0)
         ui_win_invalidate(g_desk, 0);
-    }
+}
+
+static void desk_floppy_eject(void)
+{
+    if (g_disk_boot || !g_disk_shown)
+        return;
+    if (g_disk_drv >= 0)
+        desk_floppy_eject_target(g_disk_drv ? "fd1" : "fd0");
+    else if (g_disk_mp[0])
+        desk_floppy_eject_target(g_disk_mp);
 }
 
 static int booted_from_floppy(void)
@@ -474,7 +462,7 @@ static int desk_cpu_is_68020(void)
     return hw.is_68020 ? 1 : 0;
 }
 
-static void desk_open_disk_utility(void)
+static void desk_open_disk_utility(const char *dev)
 {
     struct stat st;
     const char *path = "/apps/bin/crisp-disk";
@@ -482,92 +470,153 @@ static void desk_open_disk_utility(void)
     /* SE/Classic are 68000. The 68020 build uses opcodes that halt a 68000. */
     if (desk_cpu_is_68020() && stat("/apps/bin020/crisp-disk", &st) == 0)
         path = "/apps/bin020/crisp-disk";
-    ui_app_launch_arg(path, "fd0");
+    ui_app_launch_arg(path, dev);
+}
+
+static void desk_floppy_mount(int d, disk_poll_t *p, uint32_t flags)
+{
+    ui_busy_begin("Reading disk...", UI_BUSY_CRITICAL);
+    disk_poll(d, p, flags);
+    ui_busy_end();
+}
+
+static void desk_floppy_ask(int d, const disk_poll_t *p)
+{
+    int eject = 0;
+
+    g_asked[d] = 1;
+    g_asked_gen[d] = p->generation;
+    if (p->state == DISK_MEDIA_BLANK && !p->write_protected) {
+        int r = ui_confirm3("Disk", "Format disk? This disk is blank or has an unknown format.",
+                            "Format", "Eject", "Cancel");
+        if (r == UI_SAVE_YES)
+            desk_open_disk_utility(p->dev);
+        eject = r == UI_SAVE_DISCARD;
+    } else {
+        eject = ui_confirm_ex("Disk",
+                              p->state == DISK_MEDIA_BLANK
+                                  ? "This locked disk has an unknown format."
+                                  : "This disk could not be read.",
+                              "Eject", "Cancel");
+    }
+    if (eject)
+        desk_floppy_eject_target(p->dev);
+}
+
+static void desk_floppy_show(int d, const disk_poll_t *p)
+{
+    g_disk_drv = d;
+    g_disk_shown = 1;
+    g_disk_mounted = p->state == DISK_MEDIA_MOUNTED;
+    strcpy(g_disk_mp, g_disk_mounted ? p->path : "");
+    strcpy(g_disk_label, g_disk_mounted && p->label[0] ? p->label : "Disk");
 }
 
 static void desk_floppy_poll(void)
 {
-    int boot = booted_from_floppy();
-    int media = boot ? 1 : floppy_media_in_drive(g_disk_shown ? 1 : 0);
-    int shown = g_disk_shown;
-    int was_mounted = g_disk_mounted;
+    int shown = g_disk_shown, was_mounted = g_disk_mounted;
+    int d, found = 0, drives = 0;
     char old_label[32];
+    disk_poll_t p, ask;
+    int ask_drv = -1;
 
-    strncpy(old_label, g_disk_label, sizeof(old_label) - 1);
-    old_label[sizeof(old_label) - 1] = '\0';
-
-    /* Presence polling must stay a sense-only check. An empty slot is
-     * left alone: selecting the drive sounds like a read and never stops
-     * if the desktop keeps asking. Watch only while a disk is in. */
-    if (boot) {
-        g_disk_boot = 1;
-        g_disk_mounted = 0;
+    strcpy(old_label, g_disk_label);
+    if (g_disk_boot) {
         g_disk_shown = 1;
-        g_disk_miss = 0;
         strcpy(g_disk_label, "Disk");
-    } else if (media) {
-        g_disk_miss = 0;
-        g_disk_boot = 0;
-        g_disk_shown = 1;
-        g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp),
-                                              g_disk_label, (int)sizeof(g_disk_label));
-        if (!g_disk_mounted && !g_disk_label[0])
-            strcpy(g_disk_label, "Disk");
     } else {
-        /* One missed sense read during a save must not eject the disk. */
-        if (g_disk_shown && g_disk_miss < 2) {
-            g_disk_miss++;
-        } else {
-            if (g_disk_mounted && g_disk_mp[0])
-                vol_eject(g_disk_mp);
-            g_disk_boot = 0;
-            g_disk_mounted = 0;
-            g_disk_mp[0] = '\0';
-            g_disk_label[0] = '\0';
-            g_disk_shown = 0;
-            g_disk_miss = 0;
-            g_dsel_mask &= ~(1u << DI_DISK);
-            if (g_desk > 0)
-                ui_timer_cancel(g_desk, DESK_TIMER_FLOPPY);
+        /* Wait for the screen saver to end before mounting or prompting. */
+        if (crisp_saver_host_active(&g_saver)) {
+            ui_timer_set(g_desk, DESK_TIMER_FLOPPY, DESK_FLOPPY_MS);
+            return;
         }
+        for (d = 0; d < 2 && g_have_drive; d++) {
+            if (disk_poll(d, &p, DISK_POLL_QUERY) != 0 || p.state == DISK_MEDIA_NODRIVE)
+                continue;
+            drives++;
+            if (p.state == DISK_MEDIA_PENDING)
+                desk_floppy_mount(d, &p, 0);
+            if (p.state == DISK_MEDIA_BUSY) {
+                ui_timer_set(g_desk, DESK_TIMER_FLOPPY, DESK_FLOPPY_MS);
+                return;
+            }
+            if (p.state == DISK_MEDIA_EMPTY)
+                continue;
+            if ((p.state == DISK_MEDIA_BLANK || p.state == DISK_MEDIA_ERROR) &&
+                ask_drv < 0 && !(g_asked[d] && g_asked_gen[d] == p.generation)) {
+                ask = p;
+                ask_drv = d;
+            }
+            if (!found) {
+                desk_floppy_show(d, &p);
+                found = 1;
+            }
+        }
+        if (!drives)
+            g_have_drive = 0;
+        if (!found) {
+            vol_info_t vols[16];
+            int n = vol_list(vols, 16), i;
+            for (i = 0; i < n; i++) {
+                if (!strcmp(vols[i].dev, "im0")) {
+                    memset(&p, 0, sizeof(p));
+                    p.state = DISK_MEDIA_MOUNTED;
+                    strncpy(p.path, vols[i].path, sizeof(p.path) - 1);
+                    strncpy(p.label, vols[i].label[0] ? vols[i].label : vols[i].dev,
+                            sizeof(p.label) - 1);
+                    desk_floppy_show(-1, &p);
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (!found)
+            desk_floppy_hide();
     }
-    if (g_desk > 0 && (shown != g_disk_shown || was_mounted != g_disk_mounted ||
-                       strcmp(old_label, g_disk_label) != 0))
+    if (shown != g_disk_shown || was_mounted != g_disk_mounted ||
+        strcmp(old_label, g_disk_label) != 0) {
+        desk_refresh_ctx();
         ui_win_invalidate(g_desk, 0);
-    desk_refresh_ctx();
-    if (g_desk > 0 && (boot || g_disk_shown))
-        ui_timer_set(g_desk, DESK_TIMER_FLOPPY, 2000);
+    }
+    if (ask_drv >= 0)
+        desk_floppy_ask(ask_drv, &ask);
+    if (!g_disk_boot)
+        ui_timer_set(g_desk, DESK_TIMER_FLOPPY, DESK_FLOPPY_MS);
 }
 
-static void desk_floppy_note_mount(void)
+static void desk_floppy_open(void)
 {
-    char mp[64];
-    char label[32];
+    disk_poll_t p;
+    int d = g_disk_drv;
 
-    if (g_disk_boot || g_disk_shown)
+    if (d < 0) {
+        if (g_disk_mp[0])
+            desk_open_files(g_disk_mp);
         return;
-    if (!desk_find_floppy_vol(mp, (int)sizeof(mp), label, (int)sizeof(label)))
-        return;
-    g_disk_mounted = 1;
-    g_disk_shown = 1;
-    g_disk_miss = 0;
-    strncpy(g_disk_mp, mp, sizeof(g_disk_mp) - 1);
-    g_disk_mp[sizeof(g_disk_mp) - 1] = '\0';
-    strncpy(g_disk_label, label, sizeof(g_disk_label) - 1);
-    g_disk_label[sizeof(g_disk_label) - 1] = '\0';
-    desk_refresh_ctx();
-    if (g_desk > 0) {
-        ui_timer_set(g_desk, DESK_TIMER_FLOPPY, 2000);
-        ui_win_invalidate(g_desk, 0);
     }
+    if (disk_poll(d, &p, DISK_POLL_QUERY) != 0 || p.state == DISK_MEDIA_BUSY)
+        return;
+    if (p.state != DISK_MEDIA_MOUNTED && p.state != DISK_MEDIA_EMPTY)
+        desk_floppy_mount(d, &p, DISK_POLL_RETRY);
+    if (p.state == DISK_MEDIA_EMPTY) {
+        desk_floppy_hide();
+    } else {
+        desk_floppy_show(d, &p);
+    }
+    desk_refresh_ctx();
+    ui_win_invalidate(g_desk, 0);
+    if (p.state == DISK_MEDIA_MOUNTED)
+        desk_open_files(p.path);
+    else if (p.state == DISK_MEDIA_BLANK || p.state == DISK_MEDIA_ERROR)
+        desk_floppy_ask(d, &p);
 }
 
 static void desk_refresh_ctx(void)
 {
     int n = 1;
-    g_desk_ctx[1].flags = (g_ctx_icon == DI_DISK && g_disk_mounted && !g_disk_boot)
+    g_desk_ctx[1].flags = (g_ctx_icon == DI_DISK && g_disk_shown && !g_disk_boot)
                               ? 0 : UI_MI_DISABLED;
-    if (g_ctx_icon == DI_DISK && g_disk_mounted && !g_disk_boot)
+    if (g_ctx_icon == DI_DISK && g_disk_shown && !g_disk_boot)
         n = 2;
     ui_win_set_context_menu(g_desk, g_desk_ctx, n);
 }
@@ -661,25 +710,8 @@ static void desk_open_icon(int i)
     if (i == DI_DISK) {
         if (g_disk_boot)
             desk_open_files("/");
-        else {
-            if (!floppy_media_in_drive(1)) {
-                desk_floppy_eject();
-            } else {
-                if (!g_disk_mounted || !g_disk_mp[0]) {
-                    char fs[12];
-                    if (disk_probe("fd0", fs, sizeof(fs)) == 0)
-                        disk_automount();
-                    g_disk_mounted = desk_find_floppy_vol(g_disk_mp, (int)sizeof(g_disk_mp),
-                                                          g_disk_label, (int)sizeof(g_disk_label));
-                }
-                if (g_disk_mounted && g_disk_mp[0])
-                    desk_open_files(g_disk_mp);
-                else if (!floppy_media_in_drive(1))
-                    desk_floppy_eject();
-                else if (ui_confirm_ex("Disk", "Format disk?", "Format", "Cancel"))
-                    desk_open_disk_utility();
-            }
-        }
+        else
+            desk_floppy_open();
     }
     else if (i == DI_HOME) {
         crisp_xdg_home(home, sizeof(home));
@@ -719,8 +751,6 @@ static void sync_panel_hotkey(void)
     if (g_panel_hotkey_reg > 0)
         ui_hotkey_register((uint16_t)g_panel_hotkey_reg, UI_MOD_CMD);
 }
-
-static crisp_saver_host_t g_saver;
 
 static int saver_index(void)
 {
@@ -1294,11 +1324,11 @@ int main(int argc, char **argv)
     ui_timer_set(g_desk, DESK_TIMER_NETSTART, 200);
     ui_timer_set(g_desk, DESK_TIMER_SAVER, 250);
     crisp_saver_host_init(&g_saver);
-    /* Paint first. Kernel boot already checked the empty drive. A cached
-     * listing does not touch the IWM; poll only if a disk is actually in. */
+    /* Paint first, then look for a floppy from the event loop. */
+    g_disk_boot = booted_from_floppy();
     desk_refresh_ctx();
     desk_redraw_now();
-    desk_floppy_poll();
+    ui_timer_set(g_desk, DESK_TIMER_FLOPPY, 500);
 
     while (!g_quit) {
         if (ui_wait_event(&ev) <= 0)
@@ -1329,7 +1359,6 @@ int main(int argc, char **argv)
                 if (mt != g_prefs_mtime)
                     desk_prefs_reload(1);
                 dock_refresh_running();
-                desk_floppy_note_mount();
                 ui_timer_set(g_desk, DESK_TIMER_PREFS, 1000);
             } else if (ev.key == DESK_TIMER_AUTOHIDE) {
                 dock_autohide_tick();

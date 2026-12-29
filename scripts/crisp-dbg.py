@@ -700,6 +700,56 @@ def cmd_diagnose(cli: CrispDbgClient):
     print_stats(final_st, title="Cumulative Session Telemetry & Events")
 
 
+def remote(cli: CrispDbgClient, cmd: str, timeout: float = 60.0, show: bool = True) -> str:
+    _, out, _ = cli.exec_cmd(cmd, timeout=timeout)
+    text = out.decode("utf-8", errors="replace")
+    if show:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    return text
+
+
+def cmd_floppy(cli: CrispDbgClient, args):
+    fd = f"fdtest -d {args.drive}"
+    act = args.action
+    rest = " ".join(args.rest)
+    if act == "status":
+        remote(cli, f"{fd} status")
+    elif act == "stats":
+        remote(cli, f"{fd} reset" if args.reset else f"{fd} stats")
+    elif act == "test":
+        remote(cli, f"{fd} reset")
+        st = remote(cli, f"{fd} status")
+        if "installed" not in st or "not installed" in st:
+            sys.exit("No usable floppy drive.")
+        remote(cli, f"{fd} sense 10 200")
+        if "disk=out" in st:
+            print("Drive is empty; only sensing was tested.")
+        else:
+            remote(cli, f"{fd} seek 79; {fd} seek 0")
+            first, last = (0, 79) if args.full else (None, None)
+            chunks = ([(t, t + 7) for t in range(first, last, 8)] if args.full
+                      else [(t, t) for t in (0, 16, 32, 48, 64, 79)])
+            ok = failed = 0
+            for a, b in chunks:
+                out = remote(cli, f"{fd} scan {a} {b}", timeout=300.0)
+                for line in out.splitlines():
+                    if line.startswith("scan:"):
+                        w = line.split()
+                        ok, failed = ok + int(w[1]), failed + int(w[3])
+                if failed and not ok:
+                    break
+            remote(cli, f"{fd} stop")
+            print(f"Total: {ok} tracks ok, {failed} failed")
+        remote(cli, f"{fd} stats")
+    elif act == "write":
+        if not args.erase or len(args.rest) != 2:
+            sys.exit("usage: floppy write <track> <side> --erase")
+        remote(cli, f"{fd} write {rest} --erase", timeout=120.0)
+    else:
+        remote(cli, f"{fd} {act} {rest}".strip(), timeout=300.0)
+
+
 def main():
     p = argparse.ArgumentParser(description="Host remote debugger for /bin/crisp-dbg")
     p.add_argument("--host", help="Macintosh SE IP address (auto-discovers on LAN if omitted)")
@@ -740,6 +790,15 @@ def main():
     sp_pull = sub.add_parser("pull", help="Download a file from the Macintosh SE")
     sp_pull.add_argument("remote_path")
     sp_pull.add_argument("local_path")
+
+    sp_fd = sub.add_parser("floppy", help="Floppy drive diagnostics through fdtest")
+    sp_fd.add_argument("action", choices=["status", "stats", "test", "sense", "seek", "read",
+                                          "scan", "write", "eject", "stop", "auto", "mount"])
+    sp_fd.add_argument("rest", nargs="*", help="Arguments passed to fdtest")
+    sp_fd.add_argument("-d", "--drive", type=int, choices=[0, 1], default=0)
+    sp_fd.add_argument("--reset", action="store_true", help="Clear counters (stats)")
+    sp_fd.add_argument("--full", action="store_true", help="Read every track (test)")
+    sp_fd.add_argument("--erase", action="store_true", help="Allow a destructive test write")
 
     sub.add_parser("diagnose", help="Run full automated diagnostic & benchmark suite")
 
@@ -799,6 +858,8 @@ def main():
             with open(args.local_path, "wb") as f:
                 f.write(data)
             print(f"Saved {len(data)} bytes to {args.local_path}")
+        elif args.cmd == "floppy":
+            cmd_floppy(cli, args)
         elif args.cmd == "diagnose":
             cmd_diagnose(cli)
     finally:

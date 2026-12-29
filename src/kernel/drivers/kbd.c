@@ -5,6 +5,7 @@
  * Also accepts polled SCC Channel A serial input in kbd_getc().
  */
 #include "crisp.h"
+#include "floppy.h"
 #include "proc.h"
 #include "netif.h"
 #include "gui.h"
@@ -736,6 +737,7 @@ char kbd_getc(void)
         if (c >= 0)
             return (char)c;
         net_timer();
+        floppy_idle();
         cpu_halt();
     }
 }

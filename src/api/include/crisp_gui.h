@@ -267,6 +267,10 @@ int      ui_sys_confirm(const char *title, const char *msg,
 #define UI_SAVE_DISCARD 2
 
 int      ui_confirm_save(const char *doc_name, const char *action);
+/* Three-button dialog. Returns UI_SAVE_YES (ok), UI_SAVE_DISCARD (alt),
+ * or UI_SAVE_CANCEL. */
+int      ui_confirm3(const char *title, const char *msg, const char *ok_label,
+                     const char *alt_label, const char *cancel_label);
 
 typedef int (*ui_doc_save_fn)(void *ctx);
 

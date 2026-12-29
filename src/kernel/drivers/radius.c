@@ -194,6 +194,32 @@ void radius_prepare_reset(void)
         cacr_write(M68020_CACR_C);
 }
 
+/* The Radius ROM turns both caches off around IWM transfers. Call with
+ * interrupts masked. Does nothing on a machine without the board. */
+uint32_t radius_cache_suspend(void)
+{
+    uint32_t state;
+
+    if (!g_radius_present)
+        return 0;
+    state = cacr_read() & 0xFFU;
+    cacr_write(state & ~M68020_CACR_E);
+    if (g_sram_enabled) {
+        (void)MMIO8(RADIUS_CACHE_REG);
+        state |= 0x100U;
+    }
+    return state | 0x200U;
+}
+
+void radius_cache_resume(uint32_t state)
+{
+    if (!(state & 0x200U))
+        return;
+    if (state & 0x100U)
+        MMIO8(RADIUS_CACHE_REG) = 0xFF;
+    cacr_write((state & 0xFFU) | M68020_CACR_C);
+}
+
 bool        arch_is_68020(void)     { return g_is_020; }
 bool        radius_is_present(void) { return g_radius_present; }
 bool        radius_has_fpu(void)    { return g_has_fpu; }

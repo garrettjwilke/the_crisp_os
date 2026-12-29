@@ -169,6 +169,19 @@ static int devfs_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_
         { "urandom", DEV_INO_URANDOM, S_IFCHR | 0444U },
     };
 
+    {
+        /* Hide floppy nodes for drives that are not installed. */
+        uint32_t seen = 0, j;
+        for (j = 0; j < 10; j++) {
+            if (fixed[j].ino == DEV_INO_FD0 && !floppy_drive_present(0))
+                continue;
+            if (fixed[j].ino == DEV_INO_FD1 && !floppy_drive_present(1))
+                continue;
+            if (seen++ == index)
+                break;
+        }
+        index = (j < 10) ? j : index - seen + 10;
+    }
     if (index < 10) {
         out->ino = fixed[index].ino;
         out->mode = fixed[index].mode;
@@ -288,6 +301,13 @@ static int devfs_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const vo
     return -1;
 }
 
+static void devfs_release(vfs_mount_t *mnt, uint32_t ino)
+{
+    (void)mnt;
+    if (ino == DEV_INO_FD0 || ino == DEV_INO_FD1)
+        floppy_sync();
+}
+
 static int devfs_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
 {
     (void)mnt;
@@ -314,4 +334,5 @@ const fs_ops_t devfs_ops = {
     .symlink  = NULL,
     .readlink = NULL,
     .statfs   = devfs_statfs,
+    .release  = devfs_release,
 };

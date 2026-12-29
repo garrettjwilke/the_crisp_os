@@ -21,3 +21,11 @@
 
 - Eject a mounted volume:
 `diskutil eject /media/untitled`
+
+- Eject a floppy, even if it is blank or not mounted:
+`diskutil eject fd0`
+
+- Eject even though changes could not be written:
+`diskutil eject -f fd0`
+
+Floppy support covers 800K disks. Use `fdtest` to diagnose a drive.

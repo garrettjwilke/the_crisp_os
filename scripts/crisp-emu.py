@@ -42,6 +42,9 @@ SENTINEL_OUT = "CRISP_EMU_OK"
 BOOT_CYCLES = 250_000_000
 RUN_CYCLES = 500_000_000
 SMOKE_CYCLES = 700_000_000
+EXTRA_ARGS: list[str] = []
+FORCE_SHELL = False
+DEFER_FLOPPY = False
 
 
 def env_path(name: str) -> Path | None:
@@ -244,11 +247,16 @@ def nugget_cmd(
     expect: list[str],
     stop_on: str | None,
 ) -> list[str]:
+    home = HOME_HDA
+    if FORCE_SHELL:
+        # Boot a copy of the home disk with the desktop turned off.
+        home = RUN_DIR / "home.hda"
+        home.write_bytes(HOME_HDA.read_bytes().replace(b"boot_desktop=1", b"boot_desktop=0"))
     cmd = [
         str(nugget),
         "--rom", str(rom),
         "--scsi0", str(DEBUG_HDA),
-        "--scsi2", str(HOME_HDA),
+        "--scsi2", str(home),
         "--cycles", str(cycles),
         "--serial-out", str(serial),
         "--screenshot", str(screenshot),
@@ -259,6 +267,9 @@ def nugget_cmd(
         cmd.extend(["--scsi1", str(APPS_HDA_REL)])
     if WIKI_HDA.is_file():
         cmd.extend(["--scsi3", str(WIKI_HDA)])
+    cmd.extend(EXTRA_ARGS)
+    if expect and b"--pace" in subprocess.run([str(nugget), "--help"], capture_output=True).stdout:
+        cmd.extend(["--pace", "300000"])
     for item in expect:
         cmd.extend(["--expect-send", item])
     if stop_on:
@@ -293,10 +304,16 @@ def run_emulator(
         # Wait for a unique marker after each command finishes; raw command
         # text is not a safe trigger ('ps' matches 'crispfs' during boot).
         trigger = prompt
+        if "--floppy" in EXTRA_ARGS and not DEFER_FLOPPY:
+            expect.append(f"{trigger}=>@insert")
         last = len(payload_cmds) - 1
         for i, cmd in enumerate(payload_cmds):
             if i < last:
                 marker = f"CRISP_STEP_{i}"
+                if cmd == "@insert":
+                    # Insert or reinsert the floppy, then carry on.
+                    expect.append(f"{trigger}=>@insert")
+                    cmd = "echo inserted"
                 expect.append(f"{trigger}=>{cmd}\recho {marker}")
                 trigger = marker
             else:
@@ -460,12 +477,31 @@ def build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("--cycles", type=int, default=0)
     smoke.add_argument("--prompt", default=DEFAULT_PROMPT)
     smoke.add_argument("--stop-on", default=None)
+    for sp in (boot, run):
+        sp.add_argument("--floppy", help="floppy image to insert, or 'blank'")
+        sp.add_argument("--floppy-later", action="store_true",
+                        help="insert the floppy at the first '@insert' command")
+        sp.add_argument("--floppy-out", help="save the resulting floppy as MOOF")
+        sp.add_argument("--shell", action="store_true", help="boot to the shell on a copy of the home disk")
+        sp.add_argument("--radius16", action="store_true", help="emulate a Radius 16 accelerator")
     return parser
 
 
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    if getattr(args, "floppy", None):
+        floppy = args.floppy if args.floppy == "blank" else str(Path(args.floppy).resolve())
+        EXTRA_ARGS.extend(["--floppy", floppy])
+        # The Mac ROM ejects a non-bootable floppy, so insert it after boot.
+        EXTRA_ARGS.append("--floppy-later")
+        if args.floppy_out:
+            EXTRA_ARGS.extend(["--floppy-out", str(Path(args.floppy_out).resolve())])
+    global FORCE_SHELL, DEFER_FLOPPY
+    DEFER_FLOPPY = getattr(args, "floppy_later", False)
+    FORCE_SHELL = getattr(args, "shell", False)
+    if getattr(args, "radius16", False):
+        EXTRA_ARGS.append("--radius16")
     if args.cmd in ("doctor", "scan"):
         return cmd_doctor(args)
     if args.cmd == "build":

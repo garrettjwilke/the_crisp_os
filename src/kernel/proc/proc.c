@@ -5,6 +5,7 @@
  * compatible with both MC68000 (6-byte frame) and MC68020 (8-byte Format 0 frame).
  */
 #include "crisp.h"
+#include "floppy.h"
 #include "proc.h"
 #include "syscall.h"
 #include "env.h"
@@ -111,6 +112,7 @@ static void proc_halt_while_sleeping(void)
 {
     while (g_current && g_current->state == PROC_SLEEPING) {
         net_timer();
+        floppy_idle();
         cpu_halt();
     }
 }
@@ -182,6 +184,7 @@ void proc_sleep_ticks(uint32_t ticks)
 
     while (g_current->state == PROC_SLEEPING) {
         net_timer();
+        floppy_idle();
         cpu_halt();
         if (g_current->wake_pending) {
             g_current->wake_pending = 0;

@@ -592,6 +592,10 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
+    /* Daemons keep only stdio; inherited descriptors can fill the table. */
+    for (int fd = 3; fd < 16; fd++)
+        close(fd);
+
     sys_netif_info_t inf;
     memset(&inf, 0, sizeof(inf));
     if (net_info(&inf) != 0 || !inf.present) {

@@ -538,7 +538,11 @@ static int hfs_sync(vfs_mount_t *mnt)
         if (g_hic[i].used && !S_ISDIR(g_hic[i].mode))
             hfs_cat_update_file(h, &g_hic[i]);
     }
+    if (floppy_index(h->dev) >= 0 && floppy_write_protected(floppy_index(h->dev)))
+        return 0;
     if (blk_read(h->dev, 2, 1, mdb) == 0 && be16(mdb) == HFS_SIG) {
+        if (floppy_index(h->dev) >= 0 && be32(mdb + 30) == g_hfs_next_cnid)
+            return hfs_flush_dev(h);
         put_be32(mdb + 30, g_hfs_next_cnid);
         if (blk_write(h->dev, 2, 1, mdb) != 0)
             return -1;

@@ -330,6 +330,27 @@ int vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type)
     return 0;
 }
 
+/* Sync a filesystem and push any cached floppy track to the disk. */
+static int vfs_mnt_sync(vfs_mount_t *mnt)
+{
+    int rc = 0;
+
+    if (mnt->ops && mnt->ops->sync)
+        rc = mnt->ops->sync(mnt);
+    if (floppy_index(mnt->dev) >= 0 && floppy_sync() != 0 && rc == 0)
+        rc = -1;
+    return rc;
+}
+
+int vfs_sync_mount(const char *mountpoint)
+{
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mountpoint) == 0)
+            return vfs_mnt_sync(&g_mounts[i]);
+    }
+    return -1;
+}
+
 int vfs_umount(const char *mountpoint)
 {
     char mp[VFS_MAX_PATH];
@@ -339,10 +360,11 @@ int vfs_umount(const char *mountpoint)
 
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (g_mounts[i].active && kstrcmp(g_mounts[i].path, mp) == 0) {
-            if (g_mounts[i].ops && g_mounts[i].ops->sync)
-                g_mounts[i].ops->sync(&g_mounts[i]);
+            vfs_mnt_sync(&g_mounts[i]);
             if (g_mounts[i].ops && g_mounts[i].ops->umount)
                 g_mounts[i].ops->umount(&g_mounts[i]);
+            if (floppy_index(g_mounts[i].dev) >= 0)
+                floppy_sync();
             g_mounts[i].active = false;
             /* Drop the empty automount directory so later writes cannot land
              * on the root filesystem under a stale /media name. */
@@ -366,16 +388,15 @@ void vfs_umount_all(void)
         g_fds[i].refs = 0;
         if (mnt && mnt->ops && mnt->ops->release)
             mnt->ops->release(mnt, ino);
-        if (mnt && mnt->ops && mnt->ops->sync)
-            mnt->ops->sync(mnt);
+        if (mnt)
+            vfs_mnt_sync(mnt);
     }
 
     /* Unmount all non-root filesystems first */
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (!g_mounts[i].active || kstrcmp(g_mounts[i].path, "/") == 0)
             continue;
-        if (g_mounts[i].ops && g_mounts[i].ops->sync)
-            g_mounts[i].ops->sync(&g_mounts[i]);
+        vfs_mnt_sync(&g_mounts[i]);
         if (g_mounts[i].ops && g_mounts[i].ops->umount)
             g_mounts[i].ops->umount(&g_mounts[i]);
         g_mounts[i].active = false;
@@ -385,12 +406,12 @@ void vfs_umount_all(void)
     for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (!g_mounts[i].active)
             continue;
-        if (g_mounts[i].ops && g_mounts[i].ops->sync)
-            g_mounts[i].ops->sync(&g_mounts[i]);
+        vfs_mnt_sync(&g_mounts[i]);
         if (g_mounts[i].ops && g_mounts[i].ops->umount)
             g_mounts[i].ops->umount(&g_mounts[i]);
         g_mounts[i].active = false;
     }
+    floppy_sync();
 }
 
 const vfs_mount_t *vfs_get_mount(int index)
@@ -443,8 +464,7 @@ int vfs_probe(const char *dev_name, char *fs_out, uint32_t cap)
     if (!dev || !fs_out || cap == 0)
         return -1;
     /* An empty floppy slot must not start a motor read or look unformatted. */
-    if (dev->scsi_id == 0xFF &&
-        !floppy_refresh(dev->name[2] == '1' ? 1 : 0))
+    if (floppy_index(dev) >= 0 && !floppy_refresh(floppy_index(dev)))
         return -1;
     vfs_fs_init();
     for (i = 0; i < VFS_MAX_MOUNTS; i++) {
@@ -578,7 +598,7 @@ int vfs_mkdir(const char *path)
     uint32_t ino = 0;
     if (mnt->ops->create(mnt, rel, S_IFDIR | 0755U, &ino) != 0)
         return -1;
-    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+    if (vfs_mnt_sync(mnt) != 0)
         return -1;
     return 0;
 }
@@ -593,7 +613,7 @@ int vfs_unlink(const char *path)
         return -1;
     if (mnt->ops->unlink(mnt, rel) != 0)
         return -1;
-    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+    if (vfs_mnt_sync(mnt) != 0)
         return -1;
     return 0;
 }
@@ -610,7 +630,7 @@ int vfs_rename(const char *old_path, const char *new_path)
         return -1;
     if (om->ops->rename(om, old_rel, new_rel) != 0)
         return -1;
-    if (om->ops->sync && om->ops->sync(om) != 0)
+    if (vfs_mnt_sync(om) != 0)
         return -1;
     return 0;
 }
@@ -625,7 +645,7 @@ int vfs_rmdir(const char *path)
         return -1;
     if (mnt->ops->rmdir(mnt, rel) != 0)
         return -1;
-    if (mnt->ops->sync && mnt->ops->sync(mnt) != 0)
+    if (vfs_mnt_sync(mnt) != 0)
         return -1;
     return 0;
 }
@@ -749,8 +769,8 @@ int vfs_close(int fd)
         g_fds[fd].refs = 0;
         if (mnt && mnt->ops && mnt->ops->release)
             mnt->ops->release(mnt, ino);
-        if (mnt && mnt->ops && mnt->ops->sync)
-            mnt->ops->sync(mnt);
+        if (mnt)
+            vfs_mnt_sync(mnt);
     }
     return 0;
 }

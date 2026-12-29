@@ -43,6 +43,8 @@ typedef struct {
     uint32_t  first_clus;
     uint32_t  size;
     uint16_t  mode;
+    uint32_t  entry_lba;   /* directory entry to update when the file grows */
+    uint16_t  entry_idx;
     uint32_t *clmt;
 } fat_icache_t;
 
@@ -163,15 +165,24 @@ static void icache_drop_clmt(fat_icache_t *ic)
     }
 }
 
-static uint32_t icache_put(uint32_t first_clus, uint32_t size, uint16_t mode)
+static uint32_t icache_put_at(uint32_t first_clus, uint32_t size, uint16_t mode,
+                              uint32_t entry_lba, uint16_t entry_idx)
 {
     static uint32_t next_slot = 0;
     uint32_t i;
     uint32_t slot;
 
     for (i = 0; i < FAT_ICACHE_SIZE; i++) {
-        if (g_icache[i].used && g_icache[i].first_clus == first_clus &&
-            g_icache[i].mode == mode) {
+        /* Files are identified by their directory entry, because every
+         * empty file has cluster 0. */
+        if (g_icache[i].used &&
+            (entry_lba ? (g_icache[i].entry_lba == entry_lba && g_icache[i].entry_idx == entry_idx)
+                       : (!g_icache[i].entry_lba && g_icache[i].first_clus == first_clus &&
+                          g_icache[i].mode == mode))) {
+            if (g_icache[i].first_clus != first_clus)
+                icache_drop_clmt(&g_icache[i]);
+            g_icache[i].first_clus = first_clus;
+            g_icache[i].mode = mode;
             g_icache[i].size = size;
             return i + 2U;
         }
@@ -186,6 +197,8 @@ static uint32_t icache_put(uint32_t first_clus, uint32_t size, uint16_t mode)
             g_icache[slot].first_clus = first_clus;
             g_icache[slot].size = size;
             g_icache[slot].mode = mode;
+            g_icache[slot].entry_lba = entry_lba;
+            g_icache[slot].entry_idx = entry_idx;
             g_icache[slot].clmt = NULL;
             return slot + 2U;
         }
@@ -304,6 +317,8 @@ typedef struct {
     uint32_t first_clus;
     uint32_t size;
     uint8_t  attr;
+    uint32_t lba;
+    int      idx;
 } fat_entry_t;
 
 static uint8_t fat_lfn_checksum(const uint8_t *sfn)
@@ -378,6 +393,17 @@ static int fat_dir_grow(fat_state_t *f, uint32_t dir_clus)
 }
 
 /* Iterate directory entries; if target_name != NULL, match by name; else match by index */
+/* Remember where the entry lives so its size can be written back. */
+static void entry_loc(const uint8_t *e, uint32_t lba, int idx, fat_entry_t *out)
+{
+    uint32_t hi = g_fat.is_fat32 ? (uint32_t)le16(e + 20) : 0U;
+    out->first_clus = (hi << 16) | (uint32_t)le16(e + 26);
+    out->size = le32(e + 28);
+    out->attr = e[11];
+    out->lba = (e[11] & 0x10) ? 0U : lba;
+    out->idx = idx;
+}
+
 static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
                         const char *target_name, uint32_t target_idx,
                         char *out_name, fat_entry_t *out_ent)
@@ -456,13 +482,8 @@ static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
             if (match) {
                 if (out_name)
                     kstrcpy(out_name, name);
-                if (out_ent) {
-                    uint32_t hi = f->is_fat32 ? (uint32_t)le16(e + 20) : 0U;
-                    uint32_t lo = (uint32_t)le16(e + 26);
-                    out_ent->first_clus = (hi << 16) | lo;
-                    out_ent->size = le32(e + 28);
-                    out_ent->attr = e[11];
-                }
+                if (out_ent)
+                    entry_loc(e, lba, idx, out_ent);
                 return 0;
             }
         }
@@ -476,6 +497,8 @@ static int fat_resolve(fat_state_t *f, const char *rel, fat_entry_t *out)
     out->first_clus = cur_clus;
     out->size = 0;
     out->attr = 0x10; /* directory */
+    out->lba = 0;
+    out->idx = 0;
 
     const char *p = rel;
     while (*p == '/')
@@ -555,10 +578,20 @@ static bool try_parse_bpb(blk_dev_t *dev, uint32_t lba, fat_state_t *f)
 
 static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
 {
+
     fat_state_t tmp;
 
     if (!dev)
         return -1;
+    /* The driver keeps state for one volume. Refuse a second one so that
+     * writes cannot land on the wrong disk. */
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        const vfs_mount_t *m = vfs_get_mount(i);
+        if (m && m->fs_data == &g_fat && m->dev != dev) {
+            kprintf("fat: %s is already mounted\n", m->path);
+            return -1;
+        }
+    }
     for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++)
         icache_drop_clmt(&g_icache[i]);
     kmemset(g_icache, 0, sizeof(g_icache));
@@ -707,7 +740,7 @@ static int fat_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
         return -1;
 
     uint16_t mode = (e.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
-    st->ino = icache_put(e.first_clus, e.size, mode);
+    st->ino = icache_put_at(e.first_clus, e.size, mode, e.lba, (uint16_t)e.idx);
     if (st->ino == 0)
         return -1;
     st->mode = mode;
@@ -730,7 +763,7 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
         return -1;
 
     uint16_t mode = (ent.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
-    out->ino = icache_put(ent.first_clus, ent.size, mode);
+    out->ino = icache_put_at(ent.first_clus, ent.size, mode, ent.lba, (uint16_t)ent.idx);
     if (out->ino == 0)
         return -1;
     out->mode = mode;
@@ -1083,13 +1116,8 @@ static int fat_find_named(fat_state_t *f, uint32_t dir_clus, const char *name,
                         lfn_slots[i] = pending[i];
                     *lfn_n = nlf;
                 }
-                if (out_ent) {
-                    uint32_t hi = f->is_fat32 ? (uint32_t)le16(e + 20) : 0U;
-                    uint32_t lo = (uint32_t)le16(e + 26);
-                    out_ent->first_clus = (hi << 16) | lo;
-                    out_ent->size = le32(e + 28);
-                    out_ent->attr = e[11];
-                }
+                if (out_ent)
+                    entry_loc(e, lba, idx, out_ent);
                 return 0;
             }
         }
@@ -1200,16 +1228,30 @@ static int fat_delete_slots(fat_state_t *f, const fat_slot_t *slots, int n)
     return 0;
 }
 
-static int fat_update_size(fat_state_t *f, uint32_t first_clus, uint32_t size)
+static int fat_update_entry(fat_state_t *f, const fat_icache_t *ic)
 {
-    /* Best-effort: scan icache and rewrite matching directory entries by walking root only is incomplete.
-     * Update icache; directory size is refreshed on next create/stat of that name via icache. */
+    uint8_t *e;
+
+    if (!ic->entry_lba)
+        return 0;
+    if (blk_read(f->dev, ic->entry_lba, 1, g_dir_sec) != 0)
+        return -1;
+    e = g_dir_sec + ic->entry_idx * 32;
+    put_le16(e + 26, (uint16_t)ic->first_clus);
+    if (f->is_fat32)
+        put_le16(e + 20, (uint16_t)(ic->first_clus >> 16));
+    put_le32(e + 28, ic->size);
+    return blk_write(f->dev, ic->entry_lba, 1, g_dir_sec) != 0 ? -1 : 0;
+}
+
+static fat_icache_t *icache_at(const fat_slot_t *slot)
+{
     for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++) {
-        if (g_icache[i].used && g_icache[i].first_clus == first_clus)
-            g_icache[i].size = size;
+        if (g_icache[i].used && g_icache[i].entry_lba == slot->lba &&
+            g_icache[i].entry_idx == slot->idx)
+            return &g_icache[i];
     }
-    (void)f;
-    return 0;
+    return NULL;
 }
 
 static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len)
@@ -1226,6 +1268,8 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
             return -1;
         ic->first_clus = nc;
         icache_drop_clmt(ic);
+        if (fat_update_entry(f, ic) != 0)
+            return -1;
     }
 
     const uint8_t *src = (const uint8_t *)buf;
@@ -1272,7 +1316,8 @@ static int fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void
     }
     if (offset + done > ic->size)
         ic->size = offset + done;
-    fat_update_size(f, ic->first_clus, ic->size);
+    if (fat_update_entry(f, ic) != 0)
+        return -1;
     if (ic->refs && ic->size >= FAT_FASTSEEK_MIN && !ic->clmt)
         (void)fat_build_clmt(f, ic);
     return (int)done;
@@ -1289,6 +1334,8 @@ static int fat_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
         ic->first_clus = 0;
     }
     ic->size = new_size;
+    if (fat_update_entry(f, ic) != 0)
+        return -1;
     icache_drop_clmt(ic);
     return 0;
 }
@@ -1356,7 +1403,8 @@ static int fat_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t
     if (fat_write_lfn_name(f, slots, nlf, leaf, sfn, attr, clus) != 0)
         return -1;
     if (out_ino) {
-        *out_ino = icache_put(clus, 0, mode);
+        *out_ino = icache_put_at(clus, 0, attr == 0x10 ? (S_IFDIR | 0755U) : (S_IFREG | 0644U),
+                                 attr == 0x10 ? 0U : slots[nlf].lba, (uint16_t)slots[nlf].idx);
         if (*out_ino == 0)
             return -1;
     }
@@ -1375,6 +1423,16 @@ static int fat_unlink_name(fat_state_t *f, uint32_t dir_clus, const char *leaf, 
         return -1;
     if (fat_delete_slots(f, &short_slot, 1) != 0)
         return -1;
+    if (free_data) {
+        fat_icache_t *ic = icache_at(&short_slot);
+        if (ic) {
+            ic->entry_lba = 0;
+            if (!ic->refs) {
+                icache_drop_clmt(ic);
+                ic->used = false;
+            }
+        }
+    }
     if (free_data && ent.first_clus >= 2)
         fat_free_chain(f, ent.first_clus);
     return 0;
@@ -1403,7 +1461,9 @@ static int fat_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel
         return -1;
     if (fat_split_parent(f, new_rel, &new_dir, new_leaf) != 0)
         return -1;
-    if (fat_find_named(f, old_dir, old_leaf, NULL, NULL, NULL, &ent) != 0)
+    fat_slot_t old_slot;
+    fat_icache_t *moved;
+    if (fat_find_named(f, old_dir, old_leaf, NULL, NULL, &old_slot, &ent) != 0)
         return -1;
     if (fat_find_named(f, new_dir, new_leaf, NULL, NULL, NULL, NULL) == 0) {
         if (fat_unlink_name(f, new_dir, new_leaf, 1) != 0)
@@ -1425,6 +1485,11 @@ static int fat_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel
     put_le32(g_dir_sec + slots[nlf].idx * 32 + 28, ent.size);
     if (blk_write(f->dev, slots[nlf].lba, 1, g_dir_sec) != 0)
         return -1;
+    moved = icache_at(&old_slot);
+    if (moved) {
+        moved->entry_lba = slots[nlf].lba;
+        moved->entry_idx = (uint16_t)slots[nlf].idx;
+    }
     return fat_unlink_name(f, old_dir, old_leaf, 0);
 }
 

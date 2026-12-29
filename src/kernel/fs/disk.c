@@ -8,8 +8,56 @@
 #include "floppy.h"
 #include "kstring.h"
 #include "kalloc.h"
+#include "proc.h"
 
 static int g_img_seq;
+
+/* Automount bookkeeping: each inserted disk is tried once. */
+static struct {
+    uint32_t gen;
+    uint8_t  state;
+} g_auto[2];
+static int g_auto_on = 1;
+
+static int fd_by_name(const char *name)
+{
+    return name ? floppy_index(blk_find(name)) : -1;
+}
+
+static const vfs_mount_t *fd_mount(int d)
+{
+    blk_dev_t *dev = floppy_blk(d);
+    int i;
+
+    for (i = 0; dev && i < VFS_MAX_MOUNTS; i++) {
+        const vfs_mount_t *m = vfs_get_mount(i);
+        if (m && m->dev == dev)
+            return m;
+    }
+    return NULL;
+}
+
+static void auto_note(int d, int state)
+{
+    if (d < 0)
+        return;
+    g_auto[d].gen = floppy_generation(d);
+    g_auto[d].state = (uint8_t)state;
+}
+
+/* Drop the mount of a disk that is gone without touching the drive. */
+static void fd_forget(int d)
+{
+    const vfs_mount_t *m = fd_mount(d);
+    char mp[VFS_MAX_PATH];
+
+    if (!m)
+        return;
+    kstrcpy(mp, m->path);
+    floppy_ignore_writes(1);
+    vfs_umount(mp);
+    floppy_ignore_writes(0);
+}
 
 static int disk_copy_name(char *dst, uint32_t cap, const char *src)
 {
@@ -223,6 +271,93 @@ static int mount_media(const char *dev, const char *fstype)
     return -1;
 }
 
+static int fd_auto(int d)
+{
+    blk_dev_t *dev = floppy_blk(d);
+    char fs[12];
+    int state, rc;
+
+    if (fd_mount(d)) {
+        state = DISK_MEDIA_IDLE;
+        auto_note(d, state);
+        return DISK_MEDIA_MOUNTED;
+    }
+    {
+        static uint8_t probe[512];
+        rc = floppy_read(d, 0, probe);
+        if (rc == FD_OK)
+            rc = floppy_read(d, 2, probe);
+    }
+    if (rc == FD_ENOMEDIA)
+        return DISK_MEDIA_EMPTY;
+    if (rc == FD_EBLANK)
+        state = DISK_MEDIA_BLANK;
+    else if (rc != FD_OK)
+        state = DISK_MEDIA_ERROR;
+    else if (vfs_probe(dev->name, fs, sizeof(fs)) != 0)
+        state = DISK_MEDIA_BLANK;
+    else if (mount_media(dev->name, fs) != 0)
+        state = DISK_MEDIA_ERROR;
+    else
+        state = DISK_MEDIA_MOUNTED;
+    /* Once mounted, a later unmount by the user is respected. */
+    auto_note(d, state == DISK_MEDIA_MOUNTED ? DISK_MEDIA_IDLE : state);
+    return state;
+}
+
+static int disk_poll(int d, disk_poll_t *out, uint32_t flags)
+{
+    const vfs_mount_t *m;
+    int in;
+
+    if (!out || d < 0 || d > 1)
+        return -1;
+    kmemset(out, 0, sizeof(*out));
+    kstrcpy(out->dev, d ? "fd1" : "fd0");
+    if (!floppy_drive_present(d)) {
+        out->state = DISK_MEDIA_NODRIVE;
+        return 0;
+    }
+    if (floppy_busy()) {
+        out->state = DISK_MEDIA_BUSY;
+        return 0;
+    }
+    in = (flags & DISK_POLL_RETRY) ? floppy_refresh(d) : floppy_poll(d);
+    out->generation = floppy_generation(d);
+    m = fd_mount(d);
+    if (m && (!in || (g_auto[d].state && g_auto[d].gen != out->generation))) {
+        fd_forget(d);
+        m = NULL;
+    }
+    if (!in) {
+        out->state = DISK_MEDIA_EMPTY;
+        return 0;
+    }
+    out->write_protected = (uint8_t)floppy_write_protected(d);
+    if (m) {
+        auto_note(d, DISK_MEDIA_IDLE);
+        out->state = DISK_MEDIA_MOUNTED;
+    } else if (flags & DISK_POLL_RETRY) {
+        out->state = (uint8_t)fd_auto(d);
+    } else if (g_auto[d].gen == out->generation && g_auto[d].state) {
+        out->state = g_auto[d].state;
+    } else if (!g_auto_on) {
+        out->state = DISK_MEDIA_IDLE;
+    } else if (flags & DISK_POLL_QUERY) {
+        out->state = DISK_MEDIA_PENDING;
+    } else {
+        out->state = (uint8_t)fd_auto(d);
+    }
+    out->generation = floppy_generation(d);
+    m = fd_mount(d);
+    if (m) {
+        disk_copy_name(out->path, sizeof(out->path), m->path);
+        if (vfs_vol_label(m->path, out->label, sizeof(out->label)) != 0 || !out->label[0])
+            disk_copy_name(out->label, sizeof(out->label), out->dev);
+    }
+    return 0;
+}
+
 static int disk_automount_ex(int mount_floppy)
 {
     int i, mounted = 0;
@@ -239,8 +374,17 @@ static int disk_automount_ex(int mount_floppy)
             kstrcmp(disks[i].name, "sd0") == 0 ||
             kstrcmp(disks[i].name, "boot") == 0)
             continue;
-        if (!mount_floppy && disks[i].name[0] == 'f' && disks[i].name[1] == 'd')
+        if (fd_by_name(disks[i].name) >= 0) {
+            int d = fd_by_name(disks[i].name);
+            if (!mount_floppy || !g_auto_on)
+                continue;
+            /* Leave a disk alone once it was handled for this insertion. */
+            if (g_auto[d].gen == floppy_generation(d) && g_auto[d].state)
+                continue;
+            if (fd_auto(d) == DISK_MEDIA_MOUNTED)
+                mounted++;
             continue;
+        }
         for (j = 0; j < VFS_MAX_MOUNTS; j++) {
             const vfs_mount_t *m = vfs_get_mount(j);
             if (m && m->dev && kstrcmp(m->dev->name, disks[i].name) == 0) {
@@ -263,12 +407,31 @@ int disk_automount_all(void)
 
 int disk_automount_fixed(void)
 {
-    /* Boot mounts SCSI volumes only. The desktop mounts fd0 after the
-     * slot stays occupied, so an empty drive cannot stall startup. */
+    /* Boot mounts SCSI volumes only. The desktop mounts floppies later. */
     return disk_automount_ex(0);
 }
 
-static int vol_eject(const char *path)
+static int fd_eject(int d, int force)
+{
+    const vfs_mount_t *m = fd_mount(d);
+
+    if (m) {
+        char mp[VFS_MAX_PATH];
+        kstrcpy(mp, m->path);
+        if (path_is_system(mp))
+            return DISK_E_FAIL;
+        if (vfs_mount_busy(mp))
+            return DISK_E_BUSY;
+        if (!force && vfs_sync_mount(mp) != 0)
+            return DISK_E_FLUSH;
+        fd_forget(d);
+    } else if (!force && floppy_sync() != 0) {
+        return DISK_E_FLUSH;
+    }
+    return floppy_eject(d, force) == FD_OK ? 0 : DISK_E_FAIL;
+}
+
+static int vol_eject(const char *path, int force)
 {
     const vfs_mount_t *m = NULL;
     int i;
@@ -277,6 +440,8 @@ static int vol_eject(const char *path)
 
     if (!path)
         return -1;
+    if (fd_by_name(path) >= 0)
+        return fd_eject(fd_by_name(path), force);
     vfs_resolve_path(path, mp, sizeof(mp));
     if (path_is_system(mp))
         return -1;
@@ -291,10 +456,10 @@ static int vol_eject(const char *path)
     if (!m || !vol_is_user(m))
         return -1;
     dev = m ? m->dev : NULL;
+    if (floppy_index(dev) >= 0)
+        return fd_eject(floppy_index(dev), force);
     if (vfs_umount(mp) != 0)
         return -1;
-    if (dev && dev->name[0] == 'f' && dev->name[1] == 'd' && !dev->image)
-        floppy_eject(dev->name[2] == '1');
     if (dev && dev->image)
         blk_unregister(dev->name);
     return 0;
@@ -350,13 +515,20 @@ static int img_copy(const char *a, const char *b, int to_image)
     if (fd < 0)
         return -1;
     n = dev->num_sectors;
+    if (to_image && floppy_index(dev) >= 0) {
+        vfs_stat_t st;
+        int d = floppy_index(dev);
+        if (vfs_stat(a, &st) != 0 || st.size < n * 512U || fd_mount(d) ||
+            !floppy_refresh(d) || floppy_write_protected(d)) {
+            vfs_close(fd);
+            return -1;
+        }
+        floppy_format_mode(d, 1);
+    }
     for (i = 0; i < n; i++) {
         if (to_image) {
-            if (vfs_read(fd, buf, 512) != 512) {
-                vfs_close(fd);
-                return -1;
-            }
-            if (blk_write(dev, i, 1, buf) != 0) {
+            if (vfs_read(fd, buf, 512) != 512 || blk_write(dev, i, 1, buf) != 0) {
+                floppy_format_mode(floppy_index(dev), 0);
                 vfs_close(fd);
                 return -1;
             }
@@ -373,10 +545,86 @@ static int img_copy(const char *a, const char *b, int to_image)
         }
     }
     vfs_close(fd);
+    if (to_image && floppy_index(dev) >= 0) {
+        int d = floppy_index(dev);
+        int rc = floppy_sync();
+        floppy_format_mode(d, 0);
+        auto_note(d, 0);
+        return rc == FD_OK ? 0 : -1;
+    }
     return 0;
 }
 
-int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
+static int disk_format(const disk_format_req_t *r)
+{
+    int i, d, rc;
+
+    if (!r)
+        return -1;
+    d = fd_by_name(r->dev);
+    for (i = 0; i < VFS_MAX_MOUNTS; i++) {
+        const vfs_mount_t *m = vfs_get_mount(i);
+        if (m && m->dev && kstrcmp(m->dev->name, r->dev) == 0) {
+            if (kstrcmp(m->path, "/") == 0)
+                return -1;
+            if (vfs_mount_busy(m->path))
+                return -1;
+            if (d >= 0)
+                fd_forget(d);
+            else if (vfs_umount(m->path) != 0)
+                return -1;
+            break;
+        }
+    }
+    if (d >= 0) {
+        if (!floppy_refresh(d) || floppy_write_protected(d))
+            return -1;
+        floppy_format_mode(d, 1);
+        rc = vfs_format(r->dev, r->fstype, r->label);
+        if (rc == 0)
+            rc = floppy_sync();
+        floppy_format_mode(d, 0);
+        if (rc != 0) {
+            kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
+            auto_note(d, DISK_MEDIA_IDLE);
+            return -1;
+        }
+        rc = mount_media(r->dev, r->fstype);
+        auto_note(d, rc == 0 ? DISK_MEDIA_IDLE : DISK_MEDIA_ERROR);
+        return rc == 0 ? 0 : -1;
+    }
+    if (vfs_format(r->dev, r->fstype, r->label) != 0) {
+        kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
+        return -1;
+    }
+    if (mount_media(r->dev, r->fstype) != 0) {
+        kprintf("disk: format %s as %s did not remount\n", r->dev, r->fstype);
+        disk_automount_all();
+        return -1;
+    }
+    return 0;
+}
+
+static int disk_fddiag(fd_diag_t *q, void *out)
+{
+    if (!q)
+        return -1;
+    if (q->op == FDDIAG_AUTO) {
+        if (q->arg <= 1U)
+            g_auto_on = (int)q->arg;
+        q->result = (uint32_t)g_auto_on;
+        q->rc = 0;
+        return 0;
+    }
+    if (q->op == FDDIAG_WRITE && fd_mount(q->drive)) {
+        q->rc = FD_EIO;
+        q->result = 0xFFFFFFFFUL;   /* mounted */
+        return 0;
+    }
+    return floppy_diag(q, out);
+}
+
+static int disk_ctl_run(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     switch (cmd) {
     case DISKCTL_LIST:
@@ -385,66 +633,42 @@ int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
         return disk_fstypes((fs_type_info_t *)(uintptr_t)a1, (int)a2);
     case DISKCTL_PROBE:
         return vfs_probe((const char *)(uintptr_t)a1, (char *)(uintptr_t)a2, a3);
-    case DISKCTL_FORMAT: {
-        const disk_format_req_t *r = (const disk_format_req_t *)(uintptr_t)a1;
-        int i;
-        if (!r)
-            return -1;
-        for (i = 0; i < VFS_MAX_MOUNTS; i++) {
-            const vfs_mount_t *m = vfs_get_mount(i);
-            if (m && m->dev && kstrcmp(m->dev->name, r->dev) == 0) {
-                if (kstrcmp(m->path, "/") == 0)
-                    return -1;
-                if (vfs_mount_busy(m->path) || vfs_umount(m->path) != 0)
-                    return -1;
-                break;
-            }
-        }
-        if (r->dev[0] == 'f' && r->dev[1] == 'd') {
-            int tries;
-            int drive = (r->dev[2] == '1') ? 1 : 0;
-            for (tries = 0; tries < 10 && !floppy_refresh(drive); tries++) {
-                uint32_t start = via_get_ticks();
-                while ((via_get_ticks() - start) < 12U)
-                    ;
-            }
-        }
-        if (vfs_format(r->dev, r->fstype, r->label) != 0) {
-            uint32_t start = via_get_ticks();
-            while ((via_get_ticks() - start) < 20U)
-                ;
-            if (vfs_format(r->dev, r->fstype, r->label) != 0) {
-                kprintf("disk: format %s as %s failed\n", r->dev, r->fstype);
-                return -1;
-            }
-        }
-        if (floppy_sync() != 0) {
-            kprintf("disk: format sync %s failed\n", r->dev);
-            return -1;
-        }
-        if (mount_media(r->dev, r->fstype) != 0) {
-            kprintf("disk: format %s as %s did not remount\n",
-                    r->dev, r->fstype);
-            disk_automount_all();
-            return -1;
-        }
-        return 0;
-    }
+    case DISKCTL_FORMAT:
+        return disk_format((const disk_format_req_t *)(uintptr_t)a1);
     case DISKCTL_VOLLIST:
         return vol_list((vol_info_t *)(uintptr_t)a1, (int)a2);
     case DISKCTL_EJECT:
-        return vol_eject((const char *)(uintptr_t)a1);
+        return vol_eject((const char *)(uintptr_t)a1, (a2 & DISK_EJECT_FORCE) ? 1 : 0);
     case DISKCTL_IMG_ATTACH:
         return img_attach((const disk_image_req_t *)(uintptr_t)a1);
     case DISKCTL_IMG_DETACH:
-        return vol_eject((const char *)(uintptr_t)a1);
+        return vol_eject((const char *)(uintptr_t)a1, 0);
     case DISKCTL_IMG_WRITE:
         return img_copy((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2, 1);
     case DISKCTL_IMG_READ:
         return img_copy((const char *)(uintptr_t)a1, (const char *)(uintptr_t)a2, 0);
     case DISKCTL_AUTOMOUNT:
         return disk_automount_all();
+    case DISKCTL_FDDIAG:
+        return disk_fddiag((fd_diag_t *)(uintptr_t)a1, (void *)(uintptr_t)a2);
     default:
         return -1;
     }
+}
+
+int disk_ctl(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    int rc;
+
+    if (cmd == DISKCTL_LIST || cmd == DISKCTL_FSTYPES || cmd == DISKCTL_VOLLIST)
+        return disk_ctl_run(cmd, a1, a2, a3);
+    /* Run each operation to completion so the automounter and other disk
+     * operations never overlap, and an interrupted one leaves no state. */
+    preempt_disable();
+    if (cmd == DISKCTL_POLL)
+        rc = disk_poll((int)a1, (disk_poll_t *)(uintptr_t)a2, a3);
+    else
+        rc = disk_ctl_run(cmd, a1, a2, a3);
+    preempt_enable();
+    return rc;
 }

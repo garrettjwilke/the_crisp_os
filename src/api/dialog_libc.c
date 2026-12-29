@@ -579,7 +579,8 @@ static void dlg_btns3(const gfx_rect_t *c, gfx_rect_t *discard,
     *discard = gfx_rect_split_left(&row, dlg_btn_w(discard_label), 0);
 }
 
-int ui_confirm_save(const char *doc_name, const char *action)
+int ui_confirm3(const char *title, const char *msg, const char *ok_label,
+                const char *alt_label, const char *cancel_label)
 {
     ui_win_desc_t d;
     ui_event_t ev;
@@ -590,24 +591,19 @@ int ui_confirm_save(const char *doc_name, const char *action)
     ui_button_t saveb;
     ui_button_t cab;
     ui_button_t discb;
-    char msg[192];
-    const char *nm = (doc_name && doc_name[0]) ? doc_name : "Untitled";
-    const char *act = (action && action[0]) ? action : "closing";
-
-    snprintf(msg, sizeof(msg), "Save changes to \"%s\" before %s?", nm, act);
 
     memset(&saveb, 0, sizeof(saveb));
-    saveb.label = "Save";
+    saveb.label = ok_label;
     saveb.flags = UI_W_DEFAULT;
     memset(&cab, 0, sizeof(cab));
-    cab.label = "Cancel";
+    cab.label = cancel_label;
     cab.flags = UI_W_CANCEL;
     memset(&discb, 0, sizeof(discb));
-    discb.label = "Don't Save";
+    discb.label = alt_label;
 
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_MODAL;
-    d.title = "Unsaved Changes";
+    d.title = title;
     ui_get_work_area(&wa);
     dw = 340;
     if (wa.w > 0 && dw > wa.w - 16)
@@ -694,6 +690,16 @@ int ui_confirm_save(const char *doc_name, const char *action)
     }
     ui_win_destroy(win);
     return result;
+}
+
+int ui_confirm_save(const char *doc_name, const char *action)
+{
+    char msg[192];
+    const char *nm = (doc_name && doc_name[0]) ? doc_name : "Untitled";
+    const char *act = (action && action[0]) ? action : "closing";
+
+    snprintf(msg, sizeof(msg), "Save changes to \"%s\" before %s?", nm, act);
+    return ui_confirm3("Unsaved Changes", msg, "Save", "Don't Save", "Cancel");
 }
 
 const char *ui_doc_name(const ui_doc_t *doc)
