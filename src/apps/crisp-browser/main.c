@@ -487,6 +487,65 @@ static void store_raw_doc(const unsigned char *body, int blen, const char *mime)
     }
 }
 
+/* Show a directly-opened image inside the current browser tab (no popup window). */
+static void show_image_page(const char *final_url, const char *filename,
+                            const unsigned char *body, int blen, int push)
+{
+    const char *furl = (final_url && final_url[0]) ? final_url : g_br.cur_url;
+    const char *name = (filename && filename[0]) ? filename : "image";
+    char html[1400];
+    char msg[96];
+
+    snprintf(g_br.cur_url, sizeof(g_br.cur_url), "%s", furl);
+    set_addr_text(g_br.cur_url);
+    if (push)
+        hist_push(g_br.cur_url);
+
+    snprintf(html, sizeof(html),
+             "<html><head><title>%s</title></head><body>"
+             "<img src=\"%s\" alt=\"%s\">"
+             "</body></html>", name, furl, name);
+    store_raw_doc((const unsigned char *)html, (int)strlen(html), "text/html");
+    html_free(g_br.page);
+    html_parse(g_br.page, html, render_page_cols(), furl);
+
+    g_br.top_line = 0;
+    g_br.hover_link = -1;
+    g_br.hover_img = -1;
+    g_br.focus_ctrl = -1;
+    g_br.open_dropdown = -1;
+
+    render_compute_layout();
+    if (g_br.page->nimgs > 0) {
+        struct html_img *I = &g_br.page->imgs[0];
+        struct pic pic;
+        char err[96];
+        int max_w = g_br.lay.view_r.w - 12;
+        int max_h = g_br.prefs.img_max_h;
+        if (max_w < 64) max_w = 64;
+        if (max_h < 64) max_h = 64;
+        if (img_decode(body, blen, max_w, max_h, &pic, err, sizeof(err)) == 0) {
+            int need = (pic.h + g_br.fh - 1) / g_br.fh;
+            if (need < 1) need = 1;
+            I->pic = pic;
+            I->state = IMG_LOADED;
+            I->box_w = pic.w;
+            I->box_h = pic.h;
+            if (need != I->nlines)
+                html_img_set_lines(g_br.page, 0, need);
+        } else {
+            I->state = IMG_FAILED;
+        }
+    }
+
+    update_window_title();
+    save_current_tab_meta();
+    sync_tab_labels();
+    snprintf(msg, sizeof(msg), "%s (%d KB)", name, (blen + 1023) / 1024);
+    browser_set_status(msg);
+    render_draw_all();
+}
+
 static void display_response(const char *req_url, const char *final_url,
                              const char *mime, const char *filename,
                              const unsigned char *body, int blen,
@@ -497,8 +556,7 @@ static void display_response(const char *req_url, const char *final_url,
 
     if (img_is_supported(body, blen) ||
         (mime && strncasecmp(mime, "image/", 6) == 0)) {
-        pic_open_data(body, blen, filename);
-        browser_set_status("Opened picture window.");
+        show_image_page(furl, filename, body, blen, push);
         return;
     }
 
@@ -1085,8 +1143,9 @@ static void handle_cmd(int cmd)
         }
         break;
     case CTX_OPEN_IMG:
-        if (g_br.ctx_img_idx >= 0 && g_br.ctx_img_idx < g_br.page->nimgs)
-            pic_open_url(g_br.page->imgs[g_br.ctx_img_idx].url);
+        if (g_br.ctx_img_idx >= 0 && g_br.ctx_img_idx < g_br.page->nimgs &&
+            g_br.page->imgs[g_br.ctx_img_idx].url[0])
+            browser_navigate(g_br.page->imgs[g_br.ctx_img_idx].url, 1, 0);
         break;
     case CTX_SB_DELETE:
         if (g_br.ctx_sb_idx >= 0) {
@@ -1619,10 +1678,10 @@ static void handle_main_event(const ui_event_t *ev)
 
         im = render_hit_img(ev->x, ev->y);
         if (im >= 0) {
+            /* Linked images follow their link in this tab; plain images do
+             * not spawn separate picture windows. */
             if (g_br.page->imgs[im].href[0])
                 browser_navigate(g_br.page->imgs[im].href, 1, 0);
-            else if (g_br.page->imgs[im].url[0])
-                pic_open_url(g_br.page->imgs[im].url);
             return;
         }
 

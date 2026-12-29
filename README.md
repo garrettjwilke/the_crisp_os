@@ -48,7 +48,7 @@ make          # release: stripped, optimized HD00_the_crisp_os.hda
 make debug    # debug:   symbols, -Og, HD00_the_crisp_os_DEBUG.hda
 ```
 
-Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. Default boot is the login TTY. Settings → User can start the desktop at boot; **TTY shell** in the Status Panel returns to the shell. `Cmd-Q` quits the focused app. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
+Boot `emu/the_crisp_68000.snoww`, `emu/the_crisp_68020.snoww`, or `emu/the_crisp_radius.snoww` in Snow (`HD00_the_crisp_os.hda` on SCSI ID 0, `HD20_the_crisp_home.hda` on SCSI ID 2, DaynaPORT Ethernet on SCSI ID 4, NAT). For day-to-day testing, boot `emu/the_crisp_DEBUG.snoww` so Snow uses the debug disk and leaves the release `HD00` alone. On a fresh home disk, the first boot asks for a user name in a GUI setup window and then opens the desktop. Existing installs can toggle **Start desktop at boot** in Settings → User; **TTY shell** in the Status Panel returns to the shell. `Cmd-Q` quits the focused app. Type `help`, `crisp-help <cmd>`, `crisp-hwtest`, or `crisp-network`!
 
 Headless testing (agents should start here):
 

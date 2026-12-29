@@ -311,6 +311,7 @@ static int        g_last_click_win;
 static uint32_t   g_last_click_tick;
 static int16_t    g_last_click_x;
 static int16_t    g_last_click_y;
+static int        g_focus_only_win;
 
 static int        g_redraw_queued;
 static int        g_redraw_live;
@@ -419,7 +420,7 @@ static uint32_t default_flags_for_type(uint16_t type)
                UI_WF_NO_MARGIN | UI_WF_CONFINED;
     case UI_WIN_TOAST:
         return UI_WF_CLOSE_BTN | UI_WF_BORDER | UI_WF_SHADOW |
-               UI_WF_NO_ACTIVATE | UI_WF_CONFINED;
+               UI_WF_NO_ACTIVATE | UI_WF_NO_MARGIN | UI_WF_CONFINED;
     case UI_WIN_OVERLAY:
         return UI_WF_BORDER | UI_WF_DOUBLE_BORDER | UI_WF_SHADOW |
                UI_WF_DISMISS_OUTSIDE | UI_WF_CONFINED;
@@ -479,6 +480,12 @@ static int win_border_w(const ui_win_t *w)
 
 static int win_menu_visible(const ui_win_t *w);
 
+/* A normal window being fullscreen (not its shaded title-bar state). */
+static int win_is_fs_active(const ui_win_t *w)
+{
+    return w && w->fullscreen && !w->shaded;
+}
+
 static int win_can_fullscreen(const ui_win_t *w)
 {
     uint32_t flags;
@@ -493,7 +500,7 @@ static int win_can_fullscreen(const ui_win_t *w)
 
 static int win_fs_overlay_on(const ui_win_t *w)
 {
-    return w && w->fullscreen && w->fs_chrome_hover;
+    return win_is_fs_active(w) && w->fs_chrome_hover;
 }
 
 static void win_fs_band(int *x, int *bw)
@@ -513,9 +520,11 @@ static void win_fs_band(int *x, int *bw)
 
 static uint32_t win_chrome_flags(const ui_win_t *w)
 {
-    if (w && w->fullscreen)
-        return w->fs_chrome_hover ? w->fs_saved_flags : 0;
-    return w ? w->flags : 0;
+    if (!w)
+        return 0;
+    if (win_fs_overlay_on(w))
+        return w->fs_saved_flags;
+    return w->flags;
 }
 
 static int win_chrome_uses_palette_slim(const ui_win_t *w)
@@ -986,7 +995,7 @@ static int win_menu_collapsible(const ui_win_t *w)
 static int win_menu_visible(const ui_win_t *w)
 {
     ui_win_menus_t *m = win_menus(w);
-    if (w && w->fullscreen && !w->fs_chrome_hover)
+    if (win_is_fs_active(w) && !w->fs_chrome_hover)
         return 0;
     return m && m->nmenus > 0 && m->visible && !w->shaded && !w->minimized &&
            !menu_store_close_only(m);
@@ -1061,6 +1070,14 @@ static void title_btn_rect(const ui_win_t *w, int btn, gfx_rect_t *out)
     if (th > 0) {
         sz = title_flags_palette_slim(flags) ? UI_SLIM_BTN_SIZE : UI_CLOSE_SIZE;
         by = fy + bw + (th - sz) / 2;
+    } else if (w->type == UI_WIN_TOAST && btn == BTN_CLOSE) {
+        /* Compact notifications put their close button at the top-right. */
+        sz = UI_SLIM_BTN_SIZE + 1;
+        out->x = (int16_t)(fx + fw - bw - 4 - sz);
+        out->y = (int16_t)(fy + bw + 4);
+        out->w = (int16_t)sz;
+        out->h = (int16_t)sz;
+        return;
     } else {
         sz = UI_SLIM_BTN_SIZE + 1;
         by = fy + bw + UI_CLOSE_INSET;
@@ -1273,8 +1290,19 @@ static void draw_chrome_btn(const ui_win_t *w, int win_id, int btn)
         gfx_hline(cx + 2, cy + 2, 1);
         gfx_hline(cx, cy + 3, 1);
     } else if (btn == BTN_CLOSE && win_chrome_title_h(w) <= 0 && r.w >= 7) {
-        /* Dash mark only for titlebar-less close buttons (toasts). */
-        gfx_hline(r.x + 2, r.y + r.h / 2, r.w - 4);
+        if (w->type == UI_WIN_TOAST) {
+            int i;
+            int x0 = r.x + 2;
+            int y0 = r.y + 2;
+            int x1 = r.x + r.w - 3;
+            for (i = 0; i <= r.w - 5; i++) {
+                gfx_hline(x0 + i, y0 + i, 1);
+                gfx_hline(x1 - i, y0 + i, 1);
+            }
+        } else {
+            /* Dash mark for other titlebar-less close buttons. */
+            gfx_hline(r.x + 2, r.y + r.h / 2, r.w - 4);
+        }
     }
 
     if (g_armed_win == win_id && g_armed_btn == btn)
@@ -1532,7 +1560,7 @@ static void draw_window(const ui_win_t *w, int win_id, int fill_bg)
             }
         }
         gfx_set_font(saved_font);
-    } else if (w->fullscreen && w->fs_chrome_hover) {
+    } else if (win_fs_overlay_on(w)) {
         draw_fs_overlay(w, win_id);
     } else if (w->flags & UI_WF_CLOSE_BTN) {
         draw_chrome_btn(w, win_id, BTN_CLOSE);
@@ -1938,6 +1966,7 @@ static void win_draw_overflow_bars(ui_win_t *w)
     win_sync_overflow_sb(w);
     win_ov_bar_rects(w, &vr, &hr);
     gfx_set_origin(0, 0);
+    gfx_reset_clip();
     if (w->ov_v)
         ui_draw_scrollbar(&vr, &w->sb_v);
     if (w->ov_h)
@@ -3083,6 +3112,7 @@ int ui_win_destroy(int win)
     if (g_capture_win == win) g_capture_win = 0;
     if (g_implicit_cap == win) g_implicit_cap = 0;
     if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
+    if (g_focus_only_win == win) g_focus_only_win = 0;
     if (g_flash_win == win) g_flash_win = 0;
     cancel_win_timers(win);
     menu_free_win(win);
@@ -3599,6 +3629,7 @@ static int win_fullscreen_apply(int win, int fullscreen, int present)
         set_active_win(win);
     } else {
         w->fullscreen = 0;
+        w->shaded = 0;
         w->fs_menu_hover = 0;
         w->fs_chrome_hover = 0;
         w->flags = w->fs_saved_flags;
@@ -3676,30 +3707,73 @@ static int win_shade_internal(int win, int shaded)
     ui_event_t ev;
     int th;
     int bw;
+    int fs;
 
     if (!w || (w->flags & UI_WF_MODAL))
         return -1;
-    th = win_title_h(w);
-    if (th <= 0)
-        return -1;
+    fs = w->fullscreen != 0;
+    if (fs) {
+        if (!(w->fs_saved_flags & UI_WF_TITLEBAR))
+            return -1;
+        th = title_flags_short(w->fs_saved_flags) ? UI_SLIM_TITLE_H : UI_TITLE_H;
+    } else {
+        th = win_title_h(w);
+        if (th <= 0)
+            return -1;
+    }
     shaded = shaded ? 1 : 0;
     if (w->shaded == (uint8_t)shaded)
         return 0;
-    bw = win_border_w(w);
     win_damage_rect(w, &old_r);
     if (shaded) {
-        w->unshaded_h = w->h;
-        w->h = (int16_t)(2 * bw + th);
-        w->shaded = 1;
+        if (fs) {
+            /* Shade a fullscreen window at its saved non-fullscreen title bar:
+             * restore the original chrome and frame, keeping fullscreen state
+             * so unshading brings the app straight back to fullscreen. */
+            fb_info_t *fb = gfx_fb();
+            w->fs_chrome_hover = 0;
+            w->fs_menu_hover = 0;
+            w->flags = w->fs_saved_flags;
+            w->x = w->saved_x;
+            w->y = w->saved_y;
+            w->w = w->saved_w;
+            bw = win_border_w(w);
+            w->unshaded_h = (int16_t)fb->height;
+            w->h = (int16_t)(2 * bw + th);
+            w->shaded = 1;
+        } else {
+            bw = win_border_w(w);
+            w->unshaded_h = w->h;
+            w->h = (int16_t)(2 * bw + th);
+            w->shaded = 1;
+        }
         w->dirty_on = 0;
         w->chrome_dirty = 0;
         expose_screen_rect(&old_r);
         redraw_title_only(win);
     } else {
-        w->h = w->unshaded_h;
-        w->shaded = 0;
-        win_clamp_pos(w, w->x, w->y);
-        damage_win(w);
+        if (fs) {
+            fb_info_t *fb = gfx_fb();
+            w->shaded = 0;
+            w->x = 0;
+            w->y = 0;
+            w->w = (int16_t)fb->width;
+            w->h = (int16_t)fb->height;
+            w->flags = (w->fs_saved_flags & ~(UI_WF_TITLEBAR | UI_WF_SLIM_TITLE |
+                                              UI_WF_CLOSE_BTN | UI_WF_MIN_BTN |
+                                              UI_WF_MAX_BTN | UI_WF_SHADE_BTN |
+                                              UI_WF_RESIZABLE | UI_WF_MOVABLE |
+                                              UI_WF_BORDER | UI_WF_DOUBLE_BORDER |
+                                              UI_WF_SHADOW)) | UI_WF_CUSTOM;
+            w->fs_chrome_hover = 0;
+            w->fs_menu_hover = 0;
+            damage_win(w);
+        } else {
+            w->h = w->unshaded_h;
+            w->shaded = 0;
+            win_clamp_pos(w, w->x, w->y);
+            damage_win(w);
+        }
     }
     kmemset(&ev, 0, sizeof(ev));
     ev.type = UI_EV_SHADE;
@@ -4212,7 +4286,7 @@ void ui_win_end_draw(void)
             }
         }
     }
-    if (w && w->fullscreen && w->fs_chrome_hover) {
+    if (w && win_fs_overlay_on(w)) {
         gfx_rect_t ov;
         win_fs_overlay_rect(w, &ov);
         gfx_set_origin(0, 0);
@@ -4908,9 +4982,10 @@ int ui_app_focus(uint16_t pid)
             w->minimized = 0;
             order_insert_layer(win - 1);
             damage_win(w);
-        } else {
-            raise_win_smart(win);
         }
+        if (w->shaded)
+            win_shade_internal(win, 0);
+        raise_win_smart(win);
         if (!(w->flags & UI_WF_NO_ACTIVATE))
             set_active_win(win);
         found = win;
@@ -6319,7 +6394,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
     if (moved && g_active_win) {
         ui_win_t *aw = win_get(g_active_win);
         ui_win_menus_t *am = aw ? win_menus(aw) : NULL;
-        if (aw && aw->fullscreen) {
+        if (aw && win_is_fs_active(aw)) {
             int over = win_fs_overlay_hit(aw, x, y);
             int hot = win_fs_hot_zone(x, y);
             if (!aw->fs_chrome_hover && hot) {
@@ -6480,7 +6555,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                     drag_draw_outline();
                 }
             }
-        } else {
+        } else if (!(g_focus_only_win && (buttons & 1))) {
             target = g_capture_win ? g_capture_win : (g_implicit_cap ? g_implicit_cap : win);
             to_content_coords(target, x, y, &lx, &ly);
             kmemset(&ev, 0, sizeof(ev));
@@ -6496,6 +6571,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
     if (btn_changed) {
         if ((buttons & 1) && !(g_last_buttons & 1)) {
             int sys = top_sys_critical_win();
+            g_focus_only_win = 0;
             int pop;
             int modal;
 
@@ -6541,6 +6617,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 ui_win_t *w = win_get(win);
                 int crit = find_critical_child(win);
                 int btn;
+                int was_active;
 
                 /* Clicking a dimmed parent window raises it + its critical
                  * modal together, focuses the modal, and blocks parent input! */
@@ -6553,10 +6630,17 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 }
 
                 if (w) {
+                    was_active = (g_active_win == win);
                     raise_with_pair(win);
                     if (!(w->flags & UI_WF_NO_ACTIVATE))
                         set_active_win(win);
 
+                    /* First click in an inactive window only focuses it: do not
+                     * also press buttons, drag, or send content clicks. */
+                    if (!was_active && !(w->flags & UI_WF_NO_ACTIVATE)) {
+                        g_focus_only_win = win;
+                        g_last_click_win = 0;
+                    } else {
                     btn = hit_title_btn(w, x, y);
                     if (btn != BTN_NONE) {
                         g_armed_win = win;
@@ -6578,6 +6662,25 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                         int midx = menu_strip_index_at(w, win, x, y);
                         menu_open_dropdown(win, midx);
                     } else if (win_fs_overlay_hit(w, x, y)) {
+                        int oth = win_fs_overlay_title_h(w);
+                        if (y >= 0 && y < oth && g_title_dblclick == UI_DBLCLICK_SHADE) {
+                            uint32_t now = mouse_event_ticks();
+                            int dx = x - g_last_title_x;
+                            int dy = y - g_last_title_y;
+                            if (dx < 0) dx = -dx;
+                            if (dy < 0) dy = -dy;
+                            if (g_last_title_win == win &&
+                                (now - g_last_title_tick) <= 30U &&
+                                dx <= 6 && dy <= 6) {
+                                g_last_title_win = 0;
+                                win_shade_internal(win, !w->shaded);
+                            } else {
+                                g_last_title_win = win;
+                                g_last_title_tick = now;
+                                g_last_title_x = x;
+                                g_last_title_y = y;
+                            }
+                        }
                         /* Overlay chrome consumes the click so content does not shift. */
                     } else if ((w->flags & UI_WF_MOVABLE) && hit_title(w, x, y)) {
                         uint32_t now = mouse_event_ticks();
@@ -6661,6 +6764,7 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                             }
                         }
                     }
+                    }
                 }
             } else {
                 kmemset(&ev, 0, sizeof(ev));
@@ -6672,7 +6776,10 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                 ev_push(&ev);
             }
         } else if (!(buttons & 1) && (g_last_buttons & 1)) {
-            if (g_armed_win) {
+            if (g_focus_only_win) {
+                /* Focus-only activation click: swallow the matching release. */
+                g_focus_only_win = 0;
+            } else if (g_armed_win) {
                 ui_win_t *w = win_get(g_armed_win);
                 int hit_btn = w ? hit_title_btn(w, x, y) : BTN_NONE;
                 int aw = g_armed_win;
@@ -6693,6 +6800,10 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
                     w->maximized = 0;
                     win_clamp_pos(w, g_drag_x, g_drag_y);
                     if (w->shaded) {
+                        if (w->fullscreen) {
+                            w->saved_x = w->x;
+                            w->saved_y = w->y;
+                        }
                         expose_screen_rect(&old_r);
                         redraw_title_only(dw);
                         post_redraw();
@@ -6764,6 +6875,18 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
         if ((buttons & UI_BTN_RIGHT) && !(g_last_buttons & UI_BTN_RIGHT)) {
             ui_win_t *rw = win_get(win);
             ui_win_menus_t *m = rw ? win_menus(rw) : NULL;
+            if (rw && !(rw->flags & UI_WF_NO_ACTIVATE) && g_active_win != win) {
+                int crit = find_critical_child(win);
+                raise_with_pair(win);
+                if (crit) {
+                    set_active_win(crit);
+                    flash_modal(crit);
+                } else {
+                    set_active_win(win);
+                }
+                g_last_buttons = buttons;
+                return;
+            }
             to_content_coords(win, x, y, &lx, &ly);
             if (m && m->ctx_n > 0) {
                 menu_open_context(win, x, y);
@@ -7085,6 +7208,7 @@ static void ui_drop_pid_windows(uint16_t pid)
         if (g_capture_win == win) g_capture_win = 0;
         if (g_implicit_cap == win) g_implicit_cap = 0;
         if (g_armed_win == win) { g_armed_win = 0; g_armed_btn = BTN_NONE; }
+        if (g_focus_only_win == win) g_focus_only_win = 0;
         if (g_flash_win == win) g_flash_win = 0;
         if (g_toast_win == win)
             toast_clear_state();
@@ -7732,11 +7856,33 @@ int ui_float_label_show(int cx, int bottom_y, const char *text)
     return 0;
 }
 
+static void toast_clip_text(char *dst, int cap, const char *src, int max_w)
+{
+    int n = 0;
+    if (!dst || cap <= 0)
+        return;
+    dst[0] = '\0';
+    if (!src || max_w <= 0)
+        return;
+    while (src[n] && n + 1 < cap) {
+        dst[n] = src[n];
+        dst[n + 1] = '\0';
+        if (gfx_measure_text(dst) > max_w) {
+            dst[n] = '\0';
+            break;
+        }
+        n++;
+    }
+}
+
 static void toast_paint_locked(void)
 {
     ui_win_t *w;
     gfx_rect_t c;
     int saved;
+    int th, bh, y0, close_reserve, title_w;
+    char tbuf[40];
+    char mbuf[56];
 
     if (g_toast_win <= 0)
         return;
@@ -7751,13 +7897,41 @@ static void toast_paint_locked(void)
     gfx_set_clip(&c);
     gfx_fill_rect(0, 0, c.w, c.h, GFX_PAT_WHITE);
     saved = gfx_get_font();
-    gfx_set_font(UI_FONT_HEADER);
-    gfx_draw_text(6, 4, g_toast_title[0] ? g_toast_title : "Notice", 0);
+
     gfx_set_font(UI_FONT_BODY);
-    gfx_draw_text(6, 20, g_toast_msg, 0);
+    th = gfx_font_height();
+    if (th < 8) th = 8;
+    bh = th;
+    y0 = (c.h - (th + 1 + bh)) / 2;
+    if (y0 < 1) y0 = 1;
+
+    close_reserve = (w->flags & UI_WF_CLOSE_BTN) ? 18 : 0;
+    title_w = c.w - 10 - close_reserve;
+    toast_clip_text(tbuf, (int)sizeof(tbuf),
+                    g_toast_title[0] ? g_toast_title : "Notice", title_w - 1);
+    {
+        gfx_text_req_t req;
+        kmemset(&req, 0, sizeof(req));
+        req.x = 5;
+        req.y = (int16_t)y0;
+        req.font_id = UI_FONT_BODY;
+        req.len = -1;
+        req.style = GFX_TEXT_BOLD;
+        req.text = tbuf;
+        gfx_draw_text_ex(&req);
+
+        toast_clip_text(mbuf, (int)sizeof(mbuf), g_toast_msg, c.w - 10);
+        req.x = 5;
+        req.y = (int16_t)(y0 + th + 1);
+        req.style = GFX_TEXT_NORMAL;
+        req.text = mbuf;
+        gfx_draw_text_ex(&req);
+    }
     gfx_set_font(saved);
     gfx_reset_clip();
     gfx_set_origin(0, 0);
+    if (w->flags & UI_WF_CLOSE_BTN)
+        draw_chrome_btn(w, g_toast_win, BTN_CLOSE);
     gfx_queue_present(w->x, w->y, w->w + 1, w->h + 1);
     gfx_flush_present();
     w->dirty_on = 0;
@@ -7792,8 +7966,8 @@ int ui_toast_ex(const ui_toast_desc_t *desc)
     ui_get_work_area(&wa);
     kmemset(&d, 0, sizeof(d));
     d.type = UI_WIN_TOAST;
-    d.w = 224;
-    d.h = 52;
+    d.w = 156;
+    d.h = 30;
     d.x = (int16_t)(wa.x + wa.w - d.w - 10);
     d.y = (int16_t)(wa.y + 10);
     win = ui_win_create(&d);

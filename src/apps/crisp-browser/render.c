@@ -1066,7 +1066,7 @@ void render_update_cursor(int mx, int my)
                 want = UI_CURSOR_HAND;
             } else {
                 im = render_hit_img(mx, my);
-                if (im >= 0 && (g_br.page->imgs[im].href[0] || g_br.page->imgs[im].url[0]))
+                if (im >= 0 && g_br.page->imgs[im].href[0])
                     want = UI_CURSOR_HAND;
             }
         }

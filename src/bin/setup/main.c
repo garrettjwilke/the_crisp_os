@@ -13,17 +13,9 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <crisp_tty.h>
+#include <crisp_xdg.h>
 
 #define USER_MAX 20
-
-static void write_text_file(const char *path, const char *content)
-{
-    FILE *fp = fopen(path, "w");
-    if (!fp)
-        return;
-    fputs(content, fp);
-    fclose(fp);
-}
 
 static int username_filter(int c)
 {
@@ -58,78 +50,11 @@ int main(int argc, char **argv)
     } while (user[0] == '\0');
 
     char home_dir[512];
-    char p[512];
     snprintf(home_dir, sizeof(home_dir), "/home/%s", user);
-
-    /* Create user home & XDG directory layout */
-    mkdir(home_dir, 0755);
-
-    snprintf(p, sizeof(p), "%s/.config", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/.local", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/.local/bin", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/.local/share", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/.cache", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/Documents", home_dir);
-    mkdir(p, 0755);
-
-    snprintf(p, sizeof(p), "%s/Downloads", home_dir);
-    mkdir(p, 0755);
-
-    /* Save username exclusively on the home disk */
-    char uline[32];
-    snprintf(uline, sizeof(uline), "%s\n", user);
-    write_text_file("/home/.crisp_user", uline);
-
-    /* Create starter XDG dotfiles */
-    snprintf(p, sizeof(p), "%s/.profile", home_dir);
-    write_text_file(p,
-        "# the crisp OS user profile (sourced on login)\n"
-        "# Uncomment to start in light mode:\n"
-        "# theme\n");
-
-    snprintf(p, sizeof(p), "%s/.bashrc", home_dir);
-    write_text_file(p,
-        "# the crisp OS shell config (~/.bashrc)\n"
-        "# Prompt escapes: \\u = username, \\w = directory, \\h = hostname\n"
-        "PS1='\\u:\\w$ '\n"
-        "\n"
-        "# Cursor style: underline (default) or block\n"
-        "CURSOR=underline\n"
-        "# CURSOR=block\n"
-        "\n"
-        "# Uncomment for light mode on startup:\n"
-        "# theme\n");
-
-    snprintf(p, sizeof(p), "%s/.config/mimeapps.list", home_dir);
-    write_text_file(p,
-        "# the crisp OS user MIME associations\n"
-        "[Default Applications]\n"
-        "text/plain=/bin/editor\n"
-        "text/x-shellscript=/bin/sh\n");
-
-    snprintf(p, sizeof(p), "%s/Documents/welcome.txt", home_dir);
-    write_text_file(p,
-        "Welcome to your home directory on the crisp OS!\n"
-        "\n"
-        "This disk (HD20_the_crisp_home.hda) is separate from the OS,\n"
-        "so you can rebuild the OS anytime without losing your files.\n"
-        "\n"
-        "XDG folders created for you:\n"
-        "  ~/.config/      app & desktop configs (mimeapps.list)\n"
-        "  ~/.local/bin/   your own commands (automatically in PATH)\n"
-        "  ~/.local/share/ app data\n"
-        "  ~/.cache/       cache files\n"
-        "  ~/.profile      login script\n");
+    if (crisp_setup_create_home(user, 0) != 0) {
+        puts("setup: could not create home directory.");
+        return 1;
+    }
 
     printf("\nCreated home directory: %s\n", home_dir);
     puts("Setup complete! Starting the crisp shell...\n");

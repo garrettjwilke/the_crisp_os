@@ -92,7 +92,8 @@ static bool load_home_user(char *user_out, size_t cap)
     return n > 0;
 }
 
-static void init_home_and_xdg(void)
+/* Returns true when /home is mounted but has no user yet (fresh install). */
+static bool init_home_and_xdg(void)
 {
     char user[32];
     bool has_home_mount = vfs_is_mounted("/home");
@@ -104,21 +105,26 @@ static void init_home_and_xdg(void)
         env_set("HOME", "/");
         if (arch_is_68020())
             env_set("PATH", "/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
+        else
+            env_set("PATH", "/bin:/apps/bin:/usr/bin:/mnt/bin");
         kputs("home:   NOT MOUNTED (attach HD20_the_crisp_home.hda on SCSI ID 2)\n");
-        return;
+        return false;
     }
 
     if (!has_user) {
-        /* Fresh home disk: run standalone /bin/setup CLI tool! */
-        char *argv[2] = { "/bin/setup", NULL };
-        proc_spawn("/bin/setup", 1, argv, true);
-        if (!load_home_user(user, sizeof(user))) {
-            kputs("home:   setup skipped; staying in /home\n");
-            env_set("HOME_MOUNTED", "1");
-            env_set("HOME", "/home");
-            vfs_chdir("/home");
-            return;
-        }
+        /* Fresh home disk: give the GUI setup app a temporary /home env. */
+        env_set("HOME_MOUNTED", "1");
+        env_set("USER", "");
+        env_set("HOME", "/home");
+        env_set("XDG_CONFIG_HOME", "/home/.config");
+        env_set("XDG_DATA_HOME", "/home/.local/share");
+        env_set("XDG_CACHE_HOME", "/home/.cache");
+        if (arch_is_68020())
+            env_set("PATH", "/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
+        else
+            env_set("PATH", "/bin:/apps/bin:/usr/bin:/mnt/bin");
+        vfs_chdir("/home");
+        return true;
     }
 
     char home[512], cfg[512], data[512], cache[512], path[512];
@@ -146,6 +152,7 @@ static void init_home_and_xdg(void)
     if (vfs_chdir(home) != 0)
         vfs_chdir("/home");
     kprintf("home:   user '%s' -> %s (XDG ready)\n", user, home);
+    return false;
 }
 
 static int cfg_line_value(const char *buf, const char *key, char *out, size_t cap)
@@ -356,8 +363,17 @@ void kmain(void)
     vfs_mkdir("/media");
     disk_automount_fixed();
 
-    /* Initialize user home directory & XDG env (runs /bin/setup on fresh home disk) */
-    init_home_and_xdg();
+    /* Initialize user home directory & XDG env. A fresh home disk gets the
+     * graphical first-boot username prompt before we continue to the session. */
+    if (init_home_and_xdg()) {
+        char *guargv[2] = { "/bin/crisp-setup", NULL };
+        int grc = proc_spawn("/bin/crisp-setup", 1, guargv, true);
+        if (grc < 0 || init_home_and_xdg()) {
+            char *clargv[2] = { "/bin/setup", NULL };
+            proc_spawn("/bin/setup", 1, clargv, true);
+            (void)init_home_and_xdg();
+        }
+    }
 
     /* Boot-time startup script */
     {

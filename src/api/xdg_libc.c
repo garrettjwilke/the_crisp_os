@@ -83,6 +83,117 @@ int crisp_xdg_bin(char *out, size_t cap)
     return 0;
 }
 
+int crisp_setup_normalize_username(const char *in, char *out, size_t cap)
+{
+    int n = 0;
+    if (!in || !out || cap < 2)
+        return -1;
+    while (*in && n < 20 && (size_t)n + 1 < cap) {
+        char c = *in++;
+        if (c == ' ')
+            c = '_';
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_')
+            out[n++] = c;
+    }
+    out[n] = '\0';
+    return n > 0 ? n : -1;
+}
+
+static void setup_write_file(const char *path, const char *content)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp)
+        return;
+    if (content)
+        fputs(content, fp);
+    fclose(fp);
+}
+
+int crisp_setup_create_home(const char *user, int start_desktop)
+{
+    char home_dir[512];
+    char p[512];
+    char uline[32];
+
+    if (!user || !user[0])
+        return -1;
+    snprintf(home_dir, sizeof(home_dir), "/home/%s", user);
+    if (mkdir(home_dir, 0755) != 0) {
+        struct stat st;
+        if (stat(home_dir, &st) != 0 || !S_ISDIR(st.st_mode))
+            return -1;
+    }
+
+    snprintf(p, sizeof(p), "%s/.config", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/.local", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/.local/bin", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/.local/share", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/.cache", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/Documents", home_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/Downloads", home_dir);
+    mkdir(p, 0755);
+
+    snprintf(uline, sizeof(uline), "%s\n", user);
+    setup_write_file("/home/.crisp_user", uline);
+
+    snprintf(p, sizeof(p), "%s/.profile", home_dir);
+    setup_write_file(p,
+        "# the crisp OS user profile (sourced on login)\n"
+        "# Uncomment to start in light mode:\n"
+        "# theme\n");
+
+    snprintf(p, sizeof(p), "%s/.bashrc", home_dir);
+    setup_write_file(p,
+        "# the crisp OS shell config (~/.bashrc)\n"
+        "# Prompt escapes: \\u = username, \\w = directory, \\h = hostname\n"
+        "PS1='\\u:\\w$ '\n"
+        "\n"
+        "# Cursor style: underline (default) or block\n"
+        "CURSOR=underline\n"
+        "# CURSOR=block\n"
+        "\n"
+        "# Uncomment for light mode on startup:\n"
+        "# theme\n");
+
+    snprintf(p, sizeof(p), "%s/.config/mimeapps.list", home_dir);
+    setup_write_file(p,
+        "# the crisp OS user MIME associations\n"
+        "[Default Applications]\n"
+        "text/plain=/bin/editor\n"
+        "text/x-shellscript=/bin/sh\n");
+
+    snprintf(p, sizeof(p), "%s/Documents/welcome.txt", home_dir);
+    setup_write_file(p,
+        "Welcome to your home directory on the crisp OS!\n"
+        "\n"
+        "This disk (HD20_the_crisp_home.hda) is separate from the OS,\n"
+        "so you can rebuild the OS anytime without losing your files.\n"
+        "\n"
+        "XDG folders created for you:\n"
+        "  ~/.config/      app & desktop configs (mimeapps.list)\n"
+        "  ~/.local/bin/   your own commands (automatically in PATH)\n"
+        "  ~/.local/share/ app data\n"
+        "  ~/.cache/       cache files\n"
+        "  ~/.profile      login script\n");
+
+    if (start_desktop) {
+        snprintf(p, sizeof(p), "%s/.config/desktop", home_dir);
+        mkdir(p, 0755);
+        snprintf(p, sizeof(p), "%s/.config/desktop/prefs", home_dir);
+        setup_write_file(p, "boot_desktop=1\n");
+    }
+    return 0;
+}
+
 static const char *ext_of(const char *path)
 {
     const char *dot = 0;

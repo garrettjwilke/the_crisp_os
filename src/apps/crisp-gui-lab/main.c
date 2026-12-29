@@ -740,8 +740,8 @@ static void draw_toast_window(void)
     }
 
     do {
-        gfx_draw_text(0, 0, "Toast notification");
-        gfx_draw_text(0, 16, "Close-only, auto-hides (4s)");
+        gfx_draw_text(5, 2, "Toast notification");
+        gfx_draw_text(5, 14, "Close-only, auto-hides (4s)");
     } while (ui_win_more_draw(g_wins[WT_TOAST]));
     ui_win_end_draw();
 }
@@ -1590,7 +1590,7 @@ static void open_test_window(int wt)
         break;
     case WT_TOAST:
         d.type = UI_WIN_TOAST;
-        d.w = 224; d.h = 56;
+        d.w = 156; d.h = 30;
         d.x = (int16_t)(wa.x + wa.w - d.w - 10);
         d.y = (int16_t)(wa.y + 10);
         break;

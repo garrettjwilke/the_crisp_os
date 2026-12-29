@@ -490,7 +490,7 @@ $(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/bin/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota,$*),32768,$(if $(filter crisp-desktop crisp-files crisp-settings crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),16384,8192))
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota,$*),32768,$(if $(filter crisp-desktop crisp-files crisp-settings crisp-setup crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),16384,8192))
 
 # ---- Optional / Apps Disk binaries (src/apps/<name>/ -> HD10:/apps/bin) ----
 

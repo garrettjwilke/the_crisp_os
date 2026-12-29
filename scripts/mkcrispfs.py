@@ -332,7 +332,7 @@ def main():
                 record_ota(f'/bin/{name}', raw_bin)
                 if len(raw_bin) >= 32 and raw_bin[:4] == b'CRX1':
                     flags = struct.unpack_from('>I', raw_bin, 28)[0]
-                    if flags == 1:
+                    if flags == 1 and name != 'crisp-setup':
                         gui_apps.append(f'{name} /bin/{name}\n')
     if gui_apps:
         fs.add_file(etc, 'gui_apps', ''.join(gui_apps))

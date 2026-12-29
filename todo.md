@@ -1,20 +1,20 @@
 bugs found in current implementation or new things we need:
 - [x] some windows need the ability to not be able to be resized...
 - [x] need padding for settings window
-- [ ] connecting to wifi on actual hardware requires disconnect then connect and it works
-- [ ] remove "reconnect" from wifi settings
-- [ ] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
+- [x] clicking inside of an inactive window should not activate any UI in that app, it should only focus the window...this prevents unwanted clicks
+- [x] connecting to wifi on actual hardware requires disconnect then connect and it works
+- [x] remove "reconnect" from wifi settings
+- [x] on a fresh install, the cli asks for a username...but we launch GUI first now...we need a GUI username input
 - [x] the corner panel thing is bad UX...it covers up apps in use...need to find a better way
-- [ ] all apps does not have a scrollbar, so we cannot view all apps
-- [ ] ota is broken
-- [ ] notificatins need a close button
-- [ ] notifications need to be smaller
-- [ ] browser should not open images in new windows...
-- [ ] fullscreen apps should be able to be window shaded...after window shading a full screen app, the title bar should be drawn with the size and position as if the window was not full screen...then unshading the window should bring it back up to fullscreen again
+- [x] all apps does not have a scrollbar, so we cannot view all apps
+- [x] ota is broken
+- [x] notificatins need a close button
+- [x] notifications need to be smaller
+- [x] browser should not open images in new windows...
+- [x] fullscreen apps should be able to be window shaded...after window shading a full screen app, the title bar should be drawn with the size and position as if the window was not full screen...then unshading the window should bring it back up to fullscreen again
 
 
 new stuff needed:
-- [ ] a way for the agent to move mouse and click things with commands
 - [x] mouse driver...need right click and scroll wheel...wombat has both
 - [ ] boot loader
 - [ ] os and app upgrade process...needs a repo

@@ -65,6 +65,8 @@ static int catalog_add_dir(const char *dir, crisp_app_ent_t *out, int max, int n
         char path[512];
         if (ent->d_name[0] == '.')
             continue;
+        if (strcmp(ent->d_name, "crisp-setup") == 0)
+            continue;
         if (S_ISDIR(ent->d_mode))
             continue;
         snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
@@ -121,6 +123,8 @@ static __attribute__((noinline)) int catalog_load_index(const char *idx_path, cr
         if (!sp || sp == p || !sp[1])
             continue;
         *sp = '\0';
+        if (strcmp(p, "crisp-setup") == 0)
+            continue;
         if (catalog_has(out, n, p))
             continue;
         strncpy(out[n].name, p, CRISP_APP_NAME - 1);

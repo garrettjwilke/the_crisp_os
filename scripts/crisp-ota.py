@@ -37,6 +37,7 @@ CMD_PUT_FILE = 0x04
 CMD_FLASH_BOOT = 0x05
 CMD_REBOOT = 0x06
 CMD_GET_FILE = 0x07
+CMD_DELETE = 0x08
 
 OTA_MANIFEST_PATH = "/etc/ota.manifest"
 
@@ -282,7 +283,7 @@ class OtaClient:
             raise OtaError(st, f"CMD_STOP_APP({app_name})")
         return killed
 
-    def put_file(self, remote_path, data, gui_app=False, progress_label=None):
+    def put_file(self, remote_path, data, gui_app=False, progress_label=None, verify=True):
         path_b = remote_path.encode("ascii")
         payload = struct.pack(">H", len(path_b)) + path_b + data
         crc = crc32_bytes(data)
@@ -292,6 +293,14 @@ class OtaClient:
         )
         if st != ST_OK:
             raise OtaError(st, f"CMD_PUT_FILE({remote_path}, got={rarg1:#x}, want={crc:#x})")
+        if verify:
+            remote = self.stat_crc(remote_path)
+            if remote != (len(data), crc):
+                raise OtaError(
+                    ST_BAD_CRC,
+                    f"post-write verify failed for {remote_path}: "
+                    f"target={remote}, expected=({len(data)}, 0x{crc:08x})",
+                )
         return crc
 
     def flash_boot(self, image_bytes, reboot=True):
@@ -311,6 +320,12 @@ class OtaClient:
         if st != ST_OK:
             raise OtaError(st, f"CMD_FLASH_BOOT(got={rarg1:#x}, want={crc:#x})")
         return crc
+
+    def delete_file(self, remote_path):
+        st, removed, _ = self._request(CMD_DELETE, remote_path.encode("ascii"))
+        if st != ST_OK:
+            raise OtaError(st, f"CMD_DELETE({remote_path})")
+        return bool(removed)
 
     def reboot(self):
         st, _, _ = self._request(CMD_REBOOT)
@@ -380,13 +395,24 @@ def trim_boot_image(image_bytes):
     return image_bytes
 
 
+def resolve_app_dest(name, args):
+    if args.dest is not None:
+        return args.dest.rstrip("/") or "/bin"
+    for obj in ("obj_68000", "obj_68020"):
+        for sub in ("apps_bin",):
+            if os.path.isfile(os.path.join(REPO_ROOT, "build", obj, sub, name)):
+                return "/apps/bin"
+    if os.path.isdir(os.path.join(REPO_ROOT, "src", "apps", name)):
+        return "/apps/bin"
+    return "/bin"
+
+
 def cmd_app(args):
+    dest_dir = resolve_app_dest(args.name, args)
     if args.build:
-        dest_dir = args.dest.rstrip("/") or "/bin"
         run_make("apps" if dest_dir.startswith("/apps") else "os")
 
     name = args.name
-    dest_dir = args.dest.rstrip("/") or "/bin"
     uploads = []
 
     if args.bin:
@@ -435,6 +461,8 @@ def cmd_app(args):
                 f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x}, "
                 f"{(len(data) / 1024.0) / dt:.1f} KB/s){' [GUI]' if gui else ''}"
             )
+        cleanup_shadow_apps(cli, manifest if manifest is not None else {})
+        push_canonical_gui_apps(cli, manifest)
         if manifest is not None:
             cli.save_manifest(manifest)
     print(f"Done: '{name}' updated in {time.monotonic() - t_total:.2f}s.")
@@ -459,6 +487,81 @@ def walk_local_files(local_root, remote_root, app_from_basename=False):
     return files
 
 
+def build_gui_apps_index():
+    """Regenerate the canonical base /etc/gui_apps index from local base binaries."""
+    lines = []
+    bin68k = os.path.join(REPO_ROOT, "build", "obj_68000", "bin")
+    if os.path.isdir(bin68k):
+        for name in sorted(os.listdir(bin68k)):
+            if name == "crisp-setup":
+                continue
+            full = os.path.join(bin68k, name)
+            if not os.path.isfile(full):
+                continue
+            data = open(full, "rb").read(32)
+            if len(data) >= 32 and data[:4] == b"CRX1":
+                flags = struct.unpack_from(">I", data, 28)[0]
+                if flags == 1:
+                    lines.append(f"{name} /bin/{name}\n")
+    out = os.path.join(REPO_ROOT, "build", "ota_gui_apps.txt")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="ascii") as f:
+        f.write("".join(lines))
+    return out
+
+
+def local_app_names():
+    names = set()
+    for obj in ("obj_68000", "obj_68020"):
+        d = os.path.join(REPO_ROOT, "build", obj, "apps_bin")
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if os.path.isfile(os.path.join(d, fn)):
+                names.add(fn)
+    return names
+
+
+def local_base_names():
+    names = set()
+    for obj in ("obj_68000", "obj_68020"):
+        d = os.path.join(REPO_ROOT, "build", obj, "bin")
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if os.path.isfile(os.path.join(d, fn)):
+                names.add(fn)
+    return names
+
+
+def push_canonical_gui_apps(cli, manifest):
+    """Restore /etc/gui_apps to the clean base-OS index so stale app shadow
+    paths (e.g. crisp-browser -> /bin/crisp-browser) cannot hide /apps/bin."""
+    path = build_gui_apps_index()
+    data = open(path, "rb").read()
+    crc = cli.put_file("/etc/gui_apps", data)
+    if manifest is not None:
+        manifest["/etc/gui_apps"] = (len(data), crc)
+
+
+def cleanup_shadow_apps(cli, new_manifest):
+    """Remove app-disk binaries that an older OTA mistakenly installed under
+    /bin on the OS rootfs. Those shadow the real /apps/bin copies and fill the
+    small rootfs over time. Also prune their stale rootfs help pages."""
+    base = local_base_names()
+    apps = sorted(n for n in local_app_names() if n not in base)
+    removed = 0
+    for name in apps:
+        for path in (f"/bin/{name}", f"/bin020/{name}", f"/etc/help/{name}.md"):
+            if cli.delete_file(path):
+                print(f"  Removed stale shadow copy {path}")
+                removed += 1
+            new_manifest.pop(path, None)
+    if removed:
+        print(f"  Cleaned {removed} stale rootfs shadow file(s).")
+    return removed
+
+
 def collect_os_files():
     """Return list of (remote_path, local_path, app_name_or_None) for /bin, /bin020, /etc/help."""
     files = []
@@ -466,6 +569,7 @@ def collect_os_files():
         os.path.join(REPO_ROOT, "build", "obj_68000", "bin"), "/bin", True))
     files.extend(walk_local_files(
         os.path.join(REPO_ROOT, "build", "obj_68020", "bin"), "/bin020", True))
+    files.append(("/etc/gui_apps", build_gui_apps_index(), None))
 
     seen_help = set()
     docs_help = os.path.join(REPO_ROOT, "docs", "help")
@@ -585,11 +689,11 @@ def apps_disk_mounted(cli):
     return False
 
 
-def diff_files(cli, files, manifest, new_manifest, label):
-    """Compare local files to the target manifest or live CRCs. Return changed uploads."""
+def diff_files(cli, files, manifest, new_manifest, label, fast=False):
+    """Compare local files to live CRCs on the target (or trust a matching manifest with --fast)."""
     changed = []
     t_diff = time.monotonic()
-    if manifest is not None:
+    if fast and manifest is not None:
         for remote_path, local_path, app_name in files:
             data = open(local_path, "rb").read()
             local_crc = crc32_bytes(data)
@@ -599,10 +703,10 @@ def diff_files(cli, files, manifest, new_manifest, label):
             changed.append((remote_path, data, app_name))
         print(
             f"  Checked {len(files)} {label} files via manifest in "
-            f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
+            f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed; --fast skipped live verify)."
         )
     else:
-        print(f"  No manifest on target yet; scanning {len(files)} {label} files...")
+        print(f"  Verifying {len(files)} {label} files on target (size + CRC32)...")
         for remote_path, local_path, app_name in files:
             data = open(local_path, "rb").read()
             local_crc = crc32_bytes(data)
@@ -612,7 +716,7 @@ def diff_files(cli, files, manifest, new_manifest, label):
                 continue
             changed.append((remote_path, data, app_name))
         print(
-            f"  Scanned {len(files)} {label} files in "
+            f"  Verified {len(files)} {label} files in "
             f"{time.monotonic() - t_diff:.2f}s ({len(changed)} changed)."
         )
     return changed
@@ -653,8 +757,9 @@ def cmd_apps(args):
         require_apps_disk(cli, files)
         manifest = cli.load_manifest()
         new_manifest = dict(manifest) if manifest is not None else {}
-        changed = diff_files(cli, files, manifest, new_manifest, "apps")
+        changed = diff_files(cli, files, manifest, new_manifest, "apps", fast=args.fast)
         upload_changed(cli, changed, "apps")
+        cleanup_shadow_apps(cli, new_manifest)
         if new_manifest != manifest:
             cli.save_manifest(new_manifest)
     print(f"Done: apps disk updated in {time.monotonic() - t_total:.2f}s.")
@@ -692,14 +797,15 @@ def cmd_os(args):
             apps_files = collect_apps_files()
             require_apps_disk(cli, apps_files)
             print("  Updating apps disk first...")
-            changed = diff_files(cli, apps_files, manifest, new_manifest, "apps")
+            changed = diff_files(cli, apps_files, manifest, new_manifest, "apps", fast=args.fast)
             upload_changed(cli, changed, "apps")
 
         if not args.kernel_only:
             files = collect_os_files()
             print("  Updating OS rootfs...")
-            changed = diff_files(cli, files, manifest, new_manifest, "rootfs")
+            changed = diff_files(cli, files, manifest, new_manifest, "rootfs", fast=args.fast)
             upload_changed(cli, changed, "rootfs")
+            cleanup_shadow_apps(cli, new_manifest)
 
         boot_entry = (len(full_boot_bytes), full_boot_crc)
         need_boot = (
@@ -710,22 +816,23 @@ def cmd_os(args):
         )
 
         if need_boot:
-            new_manifest["/dev/boot"] = boot_entry
-            if new_manifest:
-                cli.save_manifest(new_manifest)
             saved_kb = (len(full_boot_bytes) - len(boot_bytes)) // 1024
             print(
                 f"  Flashing OS boot image ({len(boot_bytes) // 1024} KB"
                 f"{f', trimmed {saved_kb} KB trailing zeros' if saved_kb > 0 else ''})..."
             )
             t0 = time.monotonic()
-            crc = cli.flash_boot(boot_bytes, reboot=not args.no_reboot)
+            crc = cli.flash_boot(boot_bytes, reboot=False)
             dt = max(time.monotonic() - t0, 1e-3)
             print(
                 f"  Boot image verified & flashed (CRC {crc:08x}, {dt:.1f}s, "
                 f"{(len(boot_bytes) / 1024.0) / dt:.1f} KB/s)."
             )
+            new_manifest["/dev/boot"] = boot_entry
+            if new_manifest != manifest:
+                cli.save_manifest(new_manifest)
             if not args.no_reboot:
+                cli.reboot()
                 print(f"  Macintosh is rebooting into the updated OS! (total {time.monotonic() - t_total:.1f}s)")
         else:
             if new_manifest != manifest:
@@ -751,6 +858,8 @@ def build_parser():
     )
     ap.add_argument("--host", default=None, help="Mac IP address (auto-discovers if omitted)")
     ap.add_argument("--port", type=int, default=OTA_PORT, help=f"OTA port (default {OTA_PORT})")
+    ap.add_argument("--fast", action="store_true",
+                    help="Trust a matching /etc/ota.manifest instead of live-verifying every target file")
 
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -764,7 +873,8 @@ def build_parser():
     p_app = sub.add_parser("app", help="Install or update an app (stops running instance first)")
     p_app.add_argument("name", help="App name (e.g. crisp-terminal, net, mytool)")
     p_app.add_argument("--bin", default=None, help="Custom binary file path to upload")
-    p_app.add_argument("--dest", default="/bin", help="Destination directory on Mac (default /bin)")
+    p_app.add_argument("--dest", default=None,
+                       help="Destination directory on Mac (default: auto /apps/bin for app-disk apps, else /bin)")
     p_app.add_argument("--build", action="store_true", help="Run 'make os' or 'make apps' before uploading")
     p_app.add_argument("--no-68020", action="store_true", help="Skip /bin020/<name> upload")
     p_app.add_argument("--no-help", action="store_true", help="Skip /etc/help/<name>.md upload")

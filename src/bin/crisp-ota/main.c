@@ -27,6 +27,7 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 #define CMD_FLASH_BOOT      0x05
 #define CMD_REBOOT          0x06
 #define CMD_GET_FILE        0x07
+#define CMD_DELETE          0x08
 
 #define ST_OK               0
 #define ST_ENOENT           1
@@ -477,13 +478,44 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
         return send_resp(cfd, ST_BAD_CRC, crc, NULL, 0);
     }
 
-    if (rename(tmp_path, path) != 0) {
-        unlink(path);
-        if (rename(tmp_path, path) != 0) {
+    /* Read the staged file back from disk before replacing the live file.
+     * This catches SCSI/SD write corruption instead of trusting the socket
+     * CRC alone; a bad update leaves the old working binary untouched. */
+    {
+        int vfd = open(tmp_path, O_RDONLY);
+        uint32_t vcrc = 0;
+        uint32_t vtotal = 0;
+        if (vfd < 0) {
             unlink(tmp_path);
-            printf("  ERROR: rename('%s' -> '%s') failed\n", tmp_path, path);
+            printf("  ERROR: cannot reopen '%s' for verification\n", tmp_path);
             return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
         }
+        for (;;) {
+            int r = read(vfd, g_io_buf, OTA_CHUNK_SZ);
+            if (r < 0) {
+                close(vfd);
+                unlink(tmp_path);
+                printf("  ERROR: read-back failed for '%s'\n", tmp_path);
+                return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
+            }
+            if (r == 0)
+                break;
+            vcrc = crc32_update(vcrc, g_io_buf, (uint32_t)r);
+            vtotal += (uint32_t)r;
+        }
+        close(vfd);
+        if (vtotal != data_len || vcrc != expected_crc) {
+            unlink(tmp_path);
+            printf("  ERROR: read-back verify failed for %s (%lu bytes, %08lx)\n",
+                   path, (unsigned long)vtotal, (unsigned long)vcrc);
+            return send_resp(cfd, ST_BAD_CRC, vcrc, NULL, 0);
+        }
+    }
+
+    if (rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        printf("  ERROR: rename('%s' -> '%s') failed\n", tmp_path, path);
+        return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
     }
 
     if (flags & PUT_FLAG_GUI_APP)
@@ -657,6 +689,29 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
     return 0;
 }
 
+static int handle_cmd_delete(int cfd, uint32_t len)
+{
+    if (len == 0 || len > OTA_MAX_PATH) {
+        tcp_drain(cfd, len);
+        return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+    }
+    char path[OTA_MAX_PATH + 1];
+    if (tcp_recv_exact(cfd, path, len) != 0)
+        return -1;
+    path[len] = '\0';
+    if (path[0] != '/')
+        return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return send_resp(cfd, ST_OK, 0, NULL, 0);
+    if (unlink(path) != 0) {
+        printf("  ERROR: delete '%s' failed\n", path);
+        return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
+    }
+    printf("  removed stale %s\n", path);
+    return send_resp(cfd, ST_OK, 1, NULL, 0);
+}
+
 static void handle_tcp_session(int cfd)
 {
     uint8_t hdr[OTA_HDR_LEN];
@@ -701,6 +756,9 @@ static void handle_tcp_session(int cfd)
             break;
         case CMD_GET_FILE:
             rc = handle_cmd_get_file(cfd, len);
+            break;
+        case CMD_DELETE:
+            rc = handle_cmd_delete(cfd, len);
             break;
         default:
             if (len > 0) tcp_drain(cfd, len);
