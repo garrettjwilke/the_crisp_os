@@ -260,7 +260,7 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--blocks', type=int, default=8192, help='Total 512B blocks (default 8192 = 4 MB)')
     ap.add_argument('--inodes', type=int, default=512, help='Total inodes (default 512)')
-    ap.add_argument('--bin-dir', default=None, help='Directory of compiled 68000 CRX1 binaries to install in /bin')
+    ap.add_argument('--bin-dir', action='append', default=None, help='Directory of compiled 68000 CRX1 binaries to install in /bin (repeatable)')
     ap.add_argument('--bin020-dir', default=None, help='Optional directory of 68020 CRX1 binaries to install in /bin020')
     ap.add_argument('--help-dir', default=None, help='Directory of builtin help-thingy .md pages (docs/help)')
     ap.add_argument('--apps-dir', default=None, help='Directory of app folders (src/apps) containing help.md')
@@ -321,14 +321,20 @@ def main():
         include_bins = set(x.strip() for x in a.include_bins.split(',') if x.strip())
 
     gui_apps = []
-    if a.bin_dir and os.path.isdir(a.bin_dir):
-        for name in sorted(os.listdir(a.bin_dir)):
+    installed_bins = set()
+    for bdir in a.bin_dir or []:
+        if not bdir or not os.path.isdir(bdir):
+            continue
+        for name in sorted(os.listdir(bdir)):
             if include_bins is not None and name not in include_bins:
                 continue
-            full = os.path.join(a.bin_dir, name)
+            if name in installed_bins:
+                continue
+            full = os.path.join(bdir, name)
             if os.path.isfile(full):
                 raw_bin = open(full, 'rb').read()
                 fs.add_file(bin_dir, name, raw_bin)
+                installed_bins.add(name)
                 record_ota(f'/bin/{name}', raw_bin)
                 if len(raw_bin) >= 32 and raw_bin[:4] == b'CRX1':
                     flags = struct.unpack_from('>I', raw_bin, 28)[0]
@@ -371,7 +377,9 @@ def main():
         for app_name in sorted(os.listdir(a.ports_dir)):
             hpath = os.path.join(a.ports_dir, app_name, 'help.md')
             fname = f'{app_name}.md'
-            built = (not a.bin_dir) or os.path.isfile(os.path.join(a.bin_dir, app_name))
+            built = (not a.bin_dir) or any(
+                os.path.isfile(os.path.join(bdir, app_name))
+                for bdir in a.bin_dir if bdir)
             if os.path.isfile(hpath) and fname not in installed_help and built:
                 raw_h = open(hpath, 'rb').read()
                 fs.add_file(help_dir, fname, raw_h)
@@ -452,6 +460,8 @@ def main():
                     '/bin/crisp-terminal\n'
                     '/bin/crisp-files\n'
                     '/bin/crisp-text-edit\n'
+                    '/bin/crisp-settings\n'
+                    '/bin/crisp-browser\n'
                     '/bin/crisp-monitor\n'
                     f'/home/{uname}/Documents\n')
         ulocal = fs.mkdir(uhome, '.local')

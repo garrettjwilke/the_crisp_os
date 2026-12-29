@@ -232,7 +232,11 @@ os: check-toolchain
 	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda
 
 # Build a self-contained single 800K bootable floppy (68000 kernel + RAM disk with desktop & core tools).
-FLOPPY_BINS := crisp-desktop,crisp-terminal,crisp-files,crisp-text-edit,crisp-monitor,sh,edit,ls,cat,cp,mv,rm,mkdir,rmdir,touch,pwd,echo,clear,head,tail,grep,wc,stat,chmod,ln,ps,kill,free,df,uname,date,mount,umount,reboot,poweroff
+FLOPPY_APP_BINS :=
+ifneq ($(wildcard ports/nugsurf/src/html.c),)
+FLOPPY_APP_BINS := crisp-browser
+endif
+FLOPPY_BINS := crisp-desktop,crisp-terminal,crisp-files,crisp-text-edit,crisp-settings,crisp-monitor,$(FLOPPY_APP_BINS),sh,edit,ls,cat,cp,mv,rm,mkdir,rmdir,touch,pwd,echo,clear,head,tail,grep,wc,stat,chmod,ln,ps,kill,free,df,uname,date,mount,umount,reboot,poweroff
 FLOPPY_ROOTFS := $(BUILD)/floppy_rootfs.crispfs
 FLOPPY_DSK := $(BUILD)/the_crisp_floppy.dsk
 
@@ -241,13 +245,15 @@ floppy: check-toolchain
 	@$(MAKE) DEBUG=0 $(FLOPPY_DSK)
 
 $(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
-                  $(patsubst %,$(BUILD)/obj_68000/bin/%,$(BASE_NAMES)) | $(BUILD)
+                  $(patsubst %,$(BUILD)/obj_68000/bin/%,$(BASE_NAMES)) \
+                  $(patsubst %,$(BUILD)/obj_68000/apps_bin/%,$(FLOPPY_APP_BINS)) | $(BUILD)
 	python3 scripts/mkcrispfs.py \
 		--out $(FLOPPY_ROOTFS) \
 		--label "$(ROOT_LABEL)" \
-		--blocks 1280 \
+		--blocks 1920 \
 		--inodes 128 \
 		--bin-dir $(BUILD)/obj_68000/bin \
+		--bin-dir $(BUILD)/obj_68000/apps_bin \
 		--include-bins "$(FLOPPY_BINS)" \
 		--no-ota \
 		--seed-home crisp
