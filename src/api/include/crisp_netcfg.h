@@ -16,9 +16,11 @@ typedef struct {
 
 typedef void (*crisp_netcfg_progress_fn)(const char *msg);
 typedef void (*crisp_netcfg_yield_fn)(void);
+typedef int  (*crisp_netcfg_cancel_fn)(void);
 
 void crisp_netcfg_set_progress(crisp_netcfg_progress_fn fn);
 void crisp_netcfg_set_yield(crisp_netcfg_yield_fn fn);
+void crisp_netcfg_set_cancel(crisp_netcfg_cancel_fn fn);
 
 void crisp_netcfg_ensure(void);
 int  crisp_netcfg_get_auto(void);
@@ -36,6 +38,8 @@ int  crisp_netcfg_find(const crisp_netcfg_net_t *nets, int nnets, const char *ss
 int  crisp_netcfg_add(crisp_netcfg_net_t *nets, int *nnets, int *active,
                       const char *ssid, const char *key);
 
+int  crisp_netcfg_wifi_ready(void);
+int  crisp_netcfg_wifi_associated(const sys_wifi_ap_t *w);
 int  crisp_netcfg_connected(sys_netif_info_t *inf);
 void crisp_netcfg_status_line(char *out, int cap);
 int  crisp_netcfg_bring_up(void);

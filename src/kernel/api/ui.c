@@ -323,6 +323,8 @@ static int        g_busy_box_shown;
 static int        g_busy_snap_owned;
 static uint32_t   g_busy_painted; /* windows drawn over the busy snapshot */
 static gfx_rect_t g_busy_box_rect;
+static gfx_rect_t g_busy_cancel_rect;
+static int        g_busy_cancel;
 static char       g_busy_msg[64];
 static uint16_t   g_launch_wait_pid;
 static volatile uint8_t g_launch_wait_phase;
@@ -4434,6 +4436,7 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     gfx_font_info_t fi;
     int font_id = ui_theme_font_chrome();
     int tw, fh, bw, bh, bx, by;
+    int cancelable = (g_busy_flags & UI_BUSY_CANCELABLE) != 0;
     int dimmed_now = 0;
 
     if (!msg || !msg[0] || !fb || !fb->width || !fb->height)
@@ -4451,13 +4454,13 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     fh = (gfx_font_info(font_id, &fi) == 0 && fi.height > 0) ? (int)fi.height : 12;
 
     bw = tw + 40;
-    if (bw < 180)
-        bw = 180;
+    if (bw < (cancelable ? 200 : 180))
+        bw = cancelable ? 200 : 180;
     if (is_update && g_busy_box_shown && bw < g_busy_box_rect.w - 2)
         bw = g_busy_box_rect.w - 2;
     if (bw > (int)fb->width - 32)
         bw = (int)fb->width - 32;
-    bh = fh + 26;
+    bh = cancelable ? (fh + 46) : (fh + 26);
     bx = ((int)fb->width - bw) / 2;
     by = ((int)fb->height - bh) / 2;
 
@@ -4481,8 +4484,19 @@ static void busy_draw_box_locked(uint16_t snap_pid, const char *msg, int want_di
     gfx_box(bx, by, bw, bh, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
 
     req.x = (int16_t)(bx + (bw - tw) / 2);
-    req.y = (int16_t)(by + (bh - fh) / 2);
+    req.y = (int16_t)(cancelable ? (by + 8) : (by + (bh - fh) / 2));
     gfx_draw_text_ex(&req);
+
+    if (cancelable) {
+        g_busy_cancel_rect.x = (int16_t)(bx + (bw - 68) / 2);
+        g_busy_cancel_rect.y = (int16_t)(by + 8 + fh + 6);
+        g_busy_cancel_rect.w = 68;
+        g_busy_cancel_rect.h = 16;
+        ui_draw_button(&g_busy_cancel_rect, "Cancel", 0);
+    } else {
+        g_busy_cancel_rect.x = g_busy_cancel_rect.y = 0;
+        g_busy_cancel_rect.w = g_busy_cancel_rect.h = 0;
+    }
 
     g_busy_box_rect.x = (int16_t)bx;
     g_busy_box_rect.y = (int16_t)by;
@@ -4567,6 +4581,9 @@ int ui_busy_begin(const char *msg, uint32_t flags)
         g_busy_pid = cur->pid;
         g_busy_flags = flags;
         g_busy_depth = 1;
+        g_busy_cancel = 0;
+        g_busy_cancel_rect.x = g_busy_cancel_rect.y = 0;
+        g_busy_cancel_rect.w = g_busy_cancel_rect.h = 0;
         g_auto_busy_ticks = 0;
         if (g_auto_busy) {
             g_auto_busy = 0;
@@ -4606,6 +4623,15 @@ int ui_busy_update(const char *msg)
     return 0;
 }
 
+int ui_busy_cancelled(void)
+{
+    proc_t *cur = proc_current();
+
+    if (!g_active || !cur || g_busy_depth <= 0 || g_busy_pid != cur->pid)
+        return 0;
+    return g_busy_cancel ? 1 : 0;
+}
+
 int ui_busy_end(void)
 {
     proc_t *cur = proc_current();
@@ -4618,6 +4644,9 @@ int ui_busy_end(void)
     if (g_busy_depth == 0) {
         g_busy_pid = 0;
         g_busy_flags = 0;
+        g_busy_cancel = 0;
+        g_busy_cancel_rect.x = g_busy_cancel_rect.y = 0;
+        g_busy_cancel_rect.w = g_busy_cancel_rect.h = 0;
         g_busy_msg[0] = '\0';
         if (g_launch_wait_phase == 0)
             busy_hide_box_locked();
@@ -5283,8 +5312,14 @@ void ui_post_key(uint16_t key)
     note_input();
     if (deliver_to_blank(key, 0))
         return;
-    if (ui_is_busy_blocking())
+    if (ui_is_busy_blocking()) {
+        proc_t *cur = proc_current();
+        if (g_busy_depth > 0 && cur && g_busy_pid == cur->pid &&
+            (g_busy_flags & UI_BUSY_CANCELABLE) &&
+            (key == UI_KEY_ESC || key == 27))
+            g_busy_cancel = 1;
         return;
+    }
 
     /* Global hotkeys run before menu accelerators and widget keys. */
     {
@@ -6260,6 +6295,13 @@ void ui_on_mouse(int16_t x, int16_t y, uint16_t buttons, int moved, int btn_chan
     if (moved || btn_changed)
         note_input();
     if (ui_is_busy_blocking()) {
+        if (btn_changed && (buttons & 1) && g_busy_depth > 0 &&
+            (g_busy_flags & UI_BUSY_CANCELABLE) && g_busy_box_shown &&
+            g_busy_cancel_rect.w > 0 && x >= g_busy_cancel_rect.x &&
+            x < g_busy_cancel_rect.x + g_busy_cancel_rect.w &&
+            y >= g_busy_cancel_rect.y &&
+            y < g_busy_cancel_rect.y + g_busy_cancel_rect.h)
+            g_busy_cancel = 1;
         if (btn_changed)
             g_last_buttons = buttons;
         return;

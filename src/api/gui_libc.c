@@ -999,6 +999,11 @@ int ui_busy_end(void)
     return (int)api_call0(API_UI_BUSY_END);
 }
 
+int ui_busy_cancelled(void)
+{
+    return (int)api_call0(API_UI_BUSY_CANCELLED);
+}
+
 const gfx_icon_set_t *ui_app_icon(const char *name)
 {
     return (const gfx_icon_set_t *)(uintptr_t)api_call1(API_UI_APP_ICON,

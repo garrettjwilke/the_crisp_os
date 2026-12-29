@@ -40,6 +40,20 @@ static struct netif g_lwip_if;
 static int          g_stack_ready;
 static uint32_t     g_dns_saved;
 
+/* Wait before probing BlueSCSI Wi-Fi capability: on a cold power-on the
+ * BlueSCSI firmware may still be associating from bluescsi.ini, and any SCSI
+ * command to its network ID during the CYW43 handshake disrupts association. */
+#define NET_WIFI_PROBE_DELAY_TICKS 300U /* ~5 s */
+
+static void net_wifi_probe_if_ready(void)
+{
+    if (!g_hw.present || g_hw.wifi_known)
+        return;
+    if (via_get_ticks() < NET_WIFI_PROBE_DELAY_TICKS)
+        return;
+    daynaport_wifi_probe();
+}
+
 uint32_t sys_now(void)
 {
     return via_get_ticks() * 17U; /* ~60 Hz -> milliseconds */
@@ -166,10 +180,12 @@ int32_t sys_netinfo(sys_netif_info_t *out)
     kmemset(out, 0, sizeof(*out));
     if (!g_hw.present)
         return 0;
+    net_wifi_probe_if_ready();
     out->present = 1;
     out->up = g_hw.link_up ? 1 : 0;
     out->link = g_hw.link_up ? 1 : 0;
     out->wifi = g_hw.wifi ? 1 : 0;
+    out->wifi_known = g_hw.wifi_known ? 1 : 0;
     out->scsi_id = g_hw.scsi_id;
     kmemcpy(out->mac, g_hw.mac, 6);
     kstrncpy(out->name, g_hw.name, sizeof(out->name) - 1);
@@ -326,6 +342,9 @@ int32_t sys_netdns(const char *name, uint32_t *ip_out)
 
 int32_t sys_wifi_scan(sys_wifi_ap_t *out, uint32_t max)
 {
+    net_wifi_probe_if_ready();
+    if (!out || !g_hw.wifi_known || !g_hw.wifi)
+        return -1;
     dayna_wifi_ap_t tmp[DAYNA_WIFI_SCAN_MAX];
     int n = daynaport_wifi_scan(tmp, (int)((max < DAYNA_WIFI_SCAN_MAX) ? max : DAYNA_WIFI_SCAN_MAX));
     if (n < 0)
@@ -333,6 +352,7 @@ int32_t sys_wifi_scan(sys_wifi_ap_t *out, uint32_t max)
     for (int i = 0; i < n; i++) {
         kmemset(&out[i], 0, sizeof(out[i]));
         kstrncpy(out[i].ssid, tmp[i].ssid, sizeof(out[i].ssid) - 1);
+        kmemcpy(out[i].bssid, tmp[i].bssid, 6);
         out[i].rssi = tmp[i].rssi;
         out[i].channel = tmp[i].channel;
         out[i].flags = tmp[i].flags;
@@ -344,10 +364,14 @@ int32_t sys_wifi_join(const sys_wifi_join_t *req)
 {
     if (!req)
         return -1;
+    net_wifi_probe_if_ready();
+    if (!g_hw.wifi_known || !g_hw.wifi)
+        return -1;
     /* Quiet DaynaPORT RX polling while BlueSCSI's CYW43 performs the
      * WPA2 handshake — sending SCSI commands to ID 6 during association
-     * disrupts CYW43 and causes CYW43_LINK_FAIL / CYW43_LINK_NONET. */
-    if (g_hw.present && g_hw.link_up && g_hw.set_up)
+     * disrupts CYW43 and causes CYW43_LINK_FAIL / CYW43_LINK_NONET.
+     * Always disable the interface first, matching a manual disconnect. */
+    if (g_hw.present && g_hw.set_up)
         g_hw.set_up(false);
     return daynaport_wifi_join(req->ssid, req->key, req->channel);
 }
@@ -357,10 +381,18 @@ int32_t sys_wifi_info(sys_wifi_ap_t *out)
     if (!out)
         return -1;
     kmemset(out, 0, sizeof(*out));
-    int rssi = 0;
-    if (daynaport_wifi_info(out->ssid, sizeof(out->ssid), &rssi) != 0)
+    net_wifi_probe_if_ready();
+    if (!g_hw.wifi_known || !g_hw.wifi)
         return -1;
-    out->rssi = (int8_t)rssi;
+    dayna_wifi_ap_t w;
+    kmemset(&w, 0, sizeof(w));
+    if (daynaport_wifi_info(&w) != 0)
+        return -1;
+    kstrncpy(out->ssid, w.ssid, sizeof(out->ssid) - 1);
+    kmemcpy(out->bssid, w.bssid, 6);
+    out->rssi = w.rssi;
+    out->channel = w.channel;
+    out->flags = w.flags;
     return 0;
 }
 

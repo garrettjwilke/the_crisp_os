@@ -228,19 +228,44 @@ int daynaport_probe(netif_hw_t *hw)
         if (dp_cmd(cdb, 6, macbuf, sizeof(macbuf), 0, &got) == 0 && got >= 6)
             kmemcpy(hw->mac, macbuf, 6);
 
-        /* Probe BlueSCSI Wi-Fi INFO; Snow CHECK CONDITIONs unknown opcodes. */
-        uint8_t wcdb[6] = { DP_WIFI, DP_WIFI_INFO, 0, 0, 80, 0 };
-        uint8_t winfo[80];
-        kmemset(winfo, 0, sizeof(winfo));
-        hw->wifi = (dp_cmd(wcdb, 6, winfo, sizeof(winfo), 0, &got) == 0);
+        /* Do NOT probe BlueSCSI Wi-Fi INFO here: this runs during Mac boot,
+         * while BlueSCSI is still associating from bluescsi.ini on a cold
+         * power-on. SCSI traffic to the network ID during the CYW43 handshake
+         * disrupts association and makes the first connection fail. The
+         * capability probe is deferred to after a short settle period. */
+        hw->wifi = false;
+        hw->wifi_known = false;
 
-        kprintf("net:    dp0 DaynaPORT SCSI/Link ID %u MAC %02x:%02x:%02x:%02x:%02x:%02x%s\n",
+        kprintf("net:    dp0 DaynaPORT SCSI/Link ID %u MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
                 id, hw->mac[0], hw->mac[1], hw->mac[2],
-                hw->mac[3], hw->mac[4], hw->mac[5],
-                hw->wifi ? " (Wi-Fi)" : "");
+                hw->mac[3], hw->mac[4], hw->mac[5]);
         return 0;
     }
     return -1;
+}
+
+bool daynaport_wifi_known(void)
+{
+    return g_hw && g_hw->wifi_known;
+}
+
+/* Probe BlueSCSI Wi-Fi INFO once; Snow CHECK CONDITIONs unknown opcodes. */
+bool daynaport_wifi_probe(void)
+{
+    if (!g_hw)
+        return false;
+    if (g_hw->wifi_known)
+        return g_hw->wifi;
+
+    uint8_t wcdb[6] = { DP_WIFI, DP_WIFI_INFO, 0, 0, 80, 0 };
+    uint8_t winfo[80];
+    uint32_t got = 0;
+    kmemset(winfo, 0, sizeof(winfo));
+    g_hw->wifi = (dp_cmd(wcdb, 6, winfo, sizeof(winfo), 0, &got) == 0);
+    g_hw->wifi_known = true;
+    if (g_hw->wifi)
+        kputs("net:    dp0 BlueSCSI Wi-Fi detected\n");
+    return g_hw->wifi;
 }
 
 int daynaport_wifi_scan(dayna_wifi_ap_t *out, int max)
@@ -286,6 +311,7 @@ int daynaport_wifi_scan(dayna_wifi_ap_t *out, int max)
     while (n < max && off + WIFI_ENTRY <= 2U + nbytes) {
         kmemset(&out[n], 0, sizeof(out[n]));
         kstrncpy(out[n].ssid, (const char *)(raw + off), DAYNA_WIFI_SSID_MAX - 1);
+        kmemcpy(out[n].bssid, raw + off + 64, 6);
         out[n].rssi = (int8_t)raw[off + 64 + 6];
         out[n].channel = raw[off + 64 + 7];
         out[n].flags = raw[off + 64 + 8];
@@ -310,10 +336,11 @@ int daynaport_wifi_join(const char *ssid, const char *key, uint8_t channel)
     return dp_cmd(cdb, 6, req, sizeof(req), 1, NULL) == 0 ? 0 : -1;
 }
 
-int daynaport_wifi_info(char *ssid_out, uint32_t ssid_cap, int *rssi_out)
+int daynaport_wifi_info(dayna_wifi_ap_t *out)
 {
-    if (!g_hw || !g_hw->wifi)
+    if (!g_hw || !g_hw->wifi || !out)
         return -1;
+    kmemset(out, 0, sizeof(*out));
     uint8_t cdb[6] = { DP_WIFI, DP_WIFI_INFO, 0, 0, 80, 0 };
     uint8_t raw[80];
     uint32_t got = 0;
@@ -321,11 +348,12 @@ int daynaport_wifi_info(char *ssid_out, uint32_t ssid_cap, int *rssi_out)
     if (dp_cmd(cdb, 6, raw, sizeof(raw), 0, &got) != 0)
         return -1;
     const char *ssid = (got >= 2) ? (const char *)(raw + 2) : (const char *)raw;
-    if (ssid_out && ssid_cap) {
-        kstrncpy(ssid_out, ssid, ssid_cap - 1);
-        ssid_out[ssid_cap - 1] = '\0';
+    kstrncpy(out->ssid, ssid, sizeof(out->ssid) - 1);
+    if (got >= 2 + 74) {
+        kmemcpy(out->bssid, raw + 2 + 64, 6);
+        out->rssi = (int8_t)raw[2 + 64 + 6];
+        out->channel = raw[2 + 64 + 7];
+        out->flags = raw[2 + 64 + 8];
     }
-    if (rssi_out)
-        *rssi_out = (got >= 2 + 64 + 6 + 1) ? (int)(int8_t)raw[2 + 64 + 6] : 0;
-    return (ssid_out && ssid_out[0]) ? 0 : -1;
+    return out->ssid[0] ? 0 : -1;
 }

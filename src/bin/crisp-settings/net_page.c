@@ -16,7 +16,7 @@ enum {
 typedef struct {
     gfx_rect_t rb_dhcp, rb_bs;
     gfx_rect_t rb_bs_dhcp, rb_bs_manual;
-    gfx_rect_t scan, conn, disc, recon;
+    gfx_rect_t scan, conn, disc;
     gfx_rect_t list;
     gfx_rect_t add, edit, del, iface, back;
     gfx_rect_t auto_cb;
@@ -50,6 +50,11 @@ static int g_bs_focus; /* 0=ip, 1=router, 2=dns */
 static void progress(const char *msg)
 {
     ui_busy_update(msg);
+}
+
+static int net_cancel_requested(void)
+{
+    return ui_busy_cancelled();
 }
 
 static void yield_ui(void)
@@ -176,16 +181,12 @@ static void net_layout(const gfx_rect_t *page, net_lay_t *L)
     L->scan.h = 16;
     L->conn.x = (int16_t)(page->x + 48);
     L->conn.y = (int16_t)y;
-    L->conn.w = 62;
+    L->conn.w = 70;
     L->conn.h = 16;
-    L->disc.x = (int16_t)(page->x + 114);
+    L->disc.x = (int16_t)(page->x + 122);
     L->disc.y = (int16_t)y;
     L->disc.w = 72;
     L->disc.h = 16;
-    L->recon.x = (int16_t)(page->x + 190);
-    L->recon.y = (int16_t)y;
-    L->recon.w = 70;
-    L->recon.h = 16;
     y += 20;
 
     L->list.x = page->x;
@@ -344,6 +345,7 @@ void settings_net_init(void)
     g_bs_focus = 0;
     crisp_netcfg_set_progress(progress);
     crisp_netcfg_set_yield(yield_ui);
+    crisp_netcfg_set_cancel(net_cancel_requested);
     g_mode = crisp_netcfg_get_mode();
     crisp_config_path("network/interfaces", path, sizeof(path));
     modev[0] = '\0';
@@ -357,6 +359,11 @@ void settings_net_init(void)
 static void run_busy(const char *msg)
 {
     ui_busy_begin(msg, UI_BUSY_NO_DIM);
+}
+
+static void run_busy_cancel(const char *msg)
+{
+    ui_busy_begin(msg, UI_BUSY_NO_DIM | UI_BUSY_CANCELABLE);
 }
 
 static void end_busy(void)
@@ -385,6 +392,10 @@ static void toast_conn(int ok, const char *fail)
     sys_wifi_ap_t w;
     char ip[20], msg[48];
 
+    if (ui_busy_cancelled()) {
+        net_toast("Cancelled");
+        return;
+    }
     memset(&ni, 0, sizeof(ni));
     net_info(&ni);
     if (ok && ni.ip) {
@@ -453,7 +464,7 @@ static void join_scan_sel(void)
         net_toast("Saved list is full");
         return;
     }
-    run_busy("Connecting...");
+    run_busy_cancel("Connecting...");
     toast_conn(crisp_netcfg_connect(g_nets, g_active, g_aps[sel].channel) == 0,
                "Could not join network");
     end_busy();
@@ -465,10 +476,15 @@ static void do_connect_saved(int idx)
 {
     if (idx < 0 || idx >= g_nnets)
         return;
-    run_busy("Connecting...");
-    toast_conn(crisp_netcfg_connect(g_nets, idx, 0) == 0, "Could not connect");
-    g_active = idx;
-    crisp_netcfg_save(g_nets, g_nnets, g_active);
+    run_busy_cancel("Connecting...");
+    {
+        int ok = crisp_netcfg_connect(g_nets, idx, 0) == 0;
+        toast_conn(ok, "Could not connect");
+        if (!ui_busy_cancelled()) {
+            g_active = idx;
+            crisp_netcfg_save(g_nets, g_nnets, g_active);
+        }
+    }
     end_busy();
 }
 
@@ -482,7 +498,7 @@ static void do_bring_up(void)
         do_connect_saved(g_active);
         return;
     }
-    run_busy("Bringing interface up...");
+    run_busy_cancel("Bringing interface up...");
     toast_conn(crisp_netcfg_bring_up() == 0, "Bring-up failed");
     end_busy();
 }
@@ -495,15 +511,30 @@ static void do_reconnect(void)
 
 static void do_bluescsi_connect(void)
 {
+    /* If blueSCSI has no bluescsi.ini Wi-Fi join up yet, use Crisp's saved
+     * network to associate before bringing the interface up. */
+    if (g_active >= 0 && g_active < g_nnets) {
+        sys_netif_info_t ni;
+        sys_wifi_ap_t w;
+        memset(&ni, 0, sizeof(ni));
+        net_info(&ni);
+        if (ni.wifi) {
+            memset(&w, 0, sizeof(w));
+            if (!(net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w))) {
+                do_connect_saved(g_active);
+                return;
+            }
+        }
+    }
     if (strcmp(g_method, "static") == 0) {
-        run_busy("Connecting...");
+        run_busy_cancel("Connecting...");
         toast_conn(crisp_netcfg_bring_up_static(g_address, g_netmask, g_gateway, g_dns) == 0,
                    "Static bring-up failed");
         end_busy();
     } else {
         strcpy(g_method, "dhcp");
         save_iface();
-        run_busy("Requesting IP via DHCP...");
+        run_busy_cancel("Requesting IP via DHCP...");
         toast_conn(crisp_netcfg_bring_up() == 0, "DHCP bring-up failed");
         end_busy();
     }
@@ -512,7 +543,7 @@ static void do_bluescsi_connect(void)
 static void apply_iface(void)
 {
     save_iface();
-    run_busy("Applying interface...");
+    run_busy_cancel("Applying interface...");
     toast_conn(crisp_netcfg_bring_up() == 0, "Saved, apply failed");
     end_busy();
 }
@@ -661,9 +692,10 @@ void settings_net_draw(const gfx_rect_t *page)
     }
 
     ui_draw_button(&L.scan, "Scan", 0);
-    ui_draw_button(&L.conn, g_view == NV_SCAN ? "Join" : "Connect", 0);
+    ui_draw_button(&L.conn,
+                   g_view == NV_SCAN ? "Join" :
+                   ((ni.up && ni.ip) ? "Reconnect" : "Connect"), 0);
     ui_draw_button(&L.disc, "Disconnect", 0);
-    ui_draw_button(&L.recon, "Reconnect", 0);
     ui_w_list_draw(&L.list, &g_list);
 
     if (g_view == NV_MAIN) {
@@ -865,22 +897,25 @@ int settings_net_event(const gfx_rect_t *page, const ui_event_t *ev)
         return 1;
     }
     if (hit(&L.conn, ev->x, ev->y)) {
-        if (g_view == NV_SCAN)
+        if (g_view == NV_SCAN) {
             join_scan_sel();
-        else if (g_list.selected >= 0)
-            do_connect_saved(g_list.selected);
-        else
-            do_bring_up();
+        } else {
+            sys_netif_info_t ni;
+            memset(&ni, 0, sizeof(ni));
+            net_info(&ni);
+            if (ni.up && ni.ip)
+                do_reconnect();
+            else if (g_list.selected >= 0)
+                do_connect_saved(g_list.selected);
+            else
+                do_bring_up();
+        }
         return 1;
     }
     if (hit(&L.disc, ev->x, ev->y)) {
         crisp_netcfg_disconnect();
         net_toast("Disconnected");
         reload_nets();
-        return 1;
-    }
-    if (hit(&L.recon, ev->x, ev->y)) {
-        do_reconnect();
         return 1;
     }
 

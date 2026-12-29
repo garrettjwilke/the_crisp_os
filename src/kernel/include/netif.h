@@ -19,6 +19,7 @@ typedef struct netif_hw {
     bool     present;
     bool     link_up;
     bool     wifi;          /* BlueSCSI DaynaPORT Wi-Fi commands available */
+    bool     wifi_known;    /* Wi-Fi capability probe has run */
     int      (*tx_packet)(const uint8_t *frame, uint32_t len);
     int      (*rx_poll)(const uint8_t **frame_out, uint32_t *out_len);
     int      (*set_up)(bool up);

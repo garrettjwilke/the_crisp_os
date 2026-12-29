@@ -13,6 +13,7 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
 static crisp_netcfg_progress_fn g_progress;
 static crisp_netcfg_yield_fn g_yield;
+static crisp_netcfg_cancel_fn g_cancel;
 
 void crisp_netcfg_set_progress(crisp_netcfg_progress_fn fn)
 {
@@ -24,25 +25,42 @@ void crisp_netcfg_set_yield(crisp_netcfg_yield_fn fn)
     g_yield = fn;
 }
 
+void crisp_netcfg_set_cancel(crisp_netcfg_cancel_fn fn)
+{
+    g_cancel = fn;
+}
+
+static int cancel_requested(void)
+{
+    return g_cancel && g_cancel();
+}
+
 static void progress(const char *msg)
 {
     if (g_progress)
         g_progress(msg);
 }
 
-static void wait_ticks(uint32_t ticks)
+/* Returns 0 if cancelled before the delay elapsed. */
+static int wait_ticks(uint32_t ticks)
 {
+    uint32_t end = get_ticks() + ticks;
+
     if (!g_yield) {
-        sleep_ticks(ticks);
-        return;
-    }
-    {
-        uint32_t end = get_ticks() + ticks;
         while ((int32_t)(get_ticks() - end) < 0) {
-            g_yield();
-            sleep_ticks(6);
+            if (cancel_requested())
+                return 0;
+            sleep_ticks(2);
         }
+        return 1;
     }
+    while ((int32_t)(get_ticks() - end) < 0) {
+        if (cancel_requested())
+            return 0;
+        g_yield();
+        sleep_ticks(6);
+    }
+    return 1;
 }
 
 static void path_join(char *out, size_t cap, const char *rel)
@@ -77,6 +95,35 @@ void crisp_netcfg_set_auto(int on)
         crisp_config_set(wpath, "auto", on ? "join" : "off");
 }
 
+/* Wait for the kernel's deferred BlueSCSI Wi-Fi capability probe to settle.
+ * Returns 1 if the adapter is Wi-Fi, 0 for plain Ethernet/absent. */
+int crisp_netcfg_wifi_ready(void)
+{
+    sys_netif_info_t inf;
+    uint32_t t0 = get_ticks();
+
+    for (;;) {
+        memset(&inf, 0, sizeof(inf));
+        net_info(&inf);
+        if (!inf.present)
+            return 0;
+        if (inf.wifi_known)
+            return inf.wifi ? 1 : 0;
+        if ((int32_t)(get_ticks() - t0) >= 600)
+            return inf.wifi ? 1 : 0;
+        if (!wait_ticks(6))
+            return inf.wifi ? 1 : 0;
+    }
+}
+
+/* BlueSCSI firmware (through at least 2026.04) leaves WIFI INFO's BSSID as
+ * all-zero TODO data, so SSID presence is the only portable association
+ * indicator. The caller still gives the radio an undisturbed settle window. */
+int crisp_netcfg_wifi_associated(const sys_wifi_ap_t *w)
+{
+    return (w && w->ssid[0]) ? 1 : 0;
+}
+
 int crisp_netcfg_get_mode(void)
 {
     char ipath[512], mode[24];
@@ -92,10 +139,11 @@ int crisp_netcfg_get_mode(void)
     }
 
     /* Already associated at boot means bluescsi.ini joined before the OS. */
+    crisp_netcfg_wifi_ready();
     memset(&inf, 0, sizeof(inf));
     if (net_info(&inf) == 0 && inf.present && inf.wifi) {
         memset(&w, 0, sizeof(w));
-        if (net_wifi_info(&w) == 0 && w.ssid[0])
+        if (net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w))
             return CRISP_NETMODE_BLUESCSI_INI;
     }
     return CRISP_NETMODE_DHCP_WIFI;
@@ -185,7 +233,8 @@ int crisp_netcfg_suggest_static(char *address, char *netmask,
                     break;
                 if ((int32_t)(get_ticks() - t0) >= 600)
                     break;
-                wait_ticks(6);
+                if (!wait_ticks(6))
+                    break;
             }
             memset(&ni, 0, sizeof(ni));
             net_info(&ni);
@@ -409,7 +458,8 @@ int crisp_netcfg_bring_up(void)
                 break;
             if ((int32_t)(get_ticks() - t0) >= 600)
                 break;
-            wait_ticks(6);
+            if (!wait_ticks(6))
+                break;
         }
         {
             sys_netif_cfg_t down;
@@ -449,22 +499,28 @@ static int wait_wifi_assoc(int attempt, int max_attempts)
     int sec, step, s;
 
     for (sec = 1; sec <= 6; sec++) {
+        if (cancel_requested())
+            return -1;
         snprintf(msg, sizeof(msg), "Attempt %d/%d: joining... (%ds)",
                  attempt, max_attempts, sec);
         progress(msg);
-        wait_ticks(60);
+        if (!wait_ticks(60))
+            return -1;
     }
     for (step = 0; step < 2; step++) {
         if (step > 0) {
             for (s = 1; s <= 4; s++) {
+                if (cancel_requested())
+                    return -1;
                 snprintf(msg, sizeof(msg), "Attempt %d/%d: checking... (%ds)",
                          attempt, max_attempts, 6 + s);
                 progress(msg);
-                wait_ticks(60);
+                if (!wait_ticks(60))
+                    return -1;
             }
         }
         memset(&w, 0, sizeof(w));
-        if (net_wifi_info(&w) == 0 && w.ssid[0])
+        if (net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w))
             return 0;
     }
     return -1;
@@ -479,12 +535,17 @@ int crisp_netcfg_connect(const crisp_netcfg_net_t *nets, int idx, uint8_t channe
 
     if (!nets || idx < 0)
         return -1;
+    crisp_netcfg_wifi_ready();
     memset(&inf, 0, sizeof(inf));
     net_info(&inf);
     joined = inf.wifi ? 0 : 1;
 
     if (inf.wifi) {
         for (attempt = 1; attempt <= 5; attempt++) {
+            if (cancel_requested()) {
+                crisp_netcfg_disconnect();
+                return -1;
+            }
             if (attempt > 1) {
                 sys_wifi_ap_t raps[10];
                 int rn, i;
@@ -498,6 +559,10 @@ int crisp_netcfg_connect(const crisp_netcfg_net_t *nets, int idx, uint8_t channe
                     }
                 }
             }
+            if (cancel_requested()) {
+                crisp_netcfg_disconnect();
+                return -1;
+            }
             progress("Sending join command...");
             if (net_wifi_join_ch(nets[idx].ssid, nets[idx].key, ch) != 0)
                 return -1;
@@ -505,9 +570,21 @@ int crisp_netcfg_connect(const crisp_netcfg_net_t *nets, int idx, uint8_t channe
                 joined = 1;
                 break;
             }
+            if (cancel_requested()) {
+                crisp_netcfg_disconnect();
+                return -1;
+            }
         }
         if (!joined)
             return -1;
+        if (!wait_ticks(30)) {
+            crisp_netcfg_disconnect();
+            return -1;
+        }
+    }
+    if (cancel_requested()) {
+        crisp_netcfg_disconnect();
+        return -1;
     }
     return crisp_netcfg_bring_up();
 }
@@ -524,10 +601,12 @@ int crisp_netcfg_scan(sys_wifi_ap_t *aps, int max)
 int crisp_netcfg_auto_up(void)
 {
     sys_netif_info_t inf;
+    sys_wifi_ap_t w;
     crisp_netcfg_net_t nets[CRISP_NETCFG_MAX];
     int nnets = 0, active = -1;
 
     crisp_netcfg_ensure();
+    crisp_netcfg_wifi_ready();
     memset(&inf, 0, sizeof(inf));
     if (net_info(&inf) != 0 || !inf.present)
         return 0;
@@ -535,10 +614,21 @@ int crisp_netcfg_auto_up(void)
         return 0;
     if (inf.up && inf.ip)
         return 0;
-    if (crisp_netcfg_get_mode() == CRISP_NETMODE_BLUESCSI_INI)
+    if (crisp_netcfg_get_mode() == CRISP_NETMODE_BLUESCSI_INI) {
+        crisp_netcfg_load(nets, &nnets, &active);
+        if (inf.wifi && active >= 0) {
+            memset(&w, 0, sizeof(w));
+            if (!(net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w)))
+                return crisp_netcfg_connect(nets, active, 0);
+        }
         return crisp_netcfg_bring_up();
+    }
     crisp_netcfg_load(nets, &nnets, &active);
-    if (inf.wifi && active >= 0)
+    if (inf.wifi && active >= 0) {
+        memset(&w, 0, sizeof(w));
+        if (net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w))
+            return crisp_netcfg_bring_up();
         return crisp_netcfg_connect(nets, active, 0);
+    }
     return crisp_netcfg_bring_up();
 }

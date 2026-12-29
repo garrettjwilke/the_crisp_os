@@ -76,7 +76,7 @@ static void print_status(void)
     printf("  gateway %s  dns %s  dhcp %s\n", gw, dns, inf.dhcp ? "bound" : "no");
 }
 
-static int wifi_auto_join(void)
+static int wifi_auto_join(int force_join)
 {
     sys_netif_info_t inf;
     memset(&inf, 0, sizeof(inf));
@@ -91,10 +91,10 @@ static int wifi_auto_join(void)
     if (crisp_config_get(wifi, "ssid", ssid, sizeof(ssid)) != 0 || !ssid[0])
         return 0;
     crisp_config_get(wifi, "key", key, sizeof(key));
-    /* If BlueSCSI is already associated, don't disrupt it */
+    /* If BlueSCSI is already associated, don't disrupt it. */
     sys_wifi_ap_t w;
     memset(&w, 0, sizeof(w));
-    if (net_wifi_info(&w) == 0 && w.ssid[0]) {
+    if (!force_join && net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w)) {
         printf("net: already associated '%s' (rssi %d)\n", w.ssid, w.rssi);
         return 0;
     }
@@ -123,8 +123,9 @@ static int wifi_auto_join(void)
             if (step > 0)
                 sleep_ticks(240);
             memset(&w, 0, sizeof(w));
-            if (net_wifi_info(&w) == 0 && w.ssid[0]) {
+            if (net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w)) {
                 printf("net: associated '%s' (rssi %d)\n", w.ssid, w.rssi);
+                sleep_ticks(30);
                 return 0;
             }
         }
@@ -153,50 +154,84 @@ static int net_up(int auto_only)
     if (auto_only && autov[0] && strcmp(autov, "up") != 0)
         return 0;
 
+    crisp_netcfg_wifi_ready();
     bluescsi_mode = (crisp_netcfg_get_mode() == CRISP_NETMODE_BLUESCSI_INI);
-    if (!bluescsi_mode) {
-        if (wifi_auto_join() != 0)
-            return auto_only ? 0 : 1;
-    }
-
     method[0] = '\0';
     crisp_config_get(iface, "method", method, sizeof(method));
-    if (!method[0] || strcmp(method, "dhcp") == 0) {
-        puts("net: DHCP...");
-        if (net_dhcp_start() != 0) {
-            puts("net: DHCP start failed");
-            return 1;
-        }
-        if (net_dhcp_wait(600) != 0) {
+
+    int passes = auto_only ? 2 : 1;
+    for (int pass = 0; pass < passes; pass++) {
+        int force_join = (pass > 0);
+        if (force_join) {
+            puts("net: retrying connection after disconnect...");
             sys_netif_cfg_t down;
             memset(&down, 0, sizeof(down));
             down.up = 0;
             net_cfg(&down);
+        }
+
+        if (!bluescsi_mode) {
+            if (wifi_auto_join(force_join) != 0) {
+                if (force_join)
+                    return auto_only ? 0 : 1;
+                continue;
+            }
+        } else {
+            /* bluescsi.ini mode: BlueSCSI normally associates on power-on. If
+             * its join has not finished (or failed), fall back to Crisp's saved
+             * credentials instead of starting DHCP on a dead link. */
+            sys_netif_info_t inf2;
+            sys_wifi_ap_t w;
+            memset(&inf2, 0, sizeof(inf2));
+            net_info(&inf2);
+            if (inf2.wifi) {
+                memset(&w, 0, sizeof(w));
+                if (force_join ||
+                    !(net_wifi_info(&w) == 0 && crisp_netcfg_wifi_associated(&w))) {
+                    if (wifi_auto_join(force_join) != 0 && force_join)
+                        return auto_only ? 0 : 1;
+                }
+            }
+        }
+
+        if (!method[0] || strcmp(method, "dhcp") == 0) {
+            puts("net: DHCP...");
+            if (net_dhcp_start() == 0 && net_dhcp_wait(600) == 0) {
+                print_status();
+                return 0;
+            }
+            {
+                sys_netif_cfg_t down;
+                memset(&down, 0, sizeof(down));
+                down.up = 0;
+                net_cfg(&down);
+            }
             puts("net: DHCP timeout (interface brought down)");
+            if (!force_join)
+                continue;
+            return auto_only ? 0 : 1;
+        }
+
+        sys_netif_cfg_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.up = 1;
+        cfg.use_dhcp = 0;
+        crisp_config_get(iface, "address", address, sizeof(address));
+        crisp_config_get(iface, "netmask", netmask, sizeof(netmask));
+        crisp_config_get(iface, "gateway", gateway, sizeof(gateway));
+        crisp_config_get(iface, "dns", dns, sizeof(dns));
+        net_parse_ip(address, &cfg.ip);
+        net_parse_ip(netmask[0] ? netmask : "255.255.255.0", &cfg.netmask);
+        net_parse_ip(gateway, &cfg.gateway);
+        net_parse_ip(dns[0] ? dns : gateway, &cfg.dns);
+        if (net_cfg(&cfg) != 0) {
+            puts("net: static config failed");
             return 1;
         }
         print_status();
         return 0;
     }
-
-    sys_netif_cfg_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.up = 1;
-    cfg.use_dhcp = 0;
-    crisp_config_get(iface, "address", address, sizeof(address));
-    crisp_config_get(iface, "netmask", netmask, sizeof(netmask));
-    crisp_config_get(iface, "gateway", gateway, sizeof(gateway));
-    crisp_config_get(iface, "dns", dns, sizeof(dns));
-    net_parse_ip(address, &cfg.ip);
-    net_parse_ip(netmask[0] ? netmask : "255.255.255.0", &cfg.netmask);
-    net_parse_ip(gateway, &cfg.gateway);
-    net_parse_ip(dns[0] ? dns : gateway, &cfg.dns);
-    if (net_cfg(&cfg) != 0) {
-        puts("net: static config failed");
-        return 1;
-    }
-    print_status();
-    return 0;
+    return auto_only ? 0 : 1;
 }
 
 static int net_down(void)

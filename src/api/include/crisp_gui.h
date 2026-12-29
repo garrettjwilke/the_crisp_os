@@ -222,6 +222,7 @@ int      ui_set_cursor(int shape);
 int      ui_busy_begin(const char *msg, uint32_t flags);
 int      ui_busy_update(const char *msg);
 int      ui_busy_end(void);
+int      ui_busy_cancelled(void);
 int      ui_win_set_overflow(int win, int mode);
 int      ui_win_set_content_size(int win, int w, int h);
 int      ui_win_get_scroll(int win, int *x, int *y);

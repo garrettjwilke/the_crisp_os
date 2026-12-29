@@ -182,6 +182,7 @@ typedef struct {
     uint8_t  up;
     uint8_t  link;
     uint8_t  wifi;
+    uint8_t  wifi_known; /* BlueSCSI Wi-Fi probe has completed */
     uint8_t  scsi_id;
     uint8_t  dhcp;       /* 1 = DHCP bound */
     uint8_t  mac[6];
@@ -208,6 +209,7 @@ typedef struct {
     uint8_t channel;
     uint8_t flags;
     uint8_t pad;
+    uint8_t bssid[6];
 } sys_wifi_ap_t;
 
 typedef struct {

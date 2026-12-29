@@ -17,11 +17,14 @@ typedef struct {
     int8_t  rssi;
     uint8_t channel;
     uint8_t flags; /* bit 0 = auth required */
+    uint8_t bssid[6];
 } dayna_wifi_ap_t;
 
 int  daynaport_probe(netif_hw_t *hw);
+bool daynaport_wifi_probe(void);
+bool daynaport_wifi_known(void);
 int  daynaport_wifi_scan(dayna_wifi_ap_t *out, int max);
 int  daynaport_wifi_join(const char *ssid, const char *key, uint8_t channel);
-int  daynaport_wifi_info(char *ssid_out, uint32_t ssid_cap, int *rssi_out);
+int  daynaport_wifi_info(dayna_wifi_ap_t *out);
 
 #endif /* THE_CRISP_DAYNAPORT_H */

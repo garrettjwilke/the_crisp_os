@@ -196,6 +196,7 @@
 #define API_UI_WIN_POPUP_CTX    181
 #define API_UI_IDLE_QUERY       182
 #define API_GFX_XOR_SEGS        183
+#define API_UI_BUSY_CANCELLED   184
 
 /* Toast click actions for ui_toast_ex() */
 #define UI_TOAST_ACT_NONE   0U
@@ -447,6 +448,7 @@ typedef struct {
 #define UI_BUSY_CRITICAL    0U        /* wait cursor + block/discard all input + dimmed box if msg != NULL */
 #define UI_BUSY_NO_DIM      (1U << 0) /* show wait box without dimming background */
 #define UI_BUSY_CURSOR_ONLY (1U << 1) /* wait cursor + block/discard input, no box */
+#define UI_BUSY_CANCELABLE  (1U << 2) /* wait box gets a Cancel button (click or Esc) */
 
 #define UI_OVERFLOW_SCROLL  0  /* default: WM scrollbars when content overflows */
 #define UI_OVERFLOW_RESIZE  1  /* grow the window to fit content */
