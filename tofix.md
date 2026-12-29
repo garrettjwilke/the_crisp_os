@@ -258,11 +258,29 @@ scroll policy and change detection stay in C.
 - [x] `fb_copy_rect_asm` copies 16-byte groups before its longword/byte tails.
 - [x] `make draw-audit` rejects app-local deferred state machines, raw scrollbar
   handling, app strip loops and generic window overflow in new code.
-- [ ] Primitive command batching was not added. The controller removes the
-  repeated paints first; batching needs a separate display-list ABI.
-- [ ] Cycle/pixel counters and before/after hardware benchmarks were not added;
-  verification is currently compile, static audit, initial GUI launch checks
-  and shell/emulator regression checks.
-- [ ] Partially obscured windows still take the safe one-shot full redraw at
-  commit. They no longer repaint during the drag/rapid preview, but per-piece
-  scrolling through arbitrary window overlap needs compositor work.
+- [x] Bounded primitive batching: fills, h/v lines, simple/extended text (short
+  strings copied inline so stack buffers are safe) and inversion queue inside a
+  draw transaction and replay through one `API_GFX_BATCH` TRAP. Any non-batched
+  API call flushes first, preserving clip/origin/widget/bitblt order.
+- [x] Scroll/perf counters (`ui_perf_get`) cover API calls, batch count/primitives,
+  fills/pixels, text calls, bitblts, strip moves/pixels, redraw-only scroll
+  transactions and painted pieces. `bench --ui` runs fills/text/mixed phases
+  with batching enabled and disabled.
+- [x] Covered-window commits use `ui_win_begin_scroll_redraw`: the viewport is
+  repainted once per visible piece through `ui_win_more_draw`; the compositor
+  clips out every front window, so other windows and higher chrome are never
+  overwritten and no full-window chrome redraw is needed.
+
+### Measured baseline (68000 debug emulator / Snow, `bench --ui`)
+
+| workload (30 frames) | unbatched ticks / TRAPs | batched ticks / TRAPs |
+|---|---:|---:|
+| 360 fills | 54 / 422 | 53 / 92 |
+| 360 short texts | 422 / 422 | 428 / 92 |
+| 720 mixed primitives | 417 / 782 | 422 / 122 |
+
+TRAP count drops 74–88%. Wall-clock ticks in the debug emulator are flat for
+text because glyph rasterization dominates and the emulator prices a TRAP much
+lower than a real 68000; the counters make that visible instead of assuming
+batching alone is a win. Strip-scroll and preview/commit counts are exposed by
+the same counters for hardware runs.

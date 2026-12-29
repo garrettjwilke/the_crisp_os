@@ -710,6 +710,8 @@ void gfx_fill_rect(int x, int y, int w, int h, uint32_t pattern)
 
     if (!base || w <= 0 || h <= 0)
         return;
+    g_ui_perf.fills++;
+    g_ui_perf.fill_pixels += (uint32_t)w * (uint32_t)h;
     if (pattern > GFX_PAT_BLACK) {
         if (pattern >= CRISP_PNG_PAT_COUNT)
             pattern = GFX_PAT_GRAY;
@@ -1028,6 +1030,13 @@ void gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy)
         return;
     if (dx == 0 && dy == 0)
         return;
+    g_ui_perf.strip_moves++;
+    {
+        int cw = r->w - (dx < 0 ? -dx : dx);
+        int ch = r->h - (dy < 0 ? -dy : dy);
+        if (cw > 0 && ch > 0)
+            g_ui_perf.strip_pixels += (uint32_t)cw * (uint32_t)ch;
+    }
     x = r->x + g_ox;
     y = r->y + g_oy;
     w = r->w;
@@ -1061,6 +1070,8 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
     if (!base || !req || !req->src || req->src_stride == 0 ||
         req->w <= 0 || req->h <= 0)
         return -1;
+    g_ui_perf.bitblts++;
+    g_ui_perf.fill_pixels += (uint32_t)req->w * (uint32_t)req->h;
 
     clip = *req;
     dx = (int)clip.dx + g_ox;
@@ -1885,6 +1896,7 @@ int gfx_draw_text_ex_w(const gfx_text_req_t *req)
 
 void gfx_draw_text_ex(const gfx_text_req_t *req)
 {
+    g_ui_perf.texts++;
     (void)gfx_draw_text_ex_w(req);
 }
 

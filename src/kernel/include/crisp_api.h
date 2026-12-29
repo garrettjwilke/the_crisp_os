@@ -197,6 +197,53 @@
 #define API_UI_IDLE_QUERY       182
 #define API_GFX_XOR_SEGS        183
 #define API_UI_BUSY_CANCELLED   184
+#define API_UI_WIN_BEGIN_SCR_REDRAW 185
+#define API_GFX_BATCH          186
+#define API_UI_PERF_GET        187
+
+typedef struct {
+    uint32_t api_calls;
+    uint32_t batches;
+    uint32_t batch_prims;
+    uint32_t fills;
+    uint32_t fill_pixels;
+    uint32_t texts;
+    uint32_t bitblts;
+    uint32_t strip_moves;
+    uint32_t strip_pixels;
+    uint32_t scroll_redraws;
+    uint32_t redraw_pieces;
+} ui_perf_t;
+
+/* Bounded primitive batch replayed under one TRAP. Text pointers refer to app
+ * memory and remain valid because replay is synchronous. */
+#define GFX_BATCH_MAX 12
+#define GFX_BATCH_TEXT_MAX 40
+#define GFX_BATCH_FILL   1
+#define GFX_BATCH_HLINE  2
+#define GFX_BATCH_VLINE  3
+#define GFX_BATCH_TEXT   4
+#define GFX_BATCH_TEXT_EX 5
+#define GFX_BATCH_INVERT 6
+
+typedef struct {
+    uint8_t     op;
+    uint8_t     pad;
+    int16_t     x;
+    int16_t     y;
+    int16_t     w;
+    int16_t     h;
+    uint32_t    style;    /* fill pattern or text style */
+    int16_t     font_id;
+    int16_t     len;
+    char        text[GFX_BATCH_TEXT_MAX];
+} gfx_batch_cmd_t;
+
+typedef struct {
+    uint16_t        count;
+    uint16_t        pad;
+    gfx_batch_cmd_t cmd[GFX_BATCH_MAX];
+} gfx_batch_t;
 
 /* Toast click actions for ui_toast_ex() */
 #define UI_TOAST_ACT_NONE   0U

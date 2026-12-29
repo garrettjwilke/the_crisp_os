@@ -62,21 +62,21 @@ sys_call4:
 	rts
 
 	| TRAP #1: the crisp shared GUI/GFX API (same register convention as TRAP #0)
-	.globl	api_call0
-api_call0:
+	.globl	api_raw_call0
+api_raw_call0:
 	move.l	4(%sp),%d0
 	trap	#1
 	rts
 
-	.globl	api_call1
-api_call1:
+	.globl	api_raw_call1
+api_raw_call1:
 	move.l	4(%sp),%d0
 	move.l	8(%sp),%d1
 	trap	#1
 	rts
 
-	.globl	api_call2
-api_call2:
+	.globl	api_raw_call2
+api_raw_call2:
 	move.l	%d2,-(%sp)
 	move.l	8(%sp),%d0
 	move.l	12(%sp),%d1
@@ -85,8 +85,8 @@ api_call2:
 	move.l	(%sp)+,%d2
 	rts
 
-	.globl	api_call3
-api_call3:
+	.globl	api_raw_call3
+api_raw_call3:
 	movem.l	%d2-%d3,-(%sp)
 	move.l	12(%sp),%d0
 	move.l	16(%sp),%d1
@@ -96,8 +96,8 @@ api_call3:
 	movem.l	(%sp)+,%d2-%d3
 	rts
 
-	.globl	api_call4
-api_call4:
+	.globl	api_raw_call4
+api_raw_call4:
 	movem.l	%d2-%d4,-(%sp)
 	move.l	16(%sp),%d0
 	move.l	20(%sp),%d1

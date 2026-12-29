@@ -72,6 +72,9 @@ int      ui_win_set_geom(int win, const gfx_rect_t *r);
 int      ui_win_invalidate(int win, const gfx_rect_t *r);
 int      ui_win_set_flags(int win, uint32_t flags);
 int      ui_win_set_title(int win, const char *title);
+int      ui_perf_get(ui_perf_t *out);
+/* Client-side switch used by benchmarks/tests; batching is on by default. */
+void     ui_draw_batch_set(int enabled);
 int      ui_win_set_unsaved(int win, int unsaved);
 int      ui_win_power_notify(int win, int action);
 int      ui_win_minimize(int win, int minimized);
@@ -89,6 +92,9 @@ int      ui_win_raise(int win);
 int      ui_win_front(void);
 int      ui_win_begin_draw(int win);
 int      ui_win_begin_scroll(int win);
+/* Redraw-only scroll transaction: succeeds on partially covered windows and
+ * clips the app's paint to each visible piece (use with ui_win_more_draw). */
+int      ui_win_begin_scroll_redraw(int win);
 /* Widget events already repaint with ui_win_begin_scroll(). After a widget
  * handles an event, ui_win_begin_draw() skips a redundant full-window paint
  * unless the app invalidated damage. */

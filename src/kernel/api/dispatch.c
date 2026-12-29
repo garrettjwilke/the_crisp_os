@@ -7,6 +7,8 @@
 
 int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
 {
+    if (num != API_UI_PERF_GET)
+        g_ui_perf.api_calls++;
     switch (num) {
     case API_VERSION:
         return CRISP_API_VERSION;
@@ -55,6 +57,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_win_begin_draw((int)a1);
     case API_UI_WIN_BEGIN_SCR:
         return ui_win_begin_scroll((int)a1);
+    case API_UI_WIN_BEGIN_SCR_REDRAW:
+        return ui_win_begin_scroll_redraw((int)a1);
     case API_UI_WIN_MORE:
         return ui_win_more_draw((int)a1);
     case API_UI_WIN_END:
@@ -149,6 +153,41 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         if (!r)
             return -1;
         gfx_fill_rect(r->x, r->y, r->w, r->h, a2);
+        return 0;
+    }
+    case API_GFX_BATCH: {
+        const gfx_batch_t *b = (const gfx_batch_t *)(uintptr_t)a1;
+        int i, n;
+        if (!b)
+            return -1;
+        n = b->count;
+        if (n > GFX_BATCH_MAX)
+            n = GFX_BATCH_MAX;
+        g_ui_perf.batches++;
+        g_ui_perf.batch_prims += (uint32_t)n;
+        for (i = 0; i < n; i++) {
+            const gfx_batch_cmd_t *c = &b->cmd[i];
+            if (c->op == GFX_BATCH_FILL) {
+                gfx_fill_rect(c->x, c->y, c->w, c->h, c->style);
+            } else if (c->op == GFX_BATCH_HLINE) {
+                gfx_hline(c->x, c->y, c->w);
+            } else if (c->op == GFX_BATCH_VLINE) {
+                gfx_vline(c->x, c->y, c->h);
+            } else if (c->op == GFX_BATCH_TEXT) {
+                gfx_draw_text(c->x, c->y, c->text, 0);
+            } else if (c->op == GFX_BATCH_TEXT_EX) {
+                gfx_text_req_t req;
+                req.x = c->x;
+                req.y = c->y;
+                req.font_id = c->font_id;
+                req.len = c->len;
+                req.style = c->style;
+                req.text = c->text;
+                gfx_draw_text_ex(&req);
+            } else if (c->op == GFX_BATCH_INVERT) {
+                gfx_invert_rect(c->x, c->y, c->w, c->h);
+            }
+        }
         return 0;
     }
     case API_GFX_FRAME_RECT: {
@@ -539,6 +578,8 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_busy_update((const char *)(uintptr_t)a1);
     case API_UI_BUSY_CANCELLED:
         return ui_busy_cancelled();
+    case API_UI_PERF_GET:
+        return ui_perf_get((ui_perf_t *)(uintptr_t)a1);
     case API_UI_APP_ICON:
         return (int32_t)(uintptr_t)ui_app_icon((const char *)(uintptr_t)a1);
     case API_UI_FILE_ICON:

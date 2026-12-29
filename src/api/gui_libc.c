@@ -8,11 +8,150 @@
 #include "crisp_gui.h"
 #include "crisp_config.h"
 
-extern int32_t api_call0(uint32_t num);
-extern int32_t api_call1(uint32_t num, uint32_t a1);
-extern int32_t api_call2(uint32_t num, uint32_t a1, uint32_t a2);
-extern int32_t api_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
-extern int32_t api_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+extern int32_t api_raw_call0(uint32_t num);
+extern int32_t api_raw_call1(uint32_t num, uint32_t a1);
+extern int32_t api_raw_call2(uint32_t num, uint32_t a1, uint32_t a2);
+extern int32_t api_raw_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3);
+extern int32_t api_raw_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
+
+/* Primitive batch: active only inside a successful window draw transaction.
+ * Any non-batched API call flushes queued primitives first, preserving order
+ * around clip changes, rich text, widgets, bitblts and scroll operations. */
+static gfx_batch_t g_batch;
+static uint8_t g_batch_active;
+static uint8_t g_batch_enabled = 1;
+static void gfx_batch_flush(void);
+
+void ui_draw_batch_set(int enabled)
+{
+    if (!enabled) {
+        gfx_batch_flush();
+        g_batch_active = 0;
+    }
+    g_batch_enabled = enabled ? 1 : 0;
+}
+
+static void gfx_batch_flush(void)
+{
+    if (g_batch.count > 0) {
+        api_raw_call1(API_GFX_BATCH, (uint32_t)(uintptr_t)&g_batch);
+        g_batch.count = 0;
+    }
+}
+
+static void gfx_batch_start(void)
+{
+    g_batch.count = 0;
+    g_batch_active = 1;
+}
+
+static void gfx_batch_stop(void)
+{
+    gfx_batch_flush();
+    g_batch_active = 0;
+}
+
+static int gfx_batch_append(uint8_t op, int x, int y, int w, int h,
+                            uint32_t style, const char *text,
+                            int font_id, int len)
+{
+    gfx_batch_cmd_t *c;
+    int n = 0;
+
+    if (!g_batch_active)
+        return 0;
+    if (text) {
+        if (len < 0)
+            n = (int)strlen(text);
+        else
+            n = len;
+        /* Locals on the app stack must not outlive the draw call: inline short
+         * strings and leave long ones on the immediate TRAP path. */
+        if (n >= GFX_BATCH_TEXT_MAX) {
+            gfx_batch_flush();
+            return 0;
+        }
+    }
+    if (g_batch.count >= GFX_BATCH_MAX)
+        gfx_batch_flush();
+    c = &g_batch.cmd[g_batch.count++];
+    c->op = op;
+    c->pad = 0;
+    c->x = (int16_t)x;
+    c->y = (int16_t)y;
+    c->w = (int16_t)w;
+    c->h = (int16_t)h;
+    c->style = style;
+    c->font_id = (int16_t)font_id;
+    c->len = (int16_t)n;
+    if (text) {
+        int i;
+        for (i = 0; i < n; i++)
+            c->text[i] = text[i];
+        c->text[n] = '\0';
+    } else {
+        c->text[0] = '\0';
+    }
+    return 1;
+}
+
+static int gfx_batch_passthrough(uint32_t num)
+{
+    switch (num) {
+    case API_VERSION:
+    case API_GFX_GET_INFO:
+    case API_GFX_MEASURE:
+    case API_GFX_FONT_COUNT:
+    case API_GFX_FONT_INFO:
+    case API_GFX_FONT_FIND:
+    case API_GFX_GET_FONT:
+    case API_GFX_FONT_HEIGHT:
+    case API_GFX_MEASURE_EX:
+    case API_UI_WIN_CONTENT:
+    case API_UI_WIN_INFO:
+    case API_UI_GET_METRICS:
+    case API_UI_GET_WORK_AREA:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void gfx_batch_gate(uint32_t num)
+{
+    if (g_batch_active && g_batch.count > 0 && !gfx_batch_passthrough(num))
+        gfx_batch_flush();
+}
+
+int32_t api_call0(uint32_t num)
+{
+    gfx_batch_gate(num);
+    return api_raw_call0(num);
+}
+
+int32_t api_call1(uint32_t num, uint32_t a1)
+{
+    gfx_batch_gate(num);
+    return api_raw_call1(num, a1);
+}
+
+int32_t api_call2(uint32_t num, uint32_t a1, uint32_t a2)
+{
+    gfx_batch_gate(num);
+    return api_raw_call2(num, a1, a2);
+}
+
+int32_t api_call3(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    gfx_batch_gate(num);
+    return api_raw_call3(num, a1, a2, a3);
+}
+
+int32_t api_call4(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    gfx_batch_gate(num);
+    return api_raw_call4(num, a1, a2, a3, a4);
+}
 
 int crisp_api_version(void)
 {
@@ -31,6 +170,11 @@ int gfx_clear(uint32_t pattern)
 
 int gfx_fill_rect(const gfx_rect_t *r, uint32_t pattern)
 {
+    if (!r)
+        return -1;
+    if (gfx_batch_append(GFX_BATCH_FILL, r->x, r->y, r->w, r->h, pattern,
+                         0, 0, 0))
+        return 0;
     return (int)api_call2(API_GFX_FILL_RECT, (uint32_t)(uintptr_t)r, pattern);
 }
 
@@ -41,16 +185,22 @@ int gfx_frame_rect(const gfx_rect_t *r)
 
 int gfx_hline(int x, int y, int w)
 {
+    if (gfx_batch_append(GFX_BATCH_HLINE, x, y, w, 1, 0, 0, 0, 0))
+        return 0;
     return (int)api_call3(API_GFX_HLINE, (uint32_t)x, (uint32_t)y, (uint32_t)w);
 }
 
 int gfx_vline(int x, int y, int h)
 {
+    if (gfx_batch_append(GFX_BATCH_VLINE, x, y, 1, h, 0, 0, 0, 0))
+        return 0;
     return (int)api_call3(API_GFX_VLINE, (uint32_t)x, (uint32_t)y, (uint32_t)h);
 }
 
 int gfx_draw_text(int x, int y, const char *s)
 {
+    if (gfx_batch_append(GFX_BATCH_TEXT, x, y, 0, 0, 0, s, 0, -1))
+        return 0;
     return (int)api_call4(API_GFX_DRAW_TEXT, (uint32_t)x, (uint32_t)y,
                           (uint32_t)(uintptr_t)s, 0);
 }
@@ -93,6 +243,9 @@ int gfx_font_height(void)
 int gfx_draw_text_ex(int x, int y, const char *s, int len, int font_id, uint32_t style)
 {
     gfx_text_req_t req;
+    if (gfx_batch_append(GFX_BATCH_TEXT_EX, x, y, 0, 0, style, s,
+                         font_id, len))
+        return 0;
     req.x = (int16_t)x;
     req.y = (int16_t)y;
     req.font_id = (int16_t)font_id;
@@ -200,6 +353,11 @@ int gfx_set_origin(int x, int y)
 
 int gfx_invert_rect(const gfx_rect_t *r)
 {
+    if (!r)
+        return -1;
+    if (gfx_batch_append(GFX_BATCH_INVERT, r->x, r->y, r->w, r->h,
+                         0, 0, 0, 0))
+        return 0;
     return (int)api_call1(API_GFX_INVERT, (uint32_t)(uintptr_t)r);
 }
 
@@ -217,6 +375,11 @@ int gfx_separator(int x, int y, int len, uint32_t flags)
 {
     return (int)api_call4(API_GFX_SEP, (uint32_t)x, (uint32_t)y,
                           (uint32_t)len, flags);
+}
+
+int ui_perf_get(ui_perf_t *out)
+{
+    return (int)api_call1(API_UI_PERF_GET, (uint32_t)(uintptr_t)out);
 }
 
 int ui_init(void)
@@ -304,24 +467,47 @@ int ui_win_front(void)
     return (int)api_call0(API_UI_WIN_FRONT);
 }
 
+static int ui_begin_batch_call(uint32_t num, int win)
+{
+    int r;
+    gfx_batch_stop();
+    r = (int)api_raw_call1(num, (uint32_t)win);
+    if (r == 0 && g_batch_enabled)
+        gfx_batch_start();
+    return r;
+}
+
 int ui_win_begin_draw(int win)
 {
-    return (int)api_call1(API_UI_WIN_BEGIN, (uint32_t)win);
+    return ui_begin_batch_call(API_UI_WIN_BEGIN, win);
 }
 
 int ui_win_begin_scroll(int win)
 {
-    return (int)api_call1(API_UI_WIN_BEGIN_SCR, (uint32_t)win);
+    return ui_begin_batch_call(API_UI_WIN_BEGIN_SCR, win);
+}
+
+int ui_win_begin_scroll_redraw(int win)
+{
+    return ui_begin_batch_call(API_UI_WIN_BEGIN_SCR_REDRAW, win);
 }
 
 int ui_win_more_draw(int win)
 {
-    return (int)api_call1(API_UI_WIN_MORE, (uint32_t)win);
+    int r;
+    gfx_batch_flush();
+    r = (int)api_raw_call1(API_UI_WIN_MORE, (uint32_t)win);
+    if (r != 0 && g_batch_enabled)
+        gfx_batch_start();
+    else
+        g_batch_active = 0;
+    return r;
 }
 
 int ui_win_end_draw(void)
 {
-    return (int)api_call0(API_UI_WIN_END);
+    gfx_batch_stop();
+    return (int)api_raw_call0(API_UI_WIN_END);
 }
 
 int ui_win_order(int *ids, int max)
@@ -1179,11 +1365,23 @@ static void sv_preview(ui_scroll_view_t *v)
     }
 }
 
+static void sv_commit_fallback(ui_scroll_view_t *v)
+{
+    v->rendered_pos = v->sb->pos;
+    sv_set_pending(v, 0);
+    /* Let the app paint through its normal full-window path at the
+     * committed offset instead of relying on a generic window redraw. */
+    if (v->redraw_all)
+        v->redraw_all(v->ctx);
+    else
+        ui_win_invalidate(v->win, 0);
+}
+
 static void sv_commit(ui_scroll_view_t *v)
 {
     gfx_rect_t clip;
     int32_t old_pos, delta;
-    int horiz, extent, ad;
+    int horiz, extent, ad, strip;
 
     if (!v || !v->sb)
         return;
@@ -1193,33 +1391,21 @@ static void sv_commit(ui_scroll_view_t *v)
         sv_preview(v);
         return;
     }
-    if (ui_win_begin_scroll(v->win) != 0) {
-        v->rendered_pos = v->sb->pos;
-        sv_set_pending(v, 0);
-        /* Let the app paint through its normal full-window path at the
-         * committed offset instead of relying on a generic window redraw. */
-        if (v->redraw_all)
-            v->redraw_all(v->ctx);
-        else
-            ui_win_invalidate(v->win, 0);
-        return;
-    }
 
-    horiz = (v->sb->flags & UI_SB_HORIZONTAL) != 0;
     clip = v->view_r;
     if (clip.w <= 0 || clip.h <= 0 || !v->paint_content) {
-        ui_win_end_draw();
-        v->rendered_pos = v->sb->pos;
-        sv_set_pending(v, 0);
-        ui_win_invalidate(v->win, 0);
+        sv_commit_fallback(v);
         return;
     }
-
+    horiz = (v->sb->flags & UI_SB_HORIZONTAL) != 0;
+    extent = horiz ? clip.w : clip.h;
     delta = (v->sb->pos - old_pos) * (v->unit > 0 ? v->unit : 1);
-    if (horiz) {
-        extent = clip.w;
-        ad = delta < 0 ? -delta : delta;
-        if (ad > 0 && ad < extent) {
+    ad = delta < 0 ? -delta : delta;
+    strip = ad > 0 && ad < extent;
+
+    /* Fast path: uncovered window, shift existing pixels and paint the strip. */
+    if (strip && ui_win_begin_scroll(v->win) == 0) {
+        if (horiz) {
             gfx_scroll_rect(&clip, -delta, 0);
             if (delta > 0) {
                 clip.x = (int16_t)(clip.x + clip.w - ad);
@@ -1227,11 +1413,7 @@ static void sv_commit(ui_scroll_view_t *v)
             } else {
                 clip.w = (int16_t)ad;
             }
-        }
-    } else {
-        extent = clip.h;
-        ad = delta < 0 ? -delta : delta;
-        if (ad > 0 && ad < extent) {
+        } else {
             gfx_scroll_rect(&clip, 0, -delta);
             if (delta > 0) {
                 clip.y = (int16_t)(clip.y + clip.h - ad);
@@ -1240,14 +1422,31 @@ static void sv_commit(ui_scroll_view_t *v)
                 clip.h = (int16_t)ad;
             }
         }
+        v->rendered_pos = v->sb->pos;
+        sv_set_pending(v, 0);
+        v->paint_content(v->ctx, &clip, v->sb->pos);
+        if (v->paint_chrome)
+            v->paint_chrome(v->ctx, 0);
+        ui_win_end_draw();
+        return;
     }
 
-    v->rendered_pos = v->sb->pos;
-    sv_set_pending(v, 0);
-    v->paint_content(v->ctx, &clip, v->sb->pos);
-    if (v->paint_chrome)
-        v->paint_chrome(v->ctx, 0);
-    ui_win_end_draw();
+    /* Covered window (or a large jump): repaint the viewport only, clipped to
+     * each visible piece. The app's chrome outside the viewport is untouched. */
+    if (ui_win_begin_scroll_redraw(v->win) == 0) {
+        v->rendered_pos = v->sb->pos;
+        sv_set_pending(v, 0);
+        clip = v->view_r;
+        do {
+            v->paint_content(v->ctx, &clip, v->sb->pos);
+            if (v->paint_chrome)
+                v->paint_chrome(v->ctx, 0);
+        } while (ui_win_more_draw(v->win));
+        ui_win_end_draw();
+        return;
+    }
+
+    sv_commit_fallback(v);
 }
 
 static void sv_schedule(ui_scroll_view_t *v)

@@ -23,6 +23,16 @@
 #define UI_TITLE_MAX  31
 #define UI_PIECES_MAX 24
 
+ui_perf_t g_ui_perf;
+
+int ui_perf_get(ui_perf_t *out)
+{
+    if (!out)
+        return -1;
+    *out = g_ui_perf;
+    return 0;
+}
+
 /* Z-order layers (lower value = further back) */
 #define UI_LAYER_DESKTOP    0
 #define UI_LAYER_NORMAL     1
@@ -1982,6 +1992,7 @@ static int apply_draw_piece(int win)
 
     if (!w || w->minimized || g_piece_i >= g_piece_n)
         return 0;
+    g_ui_perf.redraw_pieces++;
 
     win_view_screen(w, &content);
     gfx_extent_enable(0);
@@ -4077,6 +4088,49 @@ int ui_win_begin_scroll(int win)
         ui_gui_unlock();
         return -1;
     }
+    gfx_dirty_begin();
+    return 0;
+}
+
+/* Redraw-only scroll transaction for windows that are partially covered by
+ * other windows. No pixels are shifted; the caller paints the full viewport
+ * once per visible piece, using ui_win_more_draw(), and existing occluders are
+ * preserved by the compositor's piece clipping. */
+int ui_win_begin_scroll_redraw(int win)
+{
+    ui_win_t *w = win_get(win);
+    proc_t *cur = proc_current();
+    gfx_rect_t sr;
+
+    if (!w || !cur || w->pid != cur->pid || w->minimized || w->shaded)
+        return -1;
+    if ((ui_client_cur() && ui_client_cur()->redraw_live) ||
+        w->dirty_on || w->chrome_dirty || win_is_dimmed(win))
+        return -1;
+    win_view_screen(w, &sr);
+    if (sr.w <= 0 || sr.h <= 0)
+        return -1;
+
+    ui_gui_lock();
+    if (g_tip_save.buf && win != g_tip_save_win)
+        tooltip_save_invalidate();
+    chrome_save_clear();
+    g_piece_n = build_visible_pieces(win, &sr);
+    if (g_piece_n <= 0) {
+        ui_gui_unlock();
+        return -1;
+    }
+    g_piece_i = 0;
+    g_draw_win = win;
+    g_draw_preserve = 1;
+    if (!apply_draw_piece(win)) {
+        g_draw_preserve = 0;
+        g_draw_win = 0;
+        g_piece_n = 0;
+        ui_gui_unlock();
+        return -1;
+    }
+    g_ui_perf.scroll_redraws++;
     gfx_dirty_begin();
     return 0;
 }

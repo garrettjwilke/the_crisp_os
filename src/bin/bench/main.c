@@ -4,14 +4,98 @@
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
+
+static int bench_ui_phase(int win, int enabled, int frames, int mode)
+{
+    uint32_t t0;
+    int f, j;
+
+    ui_draw_batch_set(enabled);
+    ui_frame_begin();
+    t0 = get_ticks();
+    for (f = 0; f < frames; f++) {
+        if (ui_win_begin_draw(win) == 0) {
+            for (j = 0; j < 12; j++) {
+                gfx_rect_t r = { 4, (int16_t)(4 + j * 10), 220, 9 };
+                char row[24];
+                if (mode != 1) {
+                    gfx_fill_rect(&r, (uint32_t)((f + j) & 1));
+                }
+                if (mode != 0) {
+                    snprintf(row, sizeof(row), "frame %02d row %02d", f, j);
+                    gfx_draw_text(6, 5 + j * 10, row);
+                }
+            }
+            ui_win_end_draw();
+        }
+    }
+    ui_frame_end();
+    return (int)(get_ticks() - t0);
+}
+
+static void bench_ui(void)
+{
+    ui_win_desc_t d;
+    ui_perf_t a, b;
+    int win, dt_off, dt_on, mode;
+    const int frames = 30;
+    static const char *const names[3] = { "fills", "text", "mixed" };
+
+    if (ui_init() != 0) {
+        printf("  UI benchmark: ui_init failed\n");
+        return;
+    }
+    memset(&d, 0, sizeof(d));
+    d.type = UI_WIN_DOCUMENT;
+    d.flags = UI_WF_CUSTOM | UI_WF_BORDER;
+    d.x = 20;
+    d.y = 20;
+    d.w = 232;
+    d.h = 132;
+    d.title = "bench";
+    win = ui_win_create(&d);
+    if (win <= 0) {
+        printf("  UI benchmark: window create failed\n");
+        ui_shutdown();
+        return;
+    }
+    /* Warm caches and glyph blitters before measuring. */
+    bench_ui_phase(win, 0, 2, 2);
+
+    for (mode = 0; mode < 3; mode++) {
+        int prims = mode == 2 ? 720 : 360;
+        ui_perf_get(&a);
+        dt_off = bench_ui_phase(win, 0, frames, mode);
+        ui_perf_get(&b);
+        printf("  UI %-5s unbatched: %u ticks, %u TRAPs, %d prims\n",
+               names[mode], dt_off,
+               (unsigned)(b.api_calls - a.api_calls), prims);
+
+        ui_perf_get(&a);
+        dt_on = bench_ui_phase(win, 1, frames, mode);
+        ui_perf_get(&b);
+        printf("  UI %-5s batched:   %u ticks, %u TRAPs, %u batches, %u prims\n",
+               names[mode], dt_on,
+               (unsigned)(b.api_calls - a.api_calls),
+               (unsigned)(b.batches - a.batches),
+               (unsigned)(b.batch_prims - a.batch_prims));
+    }
+
+    ui_draw_batch_set(1);
+    ui_win_destroy(win);
+    ui_shutdown();
+}
 
 int main(int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
-
     printf("the crisp 68k benchmark (pid=%d)...\n", getpid());
+
+    if (argc > 1 && strcmp(argv[1], "--ui") == 0) {
+        bench_ui();
+        return 0;
+    }
 
     /* 1. Integer loop */
     uint32_t t0 = get_ticks();
