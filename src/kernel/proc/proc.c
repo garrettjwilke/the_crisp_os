@@ -257,12 +257,64 @@ static void proc_reap(proc_t *p)
     p->state = PROC_UNUSED;
 }
 
+static bool proc_parent_alive(uint16_t ppid)
+{
+    if (ppid == 0)
+        return true;
+    for (int i = 1; i < PROC_MAX; i++) {
+        proc_t *p = &g_procs[i];
+        if (p->pid == ppid && p->state != PROC_UNUSED && p->state != PROC_ZOMBIE)
+            return true;
+    }
+    return false;
+}
+
 void proc_reap_zombies(void)
 {
     for (int i = 1; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_ZOMBIE && g_procs[i].detached &&
-            &g_procs[i] != g_current)
-            proc_reap(&g_procs[i]);
+        proc_t *p = &g_procs[i];
+        if (p->state != PROC_ZOMBIE || p == g_current)
+            continue;
+        if (p->detached || !proc_parent_alive(p->ppid))
+            proc_reap(p);
+    }
+}
+
+/* Mark a process dead, wake anyone blocked on it, and reap immediately when
+ * nobody is waiting for its exit status. */
+static void proc_set_dead(proc_t *victim, int code)
+{
+    uint16_t vpid = victim->pid;
+    bool has_waiter = false;
+
+    victim->exit_code = code;
+    proc_release_io(victim);
+    for (int j = 0; j < PROC_MAX; j++) {
+        if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == vpid) {
+            g_procs[j].wait_pid = 0;
+            g_procs[j].state = PROC_RUNNABLE;
+            has_waiter = true;
+        }
+    }
+    if (victim == g_current || has_waiter)
+        victim->state = PROC_ZOMBIE;
+    else
+        proc_reap(victim);
+}
+
+/* Children live only as long as their parent/shell. Close a terminal or kill
+ * a shell and its whole process subtree goes away instead of being orphaned. */
+static void proc_cascade_children(uint16_t pid)
+{
+    for (int i = 1; i < PROC_MAX; i++) {
+        proc_t *c = &g_procs[i];
+        if (c->state == PROC_UNUSED || c->state == PROC_ZOMBIE)
+            continue;
+        if (c->ppid != pid || c == g_current)
+            continue;
+        uint16_t cpid = c->pid;
+        proc_cascade_children(cpid);
+        proc_set_dead(c, 128 + SIGTERM);
     }
 }
 
@@ -272,18 +324,9 @@ void proc_exit(int code)
     if (cur == &g_procs[0])
         return;
 
-    cur->exit_code = code;
-    proc_release_io(cur);
-    cur->state = PROC_ZOMBIE;
-
-    /* Wake any parent blocked in proc_spawn(..., wait=true) for this PID */
-    for (int i = 0; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_SLEEPING && g_procs[i].wait_pid == cur->pid) {
-            g_procs[i].wait_pid = 0;
-            g_procs[i].state = PROC_RUNNABLE;
-        }
-    }
-
+    uint16_t pid = cur->pid;
+    proc_set_dead(cur, code);
+    proc_cascade_children(pid);
     proc_yield();
 
     for (;;)
@@ -294,30 +337,7 @@ int proc_kill(uint16_t pid)
 {
     if (pid == 0)
         return -1; /* never kill kernel shell */
-    for (int i = 1; i < PROC_MAX; i++) {
-        if (g_procs[i].state != PROC_UNUSED && g_procs[i].pid == pid) {
-            if (&g_procs[i] == g_current) {
-                proc_exit(137);
-                return 0;
-            }
-            g_procs[i].exit_code = 137;
-            proc_release_io(&g_procs[i]);
-            bool has_waiter = false;
-            for (int j = 0; j < PROC_MAX; j++) {
-                if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == pid) {
-                    g_procs[j].wait_pid = 0;
-                    g_procs[j].state = PROC_RUNNABLE;
-                    has_waiter = true;
-                }
-            }
-            if (has_waiter)
-                g_procs[i].state = PROC_ZOMBIE;
-            else
-                proc_reap(&g_procs[i]);
-            return 0;
-        }
-    }
-    return -1;
+    return proc_deliver_signal(pid, SIGKILL);
 }
 
 static void proc_trampoline(void)
@@ -548,29 +568,35 @@ int proc_deliver_signal(uint16_t pid, int sig)
     if (sig <= 0 || sig >= PROC_SIG_MAX)
         return -1;
     for (int i = 0; i < PROC_MAX; i++) {
-        if (g_procs[i].state == PROC_UNUSED || g_procs[i].pid != pid)
+        proc_t *p = &g_procs[i];
+        if (p->state == PROC_UNUSED || p->pid != pid)
             continue;
-        void (*h)(int) = g_procs[i].sig_handler[sig];
-        if (h == SIG_IGN)
-            return 0;
-        if (h != SIG_DFL) {
-            g_procs[i].sig_pending |= (uint16_t)(1U << sig);
-            if (g_procs[i].state == PROC_SLEEPING && g_procs[i].wait_pid == 0)
-                g_procs[i].state = PROC_RUNNABLE;
+        if (p->state == PROC_ZOMBIE) {
+            if (p->detached || !proc_parent_alive(p->ppid))
+                proc_reap(p);
             return 0;
         }
-        /* Default action: terminate */
-        if (g_procs[i].pid == 0)
-            return -1;
-        g_procs[i].exit_code = 128 + sig;
-        proc_release_io(&g_procs[i]);
-        g_procs[i].state = PROC_ZOMBIE;
-        for (int j = 0; j < PROC_MAX; j++) {
-            if (g_procs[j].state == PROC_SLEEPING && g_procs[j].wait_pid == pid) {
-                g_procs[j].wait_pid = 0;
-                g_procs[j].state = PROC_RUNNABLE;
+        if (sig != SIGKILL) {
+            void (*h)(int) = p->sig_handler[sig];
+            if (h == SIG_IGN)
+                return 0;
+            if (h != SIG_DFL) {
+                p->sig_pending |= (uint16_t)(1U << sig);
+                if (p->state == PROC_SLEEPING && p->wait_pid == 0)
+                    p->state = PROC_RUNNABLE;
+                return 0;
             }
         }
+        /* Default action (and always SIGKILL): terminate */
+        if (p->pid == 0)
+            return -1;
+        if (p == g_current) {
+            proc_exit(128 + sig);
+            return 0;
+        }
+        uint16_t vpid = p->pid;
+        proc_set_dead(p, 128 + sig);
+        proc_cascade_children(vpid);
         return 0;
     }
     return -1;
