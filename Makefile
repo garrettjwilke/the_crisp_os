@@ -173,7 +173,9 @@ LWIP_CFLAGS := $(CFLAGS) -Wno-error -Wno-unused-parameter -Wno-sign-compare \
 # Auto-discover Base OS binaries (src/bin/<name>/ -> HD00:/bin)
 BASE_SRCS   := $(wildcard src/bin/*/main.c)
 BASE_NAMES  := $(patsubst src/bin/%/main.c,%,$(BASE_SRCS))
-GUI_BASE    := $(patsubst src/bin/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(BASE_SRCS)))
+# bench is a console tool (it only includes crisp_gui.h for its --ui microbenchmark),
+# so keep it out of the GUI app catalog/launcher/dock.
+GUI_BASE    := $(filter-out bench,$(patsubst src/bin/%/main.c,%,$(shell grep -l 'crisp_gui.h' $(BASE_SRCS))))
 BASE_TARGETS := $(addprefix $(OBJROOT)/bin/,$(BASE_NAMES))
 
 # Auto-discover Optional/Apps binaries (src/apps/<name>/ + ports/<name>/ -> HD10:/apps/bin)
