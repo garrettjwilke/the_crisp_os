@@ -369,19 +369,27 @@ int crisp_config_set(const char *path, const char *key, const char *val)
 
 int crisp_config_write(const char *path, const char *contents)
 {
+    FILE *fp;
+
     if (!path)
         return -1;
-    char dir[512];
-    strncpy(dir, path, sizeof(dir) - 1);
-    dir[sizeof(dir) - 1] = '\0';
-    char *slash = strrchr(dir, '/');
-    if (slash) {
-        *slash = '\0';
-        crisp_config_mkdirs(dir);
+    /* Fast path: the parent directory almost always exists. Only walk and
+     * create directories when the initial open fails. */
+    fp = fopen(path, "w");
+    if (!fp) {
+        char dir[512];
+        char *slash;
+        strncpy(dir, path, sizeof(dir) - 1);
+        dir[sizeof(dir) - 1] = '\0';
+        slash = strrchr(dir, '/');
+        if (slash) {
+            *slash = '\0';
+            crisp_config_mkdirs(dir);
+        }
+        fp = fopen(path, "w");
+        if (!fp)
+            return -1;
     }
-    FILE *fp = fopen(path, "w");
-    if (!fp)
-        return -1;
     if (contents)
         fputs(contents, fp);
     fclose(fp);

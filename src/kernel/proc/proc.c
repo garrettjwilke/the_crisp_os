@@ -392,11 +392,11 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
     if (hdr.bss_size > 0)
         kmemset(base + load_bytes, 0, hdr.bss_size);
 
-    /* Read and apply relocations in 64-entry (256-byte) batches instead of 4B/call */
+    /* Read and apply relocations in 256-entry (1 KB) batches instead of 4B/call */
     uint32_t rel_rem = hdr.reloc_count;
-    uint32_t rel_buf[64];
+    static uint32_t rel_buf[256];
     while (rel_rem > 0) {
-        uint32_t chunk = (rel_rem > 64U) ? 64U : rel_rem;
+        uint32_t chunk = (rel_rem > 256U) ? 256U : rel_rem;
         uint32_t nbytes = chunk * 4U;
         if (vfs_read(fd, rel_buf, nbytes) != (int)nbytes) {
             kalloc_free_pid(pid);
@@ -428,7 +428,10 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
         preempt_enable();
         return -4;
     }
+#ifdef CRISP_DEBUG
+    /* Debug builds use the fill pattern to report unused stack in proc_reap. */
     kmemset(stack, 0xA5, stack_sz);
+#endif
     *(uint32_t *)stack = PROC_STACK_CANARY;
 
     /* Copy argv into PID-owned memory so background jobs never dangle */

@@ -896,9 +896,16 @@ static int run_script_file(const char *path)
         printf("sh: cannot open %s\n", path);
         return 1;
     }
-    static char lines[32][LINE_MAX];
+    char (*lines)[LINE_MAX] = (char (*)[LINE_MAX])malloc(32U * LINE_MAX);
     int n = 0;
     char line[LINE_MAX];
+    int rc;
+
+    if (!lines) {
+        fclose(fp);
+        puts("sh: out of memory");
+        return 1;
+    }
     while (n < 32 && fgets(line, sizeof(line), fp)) {
         size_t L = strlen(line);
         while (L && (line[L - 1] == '\n' || line[L - 1] == '\r'))
@@ -908,7 +915,9 @@ static int run_script_file(const char *path)
         n++;
     }
     fclose(fp);
-    return run_lines(lines, n);
+    rc = run_lines(lines, n);
+    free(lines);
+    return rc;
 }
 
 #define TAB_MATCH_MAX 48

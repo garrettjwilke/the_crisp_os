@@ -22,7 +22,7 @@
 #define MAX_LINES 256
 #define LINE_CAP  128
 
-static char  g_lines[MAX_LINES][LINE_CAP];
+static char (*g_lines)[LINE_CAP];
 static int   g_nlines = 1;
 static int   g_cx = 0, g_cy = 0;
 static int   g_row_off = 0;
@@ -167,6 +167,12 @@ int main(int argc, char **argv)
     }
     strncpy(g_filename, argv[1], sizeof(g_filename) - 1);
     g_filename[sizeof(g_filename) - 1] = '\0';
+
+    g_lines = (char (*)[LINE_CAP])malloc((size_t)MAX_LINES * LINE_CAP);
+    if (!g_lines) {
+        puts("edit: out of memory");
+        return 1;
+    }
 
     struct winsize ws;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 2 && ws.ws_col > 10) {

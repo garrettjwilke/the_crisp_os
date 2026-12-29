@@ -40,9 +40,9 @@ typedef struct {
     int  building;
 } Rule;
 
-static Var   g_vars[MAX_VARS];
+static Var  *g_vars;
 static int   g_nvars;
-static Rule  g_rules[MAX_RULES];
+static Rule *g_rules;
 static int   g_nrules;
 static char  g_phony[MAX_PHONY][96];
 static int   g_nphony;
@@ -527,6 +527,16 @@ int main(int argc, char **argv)
     const char *chdir_to = NULL;
     const char *targets[16];
     int ntargets = 0;
+
+    /* Allocate rule/var tables lazily: kernel malloc does not zero them, so
+     * only entries actually used get initialized and the executable's BSS
+     * stays small at launch. */
+    g_rules = (Rule *)malloc(sizeof(Rule) * MAX_RULES);
+    g_vars = (Var *)malloc(sizeof(Var) * MAX_VARS);
+    if (!g_rules || !g_vars) {
+        printf("make: out of memory\n");
+        return 2;
+    }
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) {

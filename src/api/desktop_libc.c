@@ -202,21 +202,21 @@ void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p)
     p->saver_param[3][1] = 5;
 }
 
-static __attribute__((noinline)) int parse_int_key(const char *path, const char *key, int fallback)
+static __attribute__((noinline)) int parse_int_key(const char *buf, const char *key, int fallback)
 {
     char val[16];
-    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+    if (crisp_config_buf_get(buf, key, val, sizeof(val)) != 0 || !val[0])
         return fallback;
     return atoi(val);
 }
 
-static __attribute__((noinline)) void parse_pair_key(const char *path, const char *key, int *a, int *b)
+static __attribute__((noinline)) void parse_pair_key(const char *buf, const char *key, int *a, int *b)
 {
     char val[32];
     char *comma;
     if (!a || !b)
         return;
-    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+    if (crisp_config_buf_get(buf, key, val, sizeof(val)) != 0 || !val[0])
         return;
     comma = strchr(val, ',');
     if (!comma)
@@ -226,12 +226,12 @@ static __attribute__((noinline)) void parse_pair_key(const char *path, const cha
     *b = atoi(comma + 1);
 }
 
-static __attribute__((noinline)) void parse_str_key(const char *path, const char *key, char *dst, size_t cap)
+static __attribute__((noinline)) void parse_str_key(const char *buf, const char *key, char *dst, size_t cap)
 {
     char val[64];
     if (!dst || cap == 0)
         return;
-    if (crisp_config_get(path, key, val, sizeof(val)) != 0 || !val[0])
+    if (crisp_config_buf_get(buf, key, val, sizeof(val)) != 0 || !val[0])
         return;
     strncpy(dst, val, cap - 1);
     dst[cap - 1] = '\0';
@@ -614,7 +614,6 @@ int crisp_theme_load(const char *name, crisp_theme_t *out)
     char dir[128], path[168];
     int i;
     int nbi = (int)(sizeof(g_builtin_themes) / sizeof(g_builtin_themes[0]));
-    FILE *fp;
 
     if (!name || !name[0] || !out)
         return -1;
@@ -623,18 +622,17 @@ int crisp_theme_load(const char *name, crisp_theme_t *out)
     out->name[sizeof(out->name) - 1] = '\0';
 
     if (crisp_theme_dir(dir, sizeof(dir)) == 0) {
+        char buf[1024];
         snprintf(path, sizeof(path), "%s/%s.thm", dir, name);
-        fp = fopen(path, "r");
-        if (fp) {
-            fclose(fp);
-            parse_str_key(path, "desktop_pat", out->desktop_pat, sizeof(out->desktop_pat));
-            parse_str_key(path, "active_title_pat", out->active_title_pat, sizeof(out->active_title_pat));
-            parse_str_key(path, "inactive_title_pat", out->inactive_title_pat, sizeof(out->inactive_title_pat));
-            parse_str_key(path, "slim_title_pat", out->slim_title_pat, sizeof(out->slim_title_pat));
-            parse_str_key(path, "body_font", out->body_font, sizeof(out->body_font));
-            parse_str_key(path, "header_font", out->header_font, sizeof(out->header_font));
-            parse_str_key(path, "chrome_font", out->chrome_font, sizeof(out->chrome_font));
-            out->thin_title = parse_int_key(path, "thin_title", out->thin_title) ? 1 : 0;
+        if (crisp_config_read_file(path, buf, sizeof(buf)) >= 0) {
+            parse_str_key(buf, "desktop_pat", out->desktop_pat, sizeof(out->desktop_pat));
+            parse_str_key(buf, "active_title_pat", out->active_title_pat, sizeof(out->active_title_pat));
+            parse_str_key(buf, "inactive_title_pat", out->inactive_title_pat, sizeof(out->inactive_title_pat));
+            parse_str_key(buf, "slim_title_pat", out->slim_title_pat, sizeof(out->slim_title_pat));
+            parse_str_key(buf, "body_font", out->body_font, sizeof(out->body_font));
+            parse_str_key(buf, "header_font", out->header_font, sizeof(out->header_font));
+            parse_str_key(buf, "chrome_font", out->chrome_font, sizeof(out->chrome_font));
+            out->thin_title = parse_int_key(buf, "thin_title", out->thin_title) ? 1 : 0;
             return 0;
         }
     }
@@ -716,29 +714,32 @@ void crisp_theme_from_prefs(const crisp_desk_prefs_t *p, crisp_theme_t *th)
 int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
 {
     char path[512];
+    char buf[2048];
 
     if (!p)
         return -1;
     crisp_desk_prefs_defaults(p);
     if (crisp_config_app_path("desktop", "prefs", path, sizeof(path)) != 0)
         return -1;
-    p->wallpaper = parse_int_key(path, "wallpaper", p->wallpaper);
-    p->dock_icon = parse_int_key(path, "dock_icon", p->dock_icon);
+    if (crisp_config_read_file(path, buf, sizeof(buf)) < 0)
+        buf[0] = '\0';
+    p->wallpaper = parse_int_key(buf, "wallpaper", p->wallpaper);
+    p->dock_icon = parse_int_key(buf, "dock_icon", p->dock_icon);
     if (p->dock_icon != CRISP_DOCK_ICON_16)
         p->dock_icon = CRISP_DOCK_ICON_32;
-    p->dock_edit_side = parse_int_key(path, "dock_edit_side", p->dock_edit_side) ? 1 : 0;
-    p->dock_apps_view = parse_int_key(path, "dock_apps_view", p->dock_apps_view) ? 1 : 0;
-    p->dock_autohide = parse_int_key(path, "dock_autohide", p->dock_autohide) ? 1 : 0;
-    p->dock_autohide_delay = parse_int_key(path, "dock_autohide_delay", p->dock_autohide_delay);
+    p->dock_edit_side = parse_int_key(buf, "dock_edit_side", p->dock_edit_side) ? 1 : 0;
+    p->dock_apps_view = parse_int_key(buf, "dock_apps_view", p->dock_apps_view) ? 1 : 0;
+    p->dock_autohide = parse_int_key(buf, "dock_autohide", p->dock_autohide) ? 1 : 0;
+    p->dock_autohide_delay = parse_int_key(buf, "dock_autohide_delay", p->dock_autohide_delay);
     if (p->dock_autohide_delay < 0)
         p->dock_autohide_delay = 0;
     if (p->dock_autohide_delay > 2)
         p->dock_autohide_delay = 2;
-    p->dock_hide_on_max = parse_int_key(path, "dock_hide_on_max", p->dock_hide_on_max) ? 1 : 0;
-    p->title_side = parse_int_key(path, "title_side", p->title_side) ? 1 : 0;
-    p->title_dbl = parse_int_key(path, "title_dbl", p->title_dbl);
-    p->thin_title = parse_int_key(path, "thin_title", p->thin_title) ? 1 : 0;
-    p->mouse_speed = parse_int_key(path, "mouse_speed", p->mouse_speed);
+    p->dock_hide_on_max = parse_int_key(buf, "dock_hide_on_max", p->dock_hide_on_max) ? 1 : 0;
+    p->title_side = parse_int_key(buf, "title_side", p->title_side) ? 1 : 0;
+    p->title_dbl = parse_int_key(buf, "title_dbl", p->title_dbl);
+    p->thin_title = parse_int_key(buf, "thin_title", p->thin_title) ? 1 : 0;
+    p->mouse_speed = parse_int_key(buf, "mouse_speed", p->mouse_speed);
     if (p->mouse_speed < 0)
         p->mouse_speed = 0;
     if (p->mouse_speed > 3)
@@ -746,37 +747,37 @@ int crisp_desk_prefs_load(crisp_desk_prefs_t *p)
     if (p->wallpaper < 0 || p->wallpaper >= GFX_PAT_COUNT)
         p->wallpaper = GFX_PAT_LTGRAY;
     snprintf(p->desktop_pat, sizeof(p->desktop_pat), "%d", p->wallpaper);
-    p->panel_corner = parse_int_key(path, "panel_corner", p->panel_corner);
+    p->panel_corner = parse_int_key(buf, "panel_corner", p->panel_corner);
     if (p->panel_corner < CRISP_PANEL_TL || p->panel_corner > CRISP_PANEL_BR)
         p->panel_corner = CRISP_PANEL_TL;
-    p->panel_hotkey = parse_int_key(path, "panel_hotkey", p->panel_hotkey);
+    p->panel_hotkey = parse_int_key(buf, "panel_hotkey", p->panel_hotkey);
     if (p->panel_hotkey < 0 || p->panel_hotkey > 126)
         p->panel_hotkey = '/';
-    p->boot_desktop = parse_int_key(path, "boot_desktop", p->boot_desktop) ? 1 : 0;
-    p->clock_24 = parse_int_key(path, "clock_24", p->clock_24) ? 1 : 0;
-    p->date_fmt = parse_int_key(path, "date_fmt", p->date_fmt);
+    p->boot_desktop = parse_int_key(buf, "boot_desktop", p->boot_desktop) ? 1 : 0;
+    p->clock_24 = parse_int_key(buf, "clock_24", p->clock_24) ? 1 : 0;
+    p->date_fmt = parse_int_key(buf, "date_fmt", p->date_fmt);
     if (p->date_fmt < 0 || p->date_fmt > CRISP_DATE_FMT_MAX)
         p->date_fmt = CRISP_DATE_FMT_MON_DAY;
-    parse_str_key(path, "theme_name", p->theme_name, sizeof(p->theme_name));
-    parse_str_key(path, "desktop_pat", p->desktop_pat, sizeof(p->desktop_pat));
-    parse_str_key(path, "active_title_pat", p->active_title_pat, sizeof(p->active_title_pat));
-    parse_str_key(path, "inactive_title_pat", p->inactive_title_pat, sizeof(p->inactive_title_pat));
-    parse_str_key(path, "slim_title_pat", p->slim_title_pat, sizeof(p->slim_title_pat));
-    parse_str_key(path, "body_font", p->body_font, sizeof(p->body_font));
-    parse_str_key(path, "header_font", p->header_font, sizeof(p->header_font));
-    parse_str_key(path, "chrome_font", p->chrome_font, sizeof(p->chrome_font));
-    p->saver_delay = parse_int_key(path, "saver_delay", p->saver_delay);
+    parse_str_key(buf, "theme_name", p->theme_name, sizeof(p->theme_name));
+    parse_str_key(buf, "desktop_pat", p->desktop_pat, sizeof(p->desktop_pat));
+    parse_str_key(buf, "active_title_pat", p->active_title_pat, sizeof(p->active_title_pat));
+    parse_str_key(buf, "inactive_title_pat", p->inactive_title_pat, sizeof(p->inactive_title_pat));
+    parse_str_key(buf, "slim_title_pat", p->slim_title_pat, sizeof(p->slim_title_pat));
+    parse_str_key(buf, "body_font", p->body_font, sizeof(p->body_font));
+    parse_str_key(buf, "header_font", p->header_font, sizeof(p->header_font));
+    parse_str_key(buf, "chrome_font", p->chrome_font, sizeof(p->chrome_font));
+    p->saver_delay = parse_int_key(buf, "saver_delay", p->saver_delay);
     if (p->saver_delay < 0)
         p->saver_delay = 0;
     if (p->saver_delay > 86400)
         p->saver_delay = 86400;
-    parse_str_key(path, "saver_id", p->saver_id, sizeof(p->saver_id));
+    parse_str_key(buf, "saver_id", p->saver_id, sizeof(p->saver_id));
     if (!p->saver_id[0])
         strcpy(p->saver_id, "checker");
-    parse_pair_key(path, "saver_checker", &p->saver_param[0][0], &p->saver_param[0][1]);
-    parse_pair_key(path, "saver_bars", &p->saver_param[1][0], &p->saver_param[1][1]);
-    parse_pair_key(path, "saver_ball", &p->saver_param[2][0], &p->saver_param[2][1]);
-    parse_pair_key(path, "saver_stars", &p->saver_param[3][0], &p->saver_param[3][1]);
+    parse_pair_key(buf, "saver_checker", &p->saver_param[0][0], &p->saver_param[0][1]);
+    parse_pair_key(buf, "saver_bars", &p->saver_param[1][0], &p->saver_param[1][1]);
+    parse_pair_key(buf, "saver_ball", &p->saver_param[2][0], &p->saver_param[2][1]);
+    parse_pair_key(buf, "saver_stars", &p->saver_param[3][0], &p->saver_param[3][1]);
     return 0;
 }
 

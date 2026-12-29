@@ -1618,23 +1618,42 @@ int ui_win_destroy(int win)
     return (int)api_call1(API_UI_WIN_DESTROY, (uint32_t)win);
 }
 
+static int geom_event_check(const ui_event_t *ev, int rc)
+{
+    if (rc <= 0 || !ev)
+        return 0;
+    switch (ev->type) {
+    case UI_EV_REDRAW:
+    case UI_EV_RESIZE:
+    case UI_EV_FOCUS:
+    case UI_EV_MINIMIZE:
+    case UI_EV_SHADE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 int ui_poll_event(ui_event_t *out)
 {
     int rc = (int)api_call1(API_UI_POLL_EVENT, (uint32_t)(uintptr_t)out);
-    geom_poll_saves();
+    if (geom_event_check(out, rc))
+        geom_poll_saves();
     return rc;
 }
 
 int ui_wait_event(ui_event_t *out)
 {
     int rc = (int)api_call1(API_UI_WAIT_EVENT, (uint32_t)(uintptr_t)out);
-    geom_poll_saves();
+    if (geom_event_check(out, rc))
+        geom_poll_saves();
     return rc;
 }
 
 int ui_wait_event_timeout(ui_event_t *out, uint32_t ms)
 {
     int rc = (int)api_call2(API_UI_WAIT_EVENT_TO, (uint32_t)(uintptr_t)out, ms);
-    geom_poll_saves();
+    if (geom_event_check(out, rc))
+        geom_poll_saves();
     return rc;
 }

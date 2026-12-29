@@ -36,6 +36,10 @@ typedef struct {
     const char *bc_parts[UI_CRUMB_MAX];
     char        bc_store[UI_CRUMB_MAX][64];
     char        bc_paths[UI_CRUMB_MAX][512];
+    ui_sidebar_item_t places[DLG_PLACES];
+    char        place_label[DLG_PLACES][32];
+    char        place_path[DLG_PLACES][512];
+    int         place_n;
 } dlg_dir_buf_t;
 
 static int g_show_hidden = -1;
@@ -45,10 +49,6 @@ static const ui_file_type_t *g_dlg_types;
 static int g_dlg_ntypes;
 static int g_dlg_type_sel;
 static ui_file_browser_prefs_t g_dlg_prefs;
-static ui_sidebar_item_t g_dlg_places[DLG_PLACES];
-static char g_dlg_place_label[DLG_PLACES][32];
-static char g_dlg_place_path[DLG_PLACES][512];
-static int g_dlg_place_n;
 static ui_sidebar_t g_dlg_sb;
 
 #define dlg_names  (g_dlg_buf->names)
@@ -57,6 +57,10 @@ static ui_sidebar_t g_dlg_sb;
 #define dlg_sizes  (g_dlg_buf->sizes)
 #define dlg_mtimes (g_dlg_buf->mtimes)
 #define dlg_items  (g_dlg_buf->items)
+#define g_dlg_places     (g_dlg_buf->places)
+#define g_dlg_place_label (g_dlg_buf->place_label)
+#define g_dlg_place_path (g_dlg_buf->place_path)
+#define g_dlg_place_n    (g_dlg_buf->place_n)
 
 int ui_name_is_hidden(const char *name)
 {

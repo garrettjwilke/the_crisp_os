@@ -755,15 +755,51 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
     uint8_t *dst = (uint8_t *)buf;
     uint32_t abs_lba = dev->start_lba + lba;
 
-    /* Fast path: single-sector reads served from 8 KB LRU cache */
     preempt_disable();
-    if (count == 1) {
-        bcache_slot_t *hit = bcache_lookup(dev->scsi_id, abs_lba);
-        if (hit) {
-            kmemcpy(dst, hit->data, 512);
-            preempt_enable();
-            return 0;
+
+    /* Cache-aware path for sector-sized metadata reads and the <=32-sector
+     * coalesced runs crispfs uses for file data (including app binaries).
+     * Cached sectors are copied directly; misses are coalesced into one
+     * READ(10) and populate the LRU cache so re-launches hit RAM. */
+    if (count <= 32U) {
+        while (count > 0) {
+            bcache_slot_t *hit = bcache_lookup(dev->scsi_id, abs_lba);
+            if (hit) {
+                kmemcpy(dst, hit->data, 512);
+                dst += 512;
+                abs_lba++;
+                count--;
+                continue;
+            }
+            uint32_t run = 1;
+            while (run < count &&
+                   !bcache_lookup(dev->scsi_id, abs_lba + run))
+                run++;
+            {
+                uint8_t cdb[10];
+                kmemset(cdb, 0, sizeof(cdb));
+                cdb[0] = 0x28; /* READ(10) */
+                cdb[2] = (uint8_t)(abs_lba >> 24);
+                cdb[3] = (uint8_t)(abs_lba >> 16);
+                cdb[4] = (uint8_t)(abs_lba >> 8);
+                cdb[5] = (uint8_t)(abs_lba);
+                cdb[7] = (uint8_t)(run >> 8);
+                cdb[8] = (uint8_t)(run);
+                if (scsi_blk_cmd(dev->scsi_id, cdb, 10, dst, run * 512U, false) != 0) {
+                    preempt_enable();
+                    return -1;
+                }
+            }
+            for (uint32_t s = 0; s < run; s++) {
+                bcache_slot_t *slot = bcache_alloc(dev->scsi_id, abs_lba + s);
+                kmemcpy(slot->data, dst + s * 512U, 512);
+            }
+            abs_lba += run;
+            dst += run * 512U;
+            count -= run;
         }
+        preempt_enable();
+        return 0;
     }
 
     while (count > 0) {
@@ -778,17 +814,10 @@ int blk_read(blk_dev_t *dev, uint32_t lba, uint32_t count, void *buf)
         cdb[7] = (uint8_t)(chunk >> 8);
         cdb[8] = (uint8_t)(chunk);
 
-        int st = scsi_blk_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false);
-        if (st != 0) {
+        if (scsi_blk_cmd(dev->scsi_id, cdb, 10, dst, chunk * 512U, false) != 0) {
             preempt_enable();
             return -1;
         }
-
-        if (chunk == 1) {
-            bcache_slot_t *slot = bcache_alloc(dev->scsi_id, abs_lba);
-            kmemcpy(slot->data, dst, 512);
-        }
-
         abs_lba += chunk;
         dst += chunk * 512U;
         count -= chunk;

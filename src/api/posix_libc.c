@@ -173,28 +173,63 @@ long strtol(const char *s, char **endptr, int base)
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 
 static char g_getenv_bufs[4][512];
+static char g_getenv_names[4][24];
+static uint8_t g_getenv_used[4];
 static int  g_getenv_slot;
+
+static void getenv_cache_clear(void)
+{
+    g_getenv_slot = 0;
+    for (int i = 0; i < 4; i++) {
+        g_getenv_used[i] = 0;
+        g_getenv_names[i][0] = '\0';
+    }
+}
 
 char *getenv(const char *name)
 {
-    if (!name) return NULL;
-    char *buf = g_getenv_bufs[g_getenv_slot & 3];
+    int idx, i;
+    size_t len;
+    char *buf;
+
+    if (!name || !name[0]) return NULL;
+    len = strlen(name);
+    if (len < sizeof(g_getenv_names[0])) {
+        for (i = 0; i < 4; i++) {
+            if (g_getenv_used[i] && strcmp(g_getenv_names[i], name) == 0)
+                return g_getenv_bufs[i];
+        }
+    }
+    idx = g_getenv_slot & 3;
     g_getenv_slot++;
+    buf = g_getenv_bufs[idx];
+    g_getenv_used[idx] = 0;
     int r = sys_call3(SYS_GETENV, (uint32_t)(uintptr_t)name,
                       (uint32_t)(uintptr_t)buf, sizeof(g_getenv_bufs[0]));
-    return (r >= 0) ? buf : NULL;
+    if (r < 0)
+        return NULL;
+    if (len < sizeof(g_getenv_names[0])) {
+        memcpy(g_getenv_names[idx], name, len + 1);
+        g_getenv_used[idx] = 1;
+    }
+    return buf;
 }
 
 int setenv(const char *name, const char *value, int overwrite)
 {
     if (!overwrite && getenv(name) != NULL)
         return 0;
-    return sys_call2(SYS_SETENV, (uint32_t)(uintptr_t)name, (uint32_t)(uintptr_t)value);
+    int rc = sys_call2(SYS_SETENV, (uint32_t)(uintptr_t)name, (uint32_t)(uintptr_t)value);
+    if (rc == 0)
+        getenv_cache_clear();
+    return rc;
 }
 
 int unsetenv(const char *name)
 {
-    return sys_call1(SYS_UNSETENV, (uint32_t)(uintptr_t)name);
+    int rc = sys_call1(SYS_UNSETENV, (uint32_t)(uintptr_t)name);
+    getenv_cache_clear();
+    return rc;
 }
 
 /* =========================================================================

@@ -45,7 +45,7 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 #define OTA_BOOT_PATH       "/dev/boot"
 #define OTA_BOOT_TMP        "/tmp/.ota_boot"
 
-static uint8_t  g_io_buf[OTA_FLASH_CHUNK_SZ];
+static uint8_t *g_io_buf;
 static uint32_t g_crc_table[256];
 static int      g_crc_ready = 0;
 
@@ -145,7 +145,7 @@ static int tcp_send_all(int fd, const void *buf, uint32_t len)
 static int tcp_drain(int fd, uint32_t len)
 {
     while (len > 0) {
-        uint32_t chunk = len > sizeof(g_io_buf) ? (uint32_t)sizeof(g_io_buf) : len;
+        uint32_t chunk = len > OTA_FLASH_CHUNK_SZ ? (uint32_t)OTA_FLASH_CHUNK_SZ : len;
         if (tcp_recv_exact(fd, g_io_buf, chunk) != 0)
             return -1;
         len -= chunk;
@@ -738,6 +738,12 @@ int main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+
+    g_io_buf = (uint8_t *)malloc(OTA_FLASH_CHUNK_SZ);
+    if (!g_io_buf) {
+        puts("crisp-ota: out of memory");
+        return 1;
+    }
 
     /* Daemons keep only stdio; inherited descriptors can fill the table. */
     for (int fd = 3; fd < 16; fd++)

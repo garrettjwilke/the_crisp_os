@@ -215,7 +215,7 @@ LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
 .PHONY: all release debug os floppy apps apps-reset install-app build-os-arch build-apps-arch \
-	clean distclean check-toolchain size disasm emu smoke \
+	clean distclean check-toolchain size disasm emu smoke audit \
 	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
 # Default 'make' / 'make release' builds both Base OS (HD00) and persistent Apps (HD10).
@@ -796,6 +796,10 @@ size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.
 	@echo "--- [the crisp $(if $(filter 1,$(DEBUG)),debug,release) image] ---"
 	@$(SIZE) $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf
 	@ls -lh $(DISK_DSK) $(DISK_HDA) $(HOME_HDA) $(APPS_HDA)
+
+# Report per-app launch footprint (load bytes, BSS, stack, relocations).
+audit:
+	python3 scripts/app-audit.py --top 20 --flags
 
 disasm: $(KERNEL_ELF)
 	$(OBJDUMP) -d -S $(KERNEL_ELF) | less
