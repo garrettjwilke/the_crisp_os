@@ -72,6 +72,9 @@ void launch_close(void);
 void launch_draw(void);
 void launch_event(const ui_event_t *ev);
 int  launch_is_open(void);
+void launch_prepare(void);
+int  launch_pending(void);
+void launch_flush(void);
 
 int  panel_is_open(void);
 void panel_open(void);

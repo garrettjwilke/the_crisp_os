@@ -132,6 +132,11 @@ int crisp_app_is_gui(const char *path);
 int crisp_app_scan(crisp_app_ent_t *out, int max);
 int crisp_app_find(const char *name, const char *path, crisp_app_ent_t *out);
 void crisp_app_catalog_invalidate(void);
+/* Read-only view of the cached catalog. Entries stay valid until the catalog
+ * is rebuilt, which changes crisp_app_catalog_built(). */
+const crisp_app_ent_t *crisp_app_catalog(int *count);
+uint32_t crisp_app_catalog_gen(void);    /* changes on every invalidation */
+uint32_t crisp_app_catalog_built(void);  /* generation of the loaded entries */
 const gfx_icon_set_t *crisp_app_icon(const char *name);
 
 void crisp_desk_prefs_defaults(crisp_desk_prefs_t *p);
@@ -177,5 +182,6 @@ int  crisp_folder_sort_set(const char *path, int recent);
 int  crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int max);
 int  crisp_launch_uses_save(char names[][CRISP_APP_NAME], const uint16_t *counts, int n);
 int  crisp_launch_uses_bump(const char *name);
+uint32_t crisp_launch_uses_gen(void);    /* changes on every save */
 
 #endif

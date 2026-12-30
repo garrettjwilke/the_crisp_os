@@ -153,6 +153,8 @@ static crisp_app_ent_t g_known[KNOWN_MAX];
 static int g_known_n;
 static crisp_app_ent_t g_cache[CRISP_APP_MAX];
 static int g_cache_n = -1;
+static uint32_t g_cache_gen = 1;
+static uint32_t g_cache_built;
 
 static char *trim_ws(char *s)
 {
@@ -338,6 +340,25 @@ static void catalog_ensure(void)
     }
     catalog_sort(g_cache, n);
     g_cache_n = n;
+    g_cache_built = g_cache_gen;
+}
+
+const crisp_app_ent_t *crisp_app_catalog(int *count)
+{
+    catalog_ensure();
+    if (count)
+        *count = g_cache_n;
+    return g_cache;
+}
+
+uint32_t crisp_app_catalog_gen(void)
+{
+    return g_cache_gen;
+}
+
+uint32_t crisp_app_catalog_built(void)
+{
+    return g_cache_built;
 }
 
 int crisp_app_scan(crisp_app_ent_t *out, int max)
@@ -356,6 +377,7 @@ int crisp_app_scan(crisp_app_ent_t *out, int max)
 void crisp_app_catalog_invalidate(void)
 {
     g_cache_n = -1;
+    g_cache_gen++;
 }
 
 int crisp_app_find(const char *name, const char *path, crisp_app_ent_t *out)
@@ -1263,6 +1285,13 @@ int crisp_launch_uses_load(char names[][CRISP_APP_NAME], uint16_t *counts, int m
     return n;
 }
 
+static uint32_t g_uses_gen = 1;
+
+uint32_t crisp_launch_uses_gen(void)
+{
+    return g_uses_gen;
+}
+
 int crisp_launch_uses_save(char names[][CRISP_APP_NAME], const uint16_t *counts, int n)
 {
     char path[512];
@@ -1272,6 +1301,7 @@ int crisp_launch_uses_save(char names[][CRISP_APP_NAME], const uint16_t *counts,
 
     if (!names || !counts || n < 0)
         return -1;
+    g_uses_gen++;
     if (crisp_config_app_path("desktop", "launch", path, sizeof(path)) != 0)
         return -1;
     body[0] = '\0';

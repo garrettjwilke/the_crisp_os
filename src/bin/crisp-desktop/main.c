@@ -903,7 +903,8 @@ static void desk_pending_check(void)
     crisp_app_ent_t ent;
     struct stat st;
 
-    if (!g_pending_name[0] || !g_pending_floppy[0])
+    /* The open launcher reads the shared catalog; retry on a later poll. */
+    if (!g_pending_name[0] || !g_pending_floppy[0] || launch_is_open())
         return;
     if (crisp_app_find(g_pending_name, NULL, &ent) != 0)
         return;
@@ -1515,6 +1516,7 @@ int main(int argc, char **argv)
 {
     ui_win_desc_t d;
     ui_event_t ev;
+    int burst = 0;
 
     if (argc > 1 && argv[1] && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         puts("desktop - the crisp desktop shell");
@@ -1564,8 +1566,15 @@ int main(int argc, char **argv)
     ui_timer_set(g_desk, DESK_TIMER_FLOPPY, 500);
 
     while (!g_quit) {
-        if (ui_wait_event(&ev) <= 0)
-            continue;
+        /* Handle queued input first so a burst of keys paints once. */
+        if (launch_pending() && burst < 16 && ui_poll_event(&ev) > 0) {
+            burst++;
+        } else {
+            burst = 0;
+            launch_flush();
+            if (ui_wait_event(&ev) <= 0)
+                continue;
+        }
         if (ev.type == UI_EV_REDRAW && crisp_saver_host_active(&g_saver)) {
             crisp_saver_host_event(&g_saver, &ev);
             /* Covered windows still need the redraw so their dirty flags
@@ -1603,7 +1612,8 @@ int main(int argc, char **argv)
             } else if (ev.key == DESK_TIMER_NETPOLL) {
                 desk_net_poll();
             } else if (ev.key == DESK_TIMER_FLOPPY) {
-                desk_floppy_poll();
+                if (desk_floppy_poll())
+                    launch_prepare();
             } else if (ev.key == DESK_TIMER_SAVER) {
                 saver_idle_check();
                 ui_timer_set(g_desk, DESK_TIMER_SAVER, 1000);
