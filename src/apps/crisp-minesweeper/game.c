@@ -2,16 +2,32 @@
 #include <string.h>
 #include "game.h"
 
-static unsigned long ms_rand(unsigned long *state)
+static unsigned int ms_rand_below(MsGame *g, unsigned int n)
 {
-    unsigned long x = *state;
-    if (!x)
-        x = 0x9E3779B9UL;
-    x ^= (x << 13) & 0xFFFFFFFFUL;
-    x ^= x >> 17;
-    x ^= (x << 5) & 0xFFFFFFFFUL;
-    *state = x;
-    return x;
+    unsigned long x = g->rng ? g->rng : 0x9E3779B9UL;
+    unsigned int mask;
+
+    if (n <= 1)
+        return 0;
+    if (n <= 4) mask = 3;
+    else if (n <= 8) mask = 7;
+    else if (n <= 16) mask = 15;
+    else if (n <= 32) mask = 31;
+    else if (n <= 64) mask = 63;
+    else if (n <= 128) mask = 127;
+    else if (n <= 256) mask = 255;
+    else mask = 511;
+    for (;;) {
+        unsigned int r;
+        x ^= (x << 13) & 0xFFFFFFFFUL;
+        x ^= x >> 17;
+        x ^= (x << 5) & 0xFFFFFFFFUL;
+        r = (unsigned int)(x >> 16) & mask;
+        if (r < n) {
+            g->rng = x;
+            return r;
+        }
+    }
 }
 
 void ms_difficulty_info(MsDifficulty d, int *w, int *h, int *mines)
@@ -35,10 +51,10 @@ static int in_bounds(const MsGame *g, int x, int y)
     return x >= 0 && y >= 0 && x < g->w && y < g->h;
 }
 
-static void note_change(MsGame *g, int idx)
+static void note_change(MsGame *g, int x, int y)
 {
     if (g->changed_count < MS_MAX_CELLS)
-        g->changed[g->changed_count++] = (unsigned short)idx;
+        g->changed[g->changed_count++] = (unsigned short)((y << 5) | x);
 }
 
 void ms_game_new(MsGame *g, MsDifficulty d, unsigned long seed)
@@ -58,81 +74,93 @@ void ms_game_new(MsGame *g, MsDifficulty d, unsigned long seed)
 static void place_mines(MsGame *g, int safe_x, int safe_y)
 {
     int total = g->w * g->h;
-    int allowed = 0;
-    int i, k;
+    int placed = 0;
+    int sx0 = safe_x - 1, sx1 = safe_x + 1;
+    int sy0 = safe_y - 1, sy1 = safe_y + 1;
 
-    /* Collect every cell outside the 3x3 around the first click. */
-    for (i = 0; i < total; i++) {
-        int x = i % g->w;
-        int y = i / g->w;
-        if (x >= safe_x - 1 && x <= safe_x + 1 &&
-            y >= safe_y - 1 && y <= safe_y + 1)
+    memset(g->mines, 0, (size_t)total);
+    /* Random cell rejection: no division/modulo (expensive on 68000),
+     * no allowed-cell array, and the 3x3 around the first click stays safe. */
+    while (placed < g->mine_count) {
+        int x = (int)ms_rand_below(g, (unsigned int)g->w);
+        int y = (int)ms_rand_below(g, (unsigned int)g->h);
+        int idx;
+        if (x >= sx0 && x <= sx1 && y >= sy0 && y <= sy1)
             continue;
-        g->stack[allowed++] = (unsigned short)i;
-    }
-    /* Partial Fisher-Yates shuffle for mine cells. */
-    for (k = 0; k < g->mine_count && k < allowed; k++) {
-        int r = k + (int)(ms_rand(&g->rng) % (unsigned long)(allowed - k));
-        unsigned short tmp = g->stack[k];
-        g->stack[k] = g->stack[r];
-        g->stack[r] = tmp;
-        g->mines[g->stack[k]] = 1;
+        idx = y * g->w + x;
+        if (g->mines[idx])
+            continue;
+        g->mines[idx] = 1;
+        placed++;
     }
     ms_game_recount(g);
 }
 
 void ms_game_recount(MsGame *g)
 {
-    int total = g->w * g->h;
-    int i;
+    int w = g->w;
+    int h = g->h;
+    int total = w * h;
+    int i, x, y;
 
+    memset(g->counts, 0, (size_t)total);
     g->flag_count = 0;
     g->revealed_count = 0;
     for (i = 0; i < total; i++) {
-        int x = i % g->w;
-        int y = i / g->w;
-        int dx, dy;
-        int count = 0;
         if (g->flags[i])
             g->flag_count++;
         if (g->revealed[i])
             g->revealed_count++;
-        if (g->mines[i]) {
-            g->counts[i] = 0;
-            continue;
-        }
-        for (dy = -1; dy <= 1; dy++) {
-            for (dx = -1; dx <= 1; dx++) {
-                int nx = x + dx;
+    }
+    /* Increment counts only around actual mines (<=99) instead of scanning
+     * eight neighbors for all 480 cells. Nested loops avoid % and / by w. */
+    for (y = 0; y < h; y++) {
+        int row = y * w;
+        for (x = 0; x < w; x++) {
+            int dx, dy;
+            if (!g->mines[row + x])
+                continue;
+            for (dy = -1; dy <= 1; dy++) {
                 int ny = y + dy;
-                if (!dx && !dy)
+                int nrow;
+                if (ny < 0 || ny >= h)
                     continue;
-                if (in_bounds(g, nx, ny) && g->mines[ny * g->w + nx])
-                    count++;
+                nrow = ny * w;
+                for (dx = -1; dx <= 1; dx++) {
+                    int nx = x + dx;
+                    if ((!dx && !dy) || nx < 0 || nx >= w)
+                        continue;
+                    g->counts[nrow + nx]++;
+                }
             }
         }
-        g->counts[i] = (unsigned char)count;
+    }
+    for (i = 0; i < total; i++) {
+        if (g->mines[i])
+            g->counts[i] = 0;
     }
 }
 
 static void flood_reveal(MsGame *g, int sx, int sy)
 {
     int top = 0;
+    int w = g->w;
 
-    g->queued[sy * g->w + sx] = 1;
-    g->stack[top++] = (unsigned short)(sy * g->w + sx);
+    g->queued[sy * w + sx] = 1;
+    g->stack[top++] = (unsigned short)((sy << 5) | sx);
 
     while (top > 0) {
-        int idx = g->stack[--top];
-        int x = idx % g->w;
-        int y = idx / g->w;
+        unsigned short cell = g->stack[--top];
+        int x = cell & 31;
+        int y = cell >> 5;
+        int idx = y * w + x;
         int dx, dy;
 
         if (g->revealed[idx] || g->flags[idx] || g->unsure[idx])
             continue;
         g->revealed[idx] = 1;
         g->revealed_count++;
-        note_change(g, idx);
+        note_change(g, x, y);
         if (g->mines[idx]) {
             g->status = MS_LOST;
             return;
@@ -140,21 +168,21 @@ static void flood_reveal(MsGame *g, int sx, int sy)
         if (g->counts[idx] != 0)
             continue;
         for (dy = -1; dy <= 1; dy++) {
+            int ny = y + dy;
+            if (ny < 0 || ny >= g->h)
+                continue;
             for (dx = -1; dx <= 1; dx++) {
                 int nx = x + dx;
-                int ny = y + dy;
                 int nidx;
-                if (!dx && !dy)
+                if ((!dx && !dy) || nx < 0 || nx >= w)
                     continue;
-                if (!in_bounds(g, nx, ny))
-                    continue;
-                nidx = ny * g->w + nx;
+                nidx = ny * w + nx;
                 if (g->revealed[nidx] || g->flags[nidx] ||
                     g->unsure[nidx] || g->queued[nidx])
                     continue;
                 g->queued[nidx] = 1;
                 if (top < MS_MAX_CELLS)
-                    g->stack[top++] = (unsigned short)nidx;
+                    g->stack[top++] = (unsigned short)((ny << 5) | nx);
             }
         }
     }
@@ -188,7 +216,7 @@ int ms_game_mark(MsGame *g, int x, int y)
         g->unsure[idx] = 0;
         g->flag_count++;
     }
-    note_change(g, idx);
+    note_change(g, x, y);
     return 1;
 }
 

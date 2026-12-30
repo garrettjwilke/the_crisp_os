@@ -159,6 +159,7 @@ typedef struct {
 } fb_bitblt_req_t;
 
 void fb_bitblt_asm(const fb_bitblt_req_t *req);
+void fb_blit_tile16_asm(uint8_t *dst, const uint8_t *src, uint32_t stride);
 void fb_blit_icon16_asm(uint8_t *dst, uint32_t stride, const uint8_t *bits,
                         const uint8_t *mask, uint32_t h, uint32_t shift);
 void fb_blit_icon32_asm(uint8_t *dst, uint32_t stride, const uint8_t *bits,

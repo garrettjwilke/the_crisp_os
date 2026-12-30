@@ -1060,13 +1060,6 @@ void ui_dirty_add(ui_dirty_t *d, const gfx_rect_t *r)
     d->box.h = (int16_t)(y1 - y0);
 }
 
-int ui_dirty_intersects(const ui_dirty_t *d, const gfx_rect_t *r)
-{
-    if (!d || !r || !d->any)
-        return 0;
-    return gfx_rect_intersect(0, r, &d->box);
-}
-
 int ui_dirty_invalidate(ui_dirty_t *d, int win, const gfx_rect_t *r)
 {
     int rc;

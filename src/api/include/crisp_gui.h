@@ -61,7 +61,7 @@ int      gfx_blit_many(const gfx_bitblt_req_t *reqs, int count);
 
 /* Shared client-side blit batcher: collect tile/key/sprite blits and flush
  * them through gfx_blit_many(). Keeps fast-redraw code identical in every app. */
-#define GFX_BLIT_BATCH_MAX 32
+#define GFX_BLIT_BATCH_MAX 64
 typedef struct {
     gfx_bitblt_req_t req[GFX_BLIT_BATCH_MAX];
     int              count;
@@ -82,8 +82,15 @@ typedef struct {
 
 void     ui_dirty_reset(ui_dirty_t *d);
 void     ui_dirty_add(ui_dirty_t *d, const gfx_rect_t *r);
-int      ui_dirty_intersects(const ui_dirty_t *d, const gfx_rect_t *r);
 int      ui_dirty_invalidate(ui_dirty_t *d, int win, const gfx_rect_t *r);
+
+static inline int ui_dirty_intersects(const ui_dirty_t *d, const gfx_rect_t *r)
+{
+    if (!d || !r || !d->any)
+        return 0;
+    return r->x < d->box.x + d->box.w && r->x + r->w > d->box.x &&
+           r->y < d->box.y + d->box.h && r->y + r->h > d->box.y;
+}
 int      gfx_draw_icon(int x, int y, const gfx_icon_t *icon);
 int      gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size);
 int      gfx_draw_icon_label(int cx, int y, const char *s, int selected);

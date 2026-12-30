@@ -413,6 +413,7 @@ static void paint(void)
     gfx_rect_t c;
     Layout L;
     int x, y, i;
+    int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
 
     if (g_win < 0)
         return;
@@ -442,12 +443,33 @@ static void paint(void)
         if (rect_dirty(&L.face))
             add_tile_blit(&blits, face_tile_sprite(), L.face.x, L.face.y);
 
-        for (y = 0; y < g_game.h; y++) {
-            for (x = 0; x < g_game.w; x++) {
+        if (g_dirty_all) {
+            cx0 = 0; cy0 = 0;
+            cx1 = g_game.w - 1; cy1 = g_game.h - 1;
+        } else if (g_dirty.any) {
+            int dx0 = g_dirty.box.x, dy0 = g_dirty.box.y;
+            int dx1 = dx0 + g_dirty.box.w, dy1 = dy0 + g_dirty.box.h;
+            int bx0 = L.board.x, by0 = L.board.y;
+            int bx1 = bx0 + L.board.w, by1 = by0 + L.board.h;
+            int ix0 = dx0 > bx0 ? dx0 : bx0;
+            int iy0 = dy0 > by0 ? dy0 : by0;
+            int ix1 = dx1 < bx1 ? dx1 : bx1;
+            int iy1 = dy1 < by1 ? dy1 : by1;
+            if (ix0 < ix1 && iy0 < iy1) {
+                cx0 = (ix0 - bx0) >> 4;
+                cy0 = (iy0 - by0) >> 4;
+                cx1 = (ix1 - 1 - bx0) >> 4;
+                cy1 = (iy1 - 1 - by0) >> 4;
+                if (cx0 < 0) cx0 = 0;
+                if (cy0 < 0) cy0 = 0;
+                if (cx1 >= g_game.w) cx1 = g_game.w - 1;
+                if (cy1 >= g_game.h) cy1 = g_game.h - 1;
+            }
+        }
+        for (y = cy0; y <= cy1; y++) {
+            for (x = cx0; x <= cx1; x++) {
                 gfx_rect_t cr;
                 cell_rect(&L, x, y, &cr);
-                if (!rect_dirty(&cr))
-                    continue;
                 add_tile_blit(&blits, cell_tile_sprite(&g_game, y * g_game.w + x),
                               cr.x, cr.y);
             }
@@ -528,6 +550,16 @@ static void stop_timer(void)
     }
 }
 
+static void arm_timer_next(void)
+{
+    uint32_t elapsed = get_ticks() - g_start_tick;
+    uint32_t rem = 60U - (elapsed % 60U);
+    uint32_t ms = (rem * 1000U + 59U) / 60U;
+    if (ms < 20U)
+        ms = 20U;
+    ui_timer_set(g_win, TIMER_TICK, ms);
+}
+
 static void start_timer_if_needed(int was_started)
 {
     if (!was_started && g_game.started) {
@@ -537,7 +569,7 @@ static void start_timer_if_needed(int was_started)
         if (g_game.status != MS_PLAYING)
             stop_timer();
         else
-            ui_timer_set(g_win, TIMER_TICK, 250);
+            arm_timer_next();
     }
 }
 
@@ -755,9 +787,9 @@ static void invalidate_changed_cells(const Layout *L)
     if (g_game.changed_count <= 0)
         return;
     for (i = 0; i < g_game.changed_count; i++) {
-        int idx = g_game.changed[i];
-        int x = idx % g_game.w;
-        int y = idx / g_game.w;
+        int cell = g_game.changed[i];
+        int x = cell & 31;
+        int y = cell >> 5;
         if (x < minx) minx = x;
         if (x > maxx) maxx = x;
         if (y < miny) miny = y;
@@ -770,6 +802,82 @@ static void invalidate_changed_cells(const Layout *L)
     r.w = (int16_t)((maxx - minx + 1) * TILE_W);
     r.h = (int16_t)((maxy - miny + 1) * TILE_H);
     invalidate_rect(&r);
+}
+
+static void add_changed_cell_blits(gfx_blit_batch_t *b, const Layout *L)
+{
+    int i;
+    for (i = 0; i < g_game.changed_count; i++) {
+        int cell = g_game.changed[i];
+        int x = cell & 31;
+        int y = cell >> 5;
+        gfx_rect_t cr;
+        cell_rect(L, x, y, &cr);
+        add_tile_blit(b, cell_tile_sprite(&g_game, y * g_game.w + x), cr.x, cr.y);
+    }
+}
+
+/* Fast in-place path: no WM dirty box, no white clear. Only the cells that
+ * actually changed are blitted, then only the drawn extent is presented. */
+static int paint_changed_cells_preserve(const Layout *L)
+{
+    static gfx_blit_batch_t blits;
+    if (ui_win_begin_scroll(g_win) != 0)
+        return 0;
+    gfx_blit_batch_reset(&blits);
+    add_changed_cell_blits(&blits, L);
+    gfx_blit_batch_flush(&blits);
+    ui_win_end_draw();
+    ui_dirty_reset(&g_dirty);
+    g_dirty_all = 0;
+    return 1;
+}
+
+static int paint_end_state_preserve(const Layout *L)
+{
+    static gfx_blit_batch_t blits;
+    int x, y;
+
+    if (ui_win_begin_scroll(g_win) != 0)
+        return 0;
+    gfx_blit_batch_reset(&blits);
+    add_changed_cell_blits(&blits, L);
+    /* Loss: reveal the unflagged mines. Win: auto-flag remaining mines. */
+    for (y = 0; y < g_game.h; y++) {
+        for (x = 0; x < g_game.w; x++) {
+            int idx = y * g_game.w + x;
+            gfx_rect_t cr;
+            if (!g_game.mines[idx] || g_game.flags[idx] ||
+                g_game.unsure[idx] || g_game.revealed[idx])
+                continue;
+            cell_rect(L, x, y, &cr);
+            add_tile_blit(&blits, cell_tile_sprite(&g_game, idx), cr.x, cr.y);
+        }
+    }
+    add_tile_blit(&blits, face_tile_sprite(), L->face.x, L->face.y);
+    gfx_blit_batch_flush(&blits);
+    ui_win_end_draw();
+    ui_dirty_reset(&g_dirty);
+    g_dirty_all = 0;
+    return 1;
+}
+
+static int paint_mark_preserve(const Layout *L, int new_remaining)
+{
+    static gfx_blit_batch_t blits;
+    if (ui_win_begin_scroll(g_win) != 0)
+        return 0;
+    gfx_blit_batch_reset(&blits);
+    add_changed_cell_blits(&blits, L);
+    gfx_blit_batch_flush(&blits);
+    if (new_remaining != g_shown_mines) {
+        g_shown_mines = new_remaining;
+        draw_counter_value(&L->mine_text, new_remaining);
+    }
+    ui_win_end_draw();
+    ui_dirty_reset(&g_dirty);
+    g_dirty_all = 0;
+    return 1;
 }
 
 static void do_reveal_cell(int x, int y)
@@ -785,15 +893,18 @@ static void do_reveal_cell(int x, int y)
 
     start_timer_if_needed(was_started);
     if (g_game.status != old_status) {
-        /* Win/loss: whole board changes (mines / auto-flags), plus face. */
         stop_timer();
-        invalidate_rect(&L.board_frame);
-        paint_now();
-        invalidate_rect(&L.face);
-        paint_now();
+        if (!paint_end_state_preserve(&L)) {
+            invalidate_rect(&L.board_frame);
+            paint_now();
+            invalidate_rect(&L.face);
+            paint_now();
+        }
     } else {
-        invalidate_changed_cells(&L);
-        paint_now();
+        if (!paint_changed_cells_preserve(&L)) {
+            invalidate_changed_cells(&L);
+            paint_now();
+        }
     }
 }
 
@@ -808,13 +919,15 @@ static void do_mark_cell(int x, int y)
     if (!ms_game_mark(&g_game, x, y))
         return;
 
-    /* Paint the cell first, then the counter separately: keeps the WM dirty
-     * bbox from stretching between the board corner and the header. */
-    invalidate_changed_cells(&L);
-    paint_now();
-    if (ms_remaining_mines(&g_game) != old_remaining) {
-        update_mine_counter(&L, ms_remaining_mines(&g_game));
+    if (!paint_mark_preserve(&L, ms_remaining_mines(&g_game))) {
+        /* Fallback: paint the cell first, then the counter separately so the
+         * WM dirty bbox stays small. */
+        invalidate_changed_cells(&L);
         paint_now();
+        if (ms_remaining_mines(&g_game) != old_remaining) {
+            update_mine_counter(&L, ms_remaining_mines(&g_game));
+            paint_now();
+        }
     }
 }
 
@@ -1031,7 +1144,7 @@ int main(int argc, char **argv)
     if (g_game.status == MS_PLAYING && g_game.started) {
         g_start_tick = get_ticks() - (uint32_t)g_elapsed_seconds * 60U;
         g_timer_running = 1;
-        ui_timer_set(g_win, TIMER_TICK, 250);
+        arm_timer_next();
     }
 
     g_dirty_all = 1;
@@ -1052,7 +1165,7 @@ int main(int argc, char **argv)
             if (ev.key == TIMER_TICK) {
                 poll_timer();
                 if (g_timer_running)
-                    ui_timer_set(g_win, TIMER_TICK, 250);
+                    arm_timer_next();
             }
         } else if (ev.type == UI_EV_KEY) {
             handle_key(&ev);

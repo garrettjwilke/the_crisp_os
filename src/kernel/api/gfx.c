@@ -1307,11 +1307,158 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
 
 void gfx_blit_many(const gfx_bitblt_req_t *reqs, int count)
 {
-    int i;
-    if (!reqs || count <= 0)
+    uint8_t *base = draw_base();
+    int i, sh = 0;
+    int ux0 = 0, uy0 = 0, ux1 = 0, uy1 = 0, any = 0;
+
+    if (!base || !reqs || count <= 0)
         return;
-    for (i = 0; i < count; i++)
-        (void)gfx_bitblt(&reqs[i]);
+
+    /* Shield the cursor once for the whole batch instead of per tile. */
+    if (!g_back) {
+        for (i = 0; i < count; i++) {
+            const gfx_bitblt_req_t *r = &reqs[i];
+            int dx, dy, x1, y1;
+            if (!r->src || r->src_stride == 0 || r->w <= 0 || r->h <= 0)
+                continue;
+            dx = (int)r->dx + g_ox;
+            dy = (int)r->dy + g_oy;
+            x1 = dx + r->w;
+            y1 = dy + r->h;
+            if (dx < g_clip.x) dx = g_clip.x;
+            if (dy < g_clip.y) dy = g_clip.y;
+            if (x1 > g_clip.x + g_clip.w) x1 = g_clip.x + g_clip.w;
+            if (y1 > g_clip.y + g_clip.h) y1 = g_clip.y + g_clip.h;
+            if (dx < 0) dx = 0;
+            if (dy < 0) dy = 0;
+            if (x1 > (int)g_fb.width) x1 = (int)g_fb.width;
+            if (y1 > (int)g_fb.height) y1 = (int)g_fb.height;
+            if (dx >= x1 || dy >= y1)
+                continue;
+            if (!any) {
+                ux0 = dx; uy0 = dy; ux1 = x1; uy1 = y1;
+                any = 1;
+            } else {
+                if (dx < ux0) ux0 = dx;
+                if (dy < uy0) uy0 = dy;
+                if (x1 > ux1) ux1 = x1;
+                if (y1 > uy1) uy1 = y1;
+            }
+        }
+        if (any)
+            sh = cursor_shield_rect(ux0, uy0, ux1 - ux0, uy1 - uy0);
+    }
+
+    for (i = 0; i < count; i++) {
+        const gfx_bitblt_req_t *req = &reqs[i];
+        fb_bitblt_req_t hw;
+        int dx, dy, sx, sy, w, h;
+
+        if (!req->src || req->src_stride == 0 || req->w <= 0 || req->h <= 0)
+            continue;
+        g_ui_perf.bitblts++;
+        g_ui_perf.fill_pixels += (uint32_t)req->w * (uint32_t)req->h;
+        dx = (int)req->dx + g_ox;
+        dy = (int)req->dy + g_oy;
+        sx = (int)req->sx;
+        sy = (int)req->sy;
+        w = (int)req->w;
+        h = (int)req->h;
+        extent_touch((int)req->dx, (int)req->dy, (int)req->w, (int)req->h);
+
+        /* Fast 16x16 opaque tile path (board repaints) with no clip math. */
+        if (g_protect_n <= 0 && req->mode == GFX_BLIT_COPY &&
+            sx == 0 && sy == 0 && w == 16 && h == 16 &&
+            req->src_stride == 2 && (dx & 7) == 0 &&
+            dx >= g_clip.x && dy >= g_clip.y &&
+            dx + w <= g_clip.x + g_clip.w &&
+            dy + h <= g_clip.y + g_clip.h &&
+            dx >= 0 && dy >= 0 &&
+            dx + w <= (int)g_fb.width && dy + h <= (int)g_fb.height) {
+            dirty_touch(dx, dy, w, h);
+            fb_blit_tile16_asm(base + (uint32_t)dy * g_fb.stride + (dx >> 3),
+                               req->src, g_fb.stride);
+            continue;
+        }
+
+        if (dx < g_clip.x) {
+            sx += g_clip.x - dx;
+            w -= g_clip.x - dx;
+            dx = g_clip.x;
+        }
+        if (dy < g_clip.y) {
+            sy += g_clip.y - dy;
+            h -= g_clip.y - dy;
+            dy = g_clip.y;
+        }
+        if (dx + w > g_clip.x + g_clip.w)
+            w = g_clip.x + g_clip.w - dx;
+        if (dy + h > g_clip.y + g_clip.h)
+            h = g_clip.y + g_clip.h - dy;
+        if (dx < 0) {
+            sx -= dx;
+            w += dx;
+            dx = 0;
+        }
+        if (dy < 0) {
+            sy -= dy;
+            h += dy;
+            dy = 0;
+        }
+        if (dx + w > (int)g_fb.width)
+            w = (int)g_fb.width - dx;
+        if (dy + h > (int)g_fb.height)
+            h = (int)g_fb.height - dy;
+        if (sx < 0 || sy < 0)
+            continue;
+        {
+            int src_w = (int)req->src_stride * 8;
+            if (sx >= src_w)
+                continue;
+            if (sx + w > src_w)
+                w = src_w - sx;
+        }
+        if (w <= 0 || h <= 0)
+            continue;
+        dirty_touch(dx, dy, w, h);
+
+        hw.dst = base;
+        hw.src = req->src;
+        hw.dst_stride = g_fb.stride;
+        hw.src_stride = req->src_stride;
+        hw.dx = (uint16_t)dx;
+        hw.dy = (uint16_t)dy;
+        hw.sx = (uint16_t)sx;
+        hw.sy = (uint16_t)sy;
+        hw.w = (uint16_t)w;
+        hw.h = (uint16_t)h;
+        hw.mode = req->mode;
+
+        if (g_protect_n <= 0) {
+            fb_bitblt_asm(&hw);
+        } else {
+            gfx_rect_t dest;
+            gfx_rect_t pieces[16];
+            int n, k;
+            dest.x = (int16_t)dx;
+            dest.y = (int16_t)dy;
+            dest.w = (int16_t)w;
+            dest.h = (int16_t)h;
+            n = gfx_unprotected_pieces(&dest, pieces, 16);
+            for (k = 0; k < n; k++) {
+                hw.dx = (uint16_t)pieces[k].x;
+                hw.dy = (uint16_t)pieces[k].y;
+                hw.sx = (uint16_t)(sx + (pieces[k].x - dx));
+                hw.sy = (uint16_t)(sy + (pieces[k].y - dy));
+                hw.w = (uint16_t)pieces[k].w;
+                hw.h = (uint16_t)pieces[k].h;
+                fb_bitblt_asm(&hw);
+            }
+        }
+    }
+
+    if (!g_back && sh)
+        cursor_unshield(sh);
 }
 
 int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)

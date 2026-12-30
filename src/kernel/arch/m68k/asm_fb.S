@@ -2286,3 +2286,22 @@ rfr_done:
 	movem.l	(%sp)+,%d2-%d7/%a2-%a5
 	rts
 
+
+| void fb_blit_tile16_asm(uint8_t *dst, const uint8_t *src, uint32_t stride)
+| Fast opaque 16x16 tile copy (src stride 2, dest byte-aligned). Caller clipped.
+	.globl	fb_blit_tile16_asm
+fb_blit_tile16_asm:
+	movem.l	%d0-%d2/%a0-%a1,-(%sp)
+	movea.l	24(%sp),%a0		| dst
+	movea.l	28(%sp),%a1		| src
+	move.l	32(%sp),%d0		| dst stride
+	moveq	#15,%d1
+tile16_row:
+	move.b	(%a1)+,%d2
+	move.b	%d2,(%a0)
+	move.b	(%a1)+,%d2
+	move.b	%d2,1(%a0)
+	adda.l	%d0,%a0
+	dbra	%d1,tile16_row
+	movem.l	(%sp)+,%d0-%d2/%a0-%a1
+	rts
