@@ -40,6 +40,7 @@ static const struct {
     { "crisp-disk", "Disk Utility", "format erase floppy" },
     { "crisp-wordle", "Wordle", "game word puzzle guess" },
     { "crisp-minesweeper", "the crisp minesweep", "game puzzle mine flag" },
+    { "crisp-picross", "the crisp picross", "game puzzle nonogram chisel" },
 };
 
 static const char *app_title(const char *name)

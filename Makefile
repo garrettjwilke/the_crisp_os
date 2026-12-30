@@ -211,7 +211,7 @@ CURSOR_SRCS := $(wildcard assets/cursors/*.png assets/cursors/manifest.json)
 PAT_SRCS    := $(wildcard assets/patterns/*.png assets/patterns/manifest.json)
 ICON_SRCS   := $(wildcard assets/icons/*.png)
 MINESWEEPER_TILE_PNGS := $(wildcard src/apps/crisp-minesweeper/tiles/*.png)
-GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(GEN_DIR)/crisp_minesweeper_tiles.h
+GEN_HEADERS := $(GEN_DIR)/gen_cursors.h $(GEN_DIR)/gen_patterns.h $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h $(GEN_DIR)/crisp_minesweeper_tiles.h $(GEN_DIR)/crisp_picross_puzzles.h
 UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
@@ -353,6 +353,15 @@ $(GEN_DIR)/crisp_ui_icons.h: scripts/mkuiicons.py $(UI_ICON_SRCS) | $(VARIANT_DI
 
 $(GEN_DIR)/crisp_minesweeper_tiles.h: src/apps/crisp-minesweeper/tools/gen_tiles.py $(MINESWEEPER_TILE_PNGS) | $(VARIANT_DIR)
 	python3 src/apps/crisp-minesweeper/tools/gen_tiles.py $@
+
+# Always re-run the picross puzzle converter before app builds; the script
+# only rewrites the header when puzzles/world names changed, so additions,
+# edits, and deletions are always reflected on the next build.
+.PHONY: FORCE
+FORCE:
+$(GEN_DIR)/crisp_picross_puzzles.h: scripts/gen_picross_puzzles.py FORCE | $(VARIANT_DIR)
+	@mkdir -p $(GEN_DIR)
+	python3 scripts/gen_picross_puzzles.py src/apps/crisp-picross/puzzles $@
 
 $(OBJROOT)/gen/gen_cursors.o: $(GEN_DIR)/gen_cursors.c $(GEN_DIR)/gen_cursors.h | $(OBJROOT)
 	@mkdir -p $(dir $@)

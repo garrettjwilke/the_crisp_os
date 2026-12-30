@@ -8279,6 +8279,9 @@ const gfx_icon_set_t *ui_app_icon(const char *name)
     if (kstrcmp(name, "crisp-minesweeper") == 0 || kstrcmp(name, "minesweeper") == 0 ||
         kstrcmp(name, "crisp-minesweep") == 0 || kstrcmp(name, "the crisp minesweep") == 0)
         return &g_icon_minesweeper;
+    if (kstrcmp(name, "crisp-picross") == 0 || kstrcmp(name, "picross") == 0 ||
+        kstrcmp(name, "the crisp picross") == 0)
+        return &g_icon_picross;
     if (kstrcmp(name, "crisp-monitor") == 0 || kstrcmp(name, "monitor") == 0)
         return &g_icon_monitor;
     if (kstrcmp(name, "crisp-browser") == 0 || kstrcmp(name, "browser") == 0)
