@@ -39,6 +39,7 @@ static const struct {
 } g_titles[] = {
     { "crisp-disk", "Disk Utility", "format erase floppy" },
     { "crisp-wordle", "Wordle", "game word puzzle guess" },
+    { "crisp-minesweeper", "the crisp minesweep", "game puzzle mine flag" },
 };
 
 static const char *app_title(const char *name)

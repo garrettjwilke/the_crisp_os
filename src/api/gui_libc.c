@@ -342,6 +342,40 @@ int gfx_blit_many(const gfx_bitblt_req_t *reqs, int count)
                           (uint32_t)count);
 }
 
+void gfx_blit_batch_reset(gfx_blit_batch_t *b)
+{
+    if (b)
+        b->count = 0;
+}
+
+void gfx_blit_batch_flush(gfx_blit_batch_t *b)
+{
+    if (!b || b->count <= 0)
+        return;
+    gfx_blit_many(b->req, b->count);
+    b->count = 0;
+}
+
+void gfx_blit_batch_add(gfx_blit_batch_t *b, const uint8_t *src,
+                        int src_stride, int x, int y, int w, int h, int mode)
+{
+    gfx_bitblt_req_t *q;
+    if (!b || !src || w <= 0 || h <= 0)
+        return;
+    if (b->count >= GFX_BLIT_BATCH_MAX)
+        gfx_blit_batch_flush(b);
+    q = &b->req[b->count++];
+    q->src = src;
+    q->src_stride = (uint16_t)src_stride;
+    q->sx = 0;
+    q->sy = 0;
+    q->dx = (int16_t)x;
+    q->dy = (int16_t)y;
+    q->w = (int16_t)w;
+    q->h = (int16_t)h;
+    q->mode = (uint16_t)mode;
+}
+
 int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)
 {
     return (int)api_call3(API_GFX_DRAW_ICON, (uint32_t)x, (uint32_t)y,
@@ -992,6 +1026,55 @@ int ui_win_menu_set_item_flags(int win, uint16_t item_id, uint16_t flags)
 {
     return (int)api_call3(API_UI_WIN_MENU_FLAGS, (uint32_t)win,
                           (uint32_t)item_id, (uint32_t)flags);
+}
+
+void ui_dirty_reset(ui_dirty_t *d)
+{
+    if (!d)
+        return;
+    d->box.x = d->box.y = d->box.w = d->box.h = 0;
+    d->any = 0;
+}
+
+void ui_dirty_add(ui_dirty_t *d, const gfx_rect_t *r)
+{
+    int x0, y0, x1, y1, rx1, ry1;
+    if (!d || !r || r->w <= 0 || r->h <= 0)
+        return;
+    if (!d->any) {
+        d->box = *r;
+        d->any = 1;
+        return;
+    }
+    x0 = d->box.x < r->x ? d->box.x : r->x;
+    y0 = d->box.y < r->y ? d->box.y : r->y;
+    x1 = d->box.x + d->box.w;
+    y1 = d->box.y + d->box.h;
+    rx1 = r->x + r->w;
+    ry1 = r->y + r->h;
+    if (rx1 > x1) x1 = rx1;
+    if (ry1 > y1) y1 = ry1;
+    d->box.x = (int16_t)x0;
+    d->box.y = (int16_t)y0;
+    d->box.w = (int16_t)(x1 - x0);
+    d->box.h = (int16_t)(y1 - y0);
+}
+
+int ui_dirty_intersects(const ui_dirty_t *d, const gfx_rect_t *r)
+{
+    if (!d || !r || !d->any)
+        return 0;
+    return gfx_rect_intersect(0, r, &d->box);
+}
+
+int ui_dirty_invalidate(ui_dirty_t *d, int win, const gfx_rect_t *r)
+{
+    int rc;
+    if (!r)
+        return -1;
+    ui_dirty_add(d, r);
+    rc = ui_win_invalidate(win, r);
+    return rc;
 }
 
 int ui_win_xor_rect(int win, const gfx_rect_t *r)

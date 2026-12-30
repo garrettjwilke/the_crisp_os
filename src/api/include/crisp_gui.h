@@ -58,6 +58,32 @@ int      gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy);
 int      gfx_bitblt(const gfx_bitblt_req_t *req);
 /* Apply count bitblt requests in one TRAP (fewer calls for tile/key repaints). */
 int      gfx_blit_many(const gfx_bitblt_req_t *reqs, int count);
+
+/* Shared client-side blit batcher: collect tile/key/sprite blits and flush
+ * them through gfx_blit_many(). Keeps fast-redraw code identical in every app. */
+#define GFX_BLIT_BATCH_MAX 32
+typedef struct {
+    gfx_bitblt_req_t req[GFX_BLIT_BATCH_MAX];
+    int              count;
+} gfx_blit_batch_t;
+
+void     gfx_blit_batch_reset(gfx_blit_batch_t *b);
+void     gfx_blit_batch_add(gfx_blit_batch_t *b, const uint8_t *src,
+                            int src_stride, int x, int y, int w, int h, int mode);
+void     gfx_blit_batch_flush(gfx_blit_batch_t *b);
+
+/* Shared dirty-bbox tracker. The WM clears the whole dirty bbox before the
+ * app paints, so painters must redraw every item intersecting this union. */
+typedef struct {
+    gfx_rect_t box;
+    uint8_t    any;
+    uint8_t    pad[3];
+} ui_dirty_t;
+
+void     ui_dirty_reset(ui_dirty_t *d);
+void     ui_dirty_add(ui_dirty_t *d, const gfx_rect_t *r);
+int      ui_dirty_intersects(const ui_dirty_t *d, const gfx_rect_t *r);
+int      ui_dirty_invalidate(ui_dirty_t *d, int win, const gfx_rect_t *r);
 int      gfx_draw_icon(int x, int y, const gfx_icon_t *icon);
 int      gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size);
 int      gfx_draw_icon_label(int cx, int y, const char *s, int selected);

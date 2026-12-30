@@ -94,11 +94,9 @@ static unsigned char g_pressed_code;
 static int g_new_pressed;
 static int g_stats_pressed;
 
-/* Dirty-rect tracking: the WM clears the whole dirty bbox with the window
- * background before calling us, so every item intersecting our union bbox
- * must be repainted (not just the item that was invalidated). */
-static gfx_rect_t g_dirty_bbox;
-static int        g_dirty_any;
+/* Dirty-rect tracking (shared libcrisp helper: every item intersecting the
+ * WM's dirty bbox must be repainted). */
+static ui_dirty_t g_dirty;
 static int        g_dirty_all;
 
 static FontRef g_f_tile, g_f_key, g_f_small, g_f_msg, g_f_num;
@@ -484,40 +482,16 @@ static int find_key_rect(const Layout *L, unsigned char code, gfx_rect_t *out)
 
 /* ---- Invalidation ---- */
 
-static void dirty_add(const gfx_rect_t *r)
-{
-    if (!g_dirty_any) {
-        g_dirty_bbox = *r;
-        g_dirty_any = 1;
-    } else {
-        int x0 = g_dirty_bbox.x < r->x ? g_dirty_bbox.x : r->x;
-        int y0 = g_dirty_bbox.y < r->y ? g_dirty_bbox.y : r->y;
-        int x1 = g_dirty_bbox.x + g_dirty_bbox.w;
-        int y1 = g_dirty_bbox.y + g_dirty_bbox.h;
-        int rx1 = r->x + r->w;
-        int ry1 = r->y + r->h;
-        if (rx1 > x1) x1 = rx1;
-        if (ry1 > y1) y1 = ry1;
-        g_dirty_bbox.x = (int16_t)x0;
-        g_dirty_bbox.y = (int16_t)y0;
-        g_dirty_bbox.w = (int16_t)(x1 - x0);
-        g_dirty_bbox.h = (int16_t)(y1 - y0);
-    }
-}
-
 static int rect_dirty(const gfx_rect_t *r)
 {
     if (g_dirty_all)
         return 1;
-    if (!g_dirty_any)
-        return 0;
-    return gfx_rect_intersect(0, r, &g_dirty_bbox);
+    return ui_dirty_intersects(&g_dirty, r);
 }
 
 static void invalidate_rect(const gfx_rect_t *r)
 {
-    ui_win_invalidate(g_win, r);
-    dirty_add(r);
+    ui_dirty_invalidate(&g_dirty, g_win, r);
     g_need_draw = 1;
 }
 
@@ -610,26 +584,6 @@ static int key_sprite_index(unsigned char code)
     return KEY_SPR_UNUSED;
 }
 
-static void add_blit(gfx_bitblt_req_t *reqs, int *n, const unsigned char *src,
-                     int stride, int x, int y, int w, int h)
-{
-    gfx_bitblt_req_t *q = &reqs[*n];
-    q->src = src;
-    q->src_stride = (uint16_t)stride;
-    q->sx = 0;
-    q->sy = 0;
-    q->dx = (int16_t)x;
-    q->dy = (int16_t)y;
-    q->w = (int16_t)w;
-    q->h = (int16_t)h;
-    q->mode = GFX_BLIT_COPY;
-    (*n)++;
-    if (*n >= 24) {
-        gfx_blit_many(reqs, *n);
-        *n = 0;
-    }
-}
-
 static void draw_msg_glyph(const Layout *L)
 {
     if (!g_msg[0])
@@ -639,24 +593,23 @@ static void draw_msg_glyph(const Layout *L)
 
 static void paint(void)
 {
-    static gfx_bitblt_req_t reqs[24];
+    static gfx_blit_batch_t blits;
     gfx_rect_t c;
     Layout L;
-    int nreq = 0;
     int r, i, col;
 
     if (g_win < 0)
         return;
     if (ui_win_begin_draw(g_win) != 0) {
         g_dirty_all = 0;
-        g_dirty_any = 0;
+        ui_dirty_reset(&g_dirty);
         return;
     }
     do {
         if (ui_win_content(g_win, &c) != 0)
             break;
         layout_compute(&c, &L);
-        nreq = 0;
+        gfx_blit_batch_reset(&blits);
         if (g_dirty_all)
             gfx_fill_rect(&c, GFX_PAT_WHITE);
 
@@ -669,8 +622,9 @@ static void paint(void)
                 if (!rect_dirty(&tr))
                     continue;
                 spr = tile_sprite_index(r, col);
-                add_blit(reqs, &nreq, g_tile_bg[spr], SPRITE_TILE_STRIDE,
-                         tr.x, tr.y, SPRITE_TILE_W, SPRITE_TILE_H);
+                gfx_blit_batch_add(&blits, g_tile_bg[spr], SPRITE_TILE_STRIDE,
+                                   tr.x, tr.y, SPRITE_TILE_W, SPRITE_TILE_H,
+                                   GFX_BLIT_COPY);
             }
         }
         for (r = 0; r < 3; r++) {
@@ -681,18 +635,20 @@ static void paint(void)
                     continue;
                 spr = key_sprite_index(k->code);
                 if (k->r.w == SPRITE_KEYDEL_W)
-                    add_blit(reqs, &nreq, g_key_del_bg[spr], SPRITE_KEYDEL_STRIDE,
-                             k->r.x, k->r.y, SPRITE_KEYDEL_W, SPRITE_KEY_H);
+                    gfx_blit_batch_add(&blits, g_key_del_bg[spr], SPRITE_KEYDEL_STRIDE,
+                                       k->r.x, k->r.y, SPRITE_KEYDEL_W, SPRITE_KEY_H,
+                                       GFX_BLIT_COPY);
                 else if (k->r.w == SPRITE_KEYENTER_W)
-                    add_blit(reqs, &nreq, g_key_enter_bg[spr], SPRITE_KEYENTER_STRIDE,
-                             k->r.x, k->r.y, SPRITE_KEYENTER_W, SPRITE_KEY_H);
+                    gfx_blit_batch_add(&blits, g_key_enter_bg[spr], SPRITE_KEYENTER_STRIDE,
+                                       k->r.x, k->r.y, SPRITE_KEYENTER_W, SPRITE_KEY_H,
+                                       GFX_BLIT_COPY);
                 else
-                    add_blit(reqs, &nreq, g_key_bg[spr], SPRITE_KEY_STRIDE,
-                             k->r.x, k->r.y, SPRITE_KEY_W, SPRITE_KEY_H);
+                    gfx_blit_batch_add(&blits, g_key_bg[spr], SPRITE_KEY_STRIDE,
+                                       k->r.x, k->r.y, SPRITE_KEY_W, SPRITE_KEY_H,
+                                       GFX_BLIT_COPY);
             }
         }
-        if (nreq > 0)
-            gfx_blit_many(reqs, nreq);
+        gfx_blit_batch_flush(&blits);
 
         if (rect_dirty(&L.new_btn))
             ui_draw_icon_button(&L.new_btn, &crisp_icon_sparkles,
@@ -772,7 +728,7 @@ static void paint(void)
     ui_win_end_draw();
 
     g_dirty_all = 0;
-    g_dirty_any = 0;
+    ui_dirty_reset(&g_dirty);
 }
 
 /* ---- Game actions ---- */
@@ -1081,29 +1037,18 @@ static void handle_mouse(const ui_event_t *ev)
 
     if (!get_layout(&L))
         return;
-    if (ev->type == UI_EV_MOUSE_MOVE) {
-        if (!g_pressed_code && !g_new_pressed && !g_stats_pressed) {
-            if (gfx_rect_contains(&L.new_btn, ev->x, ev->y) ||
-                gfx_rect_contains(&L.stats_btn, ev->x, ev->y) ||
-                key_at(&L, ev->x, ev->y, &code))
-                ui_set_cursor(UI_CURSOR_HAND);
-            else
-                ui_set_cursor(UI_CURSOR_ARROW);
-        }
-    } else if (ev->type == UI_EV_MOUSE_DOWN) {
+    if (ev->type == UI_EV_MOUSE_DOWN) {
         if (ev->buttons && !(ev->buttons & UI_BTN_LEFT))
             return;
         if (gfx_rect_contains(&L.new_btn, ev->x, ev->y)) {
             g_new_pressed = 1;
             ui_capture_set(g_win);
-            ui_set_cursor(UI_CURSOR_HAND);
             mark_new_btn();
             return;
         }
         if (gfx_rect_contains(&L.stats_btn, ev->x, ev->y)) {
             g_stats_pressed = 1;
             ui_capture_set(g_win);
-            ui_set_cursor(UI_CURSOR_HAND);
             mark_stats_btn();
             return;
         }
@@ -1113,7 +1058,6 @@ static void handle_mouse(const ui_event_t *ev)
             mark_key(g_pressed_code);
         g_pressed_code = code;
         ui_capture_set(g_win);
-        ui_set_cursor(UI_CURSOR_HAND);
         mark_key(g_pressed_code);
     } else if (ev->type == UI_EV_MOUSE_UP) {
         if (g_new_pressed || g_stats_pressed) {
@@ -1126,10 +1070,6 @@ static void handle_mouse(const ui_event_t *ev)
             mark_stats_btn();
             hit = was_new ? gfx_rect_contains(&L.new_btn, ev->x, ev->y)
                           : gfx_rect_contains(&L.stats_btn, ev->x, ev->y);
-            if (key_at(&L, ev->x, ev->y, &code) || hit)
-                ui_set_cursor(UI_CURSOR_HAND);
-            else
-                ui_set_cursor(UI_CURSOR_ARROW);
             if (hit) {
                 if (was_new)
                     request_new_game();
@@ -1147,10 +1087,6 @@ static void handle_mouse(const ui_event_t *ev)
             mark_key(pressed);
             if (key_at(&L, ev->x, ev->y, &code) && code == pressed)
                 activate_key(code);
-            if (key_at(&L, ev->x, ev->y, &code))
-                ui_set_cursor(UI_CURSOR_HAND);
-            else
-                ui_set_cursor(UI_CURSOR_ARROW);
         }
     }
 }
@@ -1271,6 +1207,7 @@ int main(int argc, char **argv)
     ui_win_set_icon(g_win, crisp_app_icon(APP_NAME));
     ui_win_geom_watch(g_win, APP_NAME);
     ui_win_set_overflow(g_win, UI_OVERFLOW_CLIP);
+    ui_set_cursor(UI_CURSOR_ARROW);
 
     mark_all();
     paint();
@@ -1289,8 +1226,7 @@ int main(int argc, char **argv)
             /* No popup menu: shortcuts are handled in handle_key(). */
         } else if (ev.type == UI_EV_KEY) {
             handle_key(&ev);
-        } else if (ev.type == UI_EV_MOUSE_MOVE ||
-                   ev.type == UI_EV_MOUSE_DOWN ||
+        } else if (ev.type == UI_EV_MOUSE_DOWN ||
                    ev.type == UI_EV_MOUSE_UP) {
             handle_mouse(&ev);
         } else if (ev.type == UI_EV_FOCUS) {

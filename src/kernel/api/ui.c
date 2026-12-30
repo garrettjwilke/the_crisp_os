@@ -8276,6 +8276,8 @@ const gfx_icon_set_t *ui_app_icon(const char *name)
         return &g_icon_epub;
     if (kstrcmp(name, "crisp-wordle") == 0 || kstrcmp(name, "wordle") == 0)
         return &g_icon_wordle;
+    if (kstrcmp(name, "crisp-minesweeper") == 0 || kstrcmp(name, "minesweeper") == 0)
+        return &g_icon_minesweeper;
     if (kstrcmp(name, "crisp-monitor") == 0 || kstrcmp(name, "monitor") == 0)
         return &g_icon_monitor;
     if (kstrcmp(name, "crisp-browser") == 0 || kstrcmp(name, "browser") == 0)
