@@ -9,6 +9,7 @@
 
 #define CRISP_APP_MAX      32
 #define CRISP_APP_NAME     16
+#define CRISP_APP_TITLE    28
 #define CRISP_APP_PATH     96
 #define CRISP_APP_FLOPPY   32
 #define CRISP_DOCK_MAX_32  10
@@ -53,7 +54,8 @@ static inline int crisp_dock_max_slots(int dock_icon)
 #define CRISP_APP_PANEL_MAX 6
 
 typedef struct {
-    char name[CRISP_APP_NAME];
+    char name[CRISP_APP_NAME];      /* binary name, e.g. "crisp-browser" */
+    char title[CRISP_APP_TITLE];    /* display name, e.g. "Browser" */
     char path[CRISP_APP_PATH];
     char floppy[CRISP_APP_FLOPPY];  /* required floppy volume label, or "" */
 } crisp_app_ent_t;
@@ -129,6 +131,8 @@ typedef struct {
 } crisp_app_panel_opt_t;
 
 int crisp_app_is_gui(const char *path);
+int crisp_app_is_hidden(const char *name);
+void crisp_app_display_name(const char *name, char *out, size_t cap);
 int crisp_app_scan(crisp_app_ent_t *out, int max);
 int crisp_app_find(const char *name, const char *path, crisp_app_ent_t *out);
 void crisp_app_catalog_invalidate(void);

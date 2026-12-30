@@ -40,6 +40,7 @@ enum {
 
 typedef struct {
     char     name[28];
+    char     title[CRISP_APP_TITLE];
     char     label[28];
     char     path[120];
     uint32_t mtime;
@@ -111,7 +112,7 @@ void apps_popup_close(void)
 
 static void prepare_label(popup_item_t *it)
 {
-    it->label_w = (int16_t)gfx_truncate_text(it->name, it->label,
+    it->label_w = (int16_t)gfx_truncate_text(it->title, it->label,
                                              (int)sizeof(it->label),
                                              APPS_CELL_W - 4, NULL);
 }
@@ -142,15 +143,25 @@ static void load_apps_items(void)
         n = 0;
     for (i = 0; i < n && g_nitems < POPUP_MAX; i++) {
         popup_item_t *it;
-        if (!all[i].name[0] || strcmp(all[i].name, "desktop") == 0)
+        if (!all[i].name[0] || crisp_app_is_hidden(all[i].name))
             continue;
         it = &g_items[g_nitems++];
         memset(it, 0, sizeof(*it));
         strncpy(it->name, all[i].name, sizeof(it->name) - 1);
+        strncpy(it->title, all[i].title, sizeof(it->title) - 1);
         strncpy(it->path, all[i].path, sizeof(it->path) - 1);
         it->kind = PI_APP;
         it->icon_kind = IK_APP;
         prepare_label(it);
+    }
+    {
+        int j;
+        for (i = 1; i < g_nitems; i++) {
+            popup_item_t tmp = g_items[i];
+            for (j = i; j > 0 && strcmp(g_items[j - 1].title, tmp.title) > 0; j--)
+                g_items[j] = g_items[j - 1];
+            g_items[j] = tmp;
+        }
     }
 }
 
@@ -166,6 +177,7 @@ static void load_dir_items(void)
         popup_item_t *it = &g_items[g_nitems++];
         memset(it, 0, sizeof(*it));
         strcpy(it->name, "Open in Files");
+        strcpy(it->title, it->name);
         strncpy(it->path, g_cur_dir, sizeof(it->path) - 1);
         it->kind = PI_OPEN_FILES;
         it->icon_kind = IK_FILES;
@@ -176,6 +188,7 @@ static void load_dir_items(void)
         popup_item_t *it = &g_items[g_nitems++];
         memset(it, 0, sizeof(*it));
         strcpy(it->name, "..");
+        strcpy(it->title, it->name);
         it->kind = PI_UP;
         it->icon_kind = IK_UP;
         prepare_label(it);
@@ -190,6 +203,7 @@ static void load_dir_items(void)
             it = &g_items[g_nitems++];
             memset(it, 0, sizeof(*it));
             strncpy(it->name, ent->d_name, sizeof(it->name) - 1);
+            strncpy(it->title, ent->d_name, sizeof(it->title) - 1);
             if (strcmp(g_cur_dir, "/") == 0)
                 snprintf(it->path, sizeof(it->path), "/%s", ent->d_name);
             else
@@ -529,7 +543,7 @@ static void apps_paint_content(void *ctx, const gfx_rect_t *clip, int32_t pos)
             continue;
         if (g_prefs.dock_apps_view || (g_dir_mode && i == 0)) {
             gfx_draw_icon_size(r.x + 2, r.y + 2, ic, GFX_ICON_SMALL);
-            gfx_draw_text(r.x + 22, r.y + 4, g_items[i].name);
+            gfx_draw_text(r.x + 22, r.y + 4, g_items[i].title);
         } else {
             int cx = r.x + r.w / 2;
             gfx_draw_icon_size(cx - 16, r.y + 3, ic, GFX_ICON_LARGE);

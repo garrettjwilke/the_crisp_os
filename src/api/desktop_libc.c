@@ -42,6 +42,93 @@ int crisp_app_is_gui(const char *path)
     return flags == 1;
 }
 
+int crisp_app_is_hidden(const char *name)
+{
+    if (!name)
+        return 0;
+    return strcmp(name, "crisp-desktop") == 0 || strcmp(name, "desktop") == 0;
+}
+
+static const struct {
+    const char *bin;
+    const char *title;
+} g_app_titles[] = {
+    { "crisp-desktop",     "Desktop"     },
+    { "desktop",           "Desktop"     },
+    { "crisp-files",       "Files"       },
+    { "files",             "Files"       },
+    { "crisp-terminal",    "Terminal"    },
+    { "terminal",          "Terminal"    },
+    { "crisp-text-edit",   "Editor"      },
+    { "editor",            "Editor"      },
+    { "crisp-settings",    "Settings"    },
+    { "settings",          "Settings"    },
+    { "crisp-monitor",     "Monitor"     },
+    { "monitor",           "Monitor"     },
+    { "crisp-disk",        "Disks"       },
+    { "crisp-browser",     "Browser"     },
+    { "crisp-book",        "Books"       },
+    { "epubReader",        "Books"       },
+    { "crisp-wiki",        "Wiki"        },
+    { "crisp-wordle",      "Wordle"      },
+    { "crisp-minesweeper", "Minesweeper" },
+    { "crisp-picross",     "Picross"     },
+    { "crisp-gui-lab",     "GUI Lab"     },
+    { "crisp-share",       "File Share"  },
+    { "crisp-ssh",         "SSH"         },
+};
+
+void crisp_app_display_name(const char *name, char *out, size_t cap)
+{
+    unsigned i;
+    size_t o = 0;
+    const char *p;
+    int word = 1;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = '\0';
+    if (!name || !name[0])
+        return;
+    for (i = 0; i < sizeof(g_app_titles) / sizeof(g_app_titles[0]); i++) {
+        if (strcmp(g_app_titles[i].bin, name) == 0) {
+            strncpy(out, g_app_titles[i].title, cap - 1);
+            out[cap - 1] = '\0';
+            return;
+        }
+    }
+    if (strncmp(name, "crisp-", 6) == 0)
+        name += 6;
+    for (p = name; *p && o + 1 < cap; p++) {
+        char c = *p;
+        if (c == '-' || c == '_') {
+            if (o > 0 && out[o - 1] != ' ')
+                out[o++] = ' ';
+            word = 1;
+            continue;
+        }
+        if (word && c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        out[o++] = c;
+        word = 0;
+    }
+    out[o] = '\0';
+    if (o == 0) {
+        strncpy(out, name, cap - 1);
+        out[cap - 1] = '\0';
+    }
+}
+
+static void set_app_title(crisp_app_ent_t *e, const char *explicit_title)
+{
+    if (explicit_title && explicit_title[0]) {
+        strncpy(e->title, explicit_title, CRISP_APP_TITLE - 1);
+        e->title[CRISP_APP_TITLE - 1] = '\0';
+    } else {
+        crisp_app_display_name(e->name, e->title, sizeof(e->title));
+    }
+}
+
 static int catalog_has(const crisp_app_ent_t *out, int n, const char *name)
 {
     int i;
@@ -78,6 +165,7 @@ static int catalog_add_dir(const char *dir, crisp_app_ent_t *out, int max, int n
         memset(&out[n], 0, sizeof(out[n]));
         strncpy(out[n].name, ent->d_name, CRISP_APP_NAME - 1);
         out[n].name[CRISP_APP_NAME - 1] = '\0';
+        set_app_title(&out[n], NULL);
         strncpy(out[n].path, path, CRISP_APP_PATH - 1);
         out[n].path[CRISP_APP_PATH - 1] = '\0';
         n++;
@@ -112,7 +200,7 @@ static __attribute__((noinline)) int catalog_load_index(const char *idx_path, cr
         return -1;
     while (n < max && fgets(line, sizeof(line), fp)) {
         char *p = line;
-        char *sp;
+        char *sp, *path, *title, *end;
         size_t len;
         while (*p == ' ' || *p == '\t')
             p++;
@@ -121,18 +209,40 @@ static __attribute__((noinline)) int catalog_load_index(const char *idx_path, cr
         len = strlen(p);
         while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r'))
             p[--len] = '\0';
-        sp = strchr(p, ' ');
-        if (!sp || sp == p || !sp[1])
+        sp = p;
+        while (*sp && *sp != ' ' && *sp != '\t')
+            sp++;
+        if (!*sp)
             continue;
-        *sp = '\0';
+        *sp++ = '\0';
         if (strcmp(p, "crisp-setup") == 0)
             continue;
         if (catalog_has(out, n, p))
             continue;
+        while (*sp == ' ' || *sp == '\t')
+            sp++;
+        if (!*sp)
+            continue;
+        path = sp;
+        end = path;
+        while (*end && *end != ' ' && *end != '\t')
+            end++;
+        title = end;
+        if (*end) {
+            *end++ = '\0';
+            while (*end == ' ' || *end == '\t')
+                end++;
+            title = end;
+        } else {
+            title = NULL;
+        }
+        while (title && (*title == '\r' || *title == '\n'))
+            *title = '\0';
         memset(&out[n], 0, sizeof(out[n]));
         strncpy(out[n].name, p, CRISP_APP_NAME - 1);
         out[n].name[CRISP_APP_NAME - 1] = '\0';
-        strncpy(out[n].path, sp + 1, CRISP_APP_PATH - 1);
+        set_app_title(&out[n], title);
+        strncpy(out[n].path, path, CRISP_APP_PATH - 1);
         out[n].path[CRISP_APP_PATH - 1] = '\0';
         n++;
         loaded = 1;
@@ -186,7 +296,8 @@ static void floppy_label_path(char *out, size_t cap, const char *label)
     out[n] = '\0';
 }
 
-static void known_add(const char *name, const char *label, const char *rel)
+static void known_add(const char *name, const char *label, const char *rel,
+                      const char *title)
 {
     crisp_app_ent_t *e = NULL;
     char slabel[CRISP_APP_FLOPPY];
@@ -214,6 +325,7 @@ static void known_add(const char *name, const char *label, const char *rel)
         memset(e, 0, sizeof(*e));
         strncpy(e->name, name, CRISP_APP_NAME - 1);
     }
+    set_app_title(e, title);
     memset(e->floppy, 0, sizeof(e->floppy));
     strncpy(e->floppy, label, CRISP_APP_FLOPPY - 1);
     strncpy(e->path, path, CRISP_APP_PATH - 1);
@@ -223,7 +335,7 @@ static void known_add(const char *name, const char *label, const char *rel)
 static void manifest_line(char *line, const char *default_label)
 {
     char *p = trim_ws(line);
-    char *bar, *name, *label, *rel;
+    char *bar, *name, *label, *rel, *title = NULL;
 
     if (!p[0] || p[0] == '#')
         return;
@@ -233,17 +345,29 @@ static void manifest_line(char *line, const char *default_label)
     *bar++ = '\0';
     name = trim_ws(p);
     if (default_label) {
+        char *bar2;
         label = (char *)default_label;
+        bar2 = strchr(bar, '|');
+        if (bar2) {
+            *bar2++ = '\0';
+            title = trim_ws(bar2);
+        }
         rel = trim_ws(bar);
     } else {
         char *bar2 = strchr(bar, '|');
+        char *bar3;
         if (!bar2)
             return;
         *bar2++ = '\0';
         label = trim_ws(bar);
+        bar3 = strchr(bar2, '|');
+        if (bar3) {
+            *bar3++ = '\0';
+            title = trim_ws(bar3);
+        }
         rel = trim_ws(bar2);
     }
-    known_add(name, label, rel);
+    known_add(name, label, rel, title);
 }
 
 static void manifest_read(const char *file_path, const char *default_label)
@@ -289,7 +413,7 @@ static void scan_floppy_dir(const char *vol_path, const char *rel_dir,
         if (!crisp_app_is_gui(full))
             continue;
         snprintf(rel, sizeof(rel), "%s/%s", rel_dir, ent->d_name);
-        known_add(ent->d_name, label, rel);
+        known_add(ent->d_name, label, rel, NULL);
     }
     closedir(d);
 }

@@ -8,7 +8,7 @@
 #define LIST_Y     26
 #define CONTENT_H  (ROW_Y0 + LAUNCH_ROWS * ROW_H + 2)
 #define RUN_MAX    16
-#define KEY_POOL   (CRISP_APP_MAX * (CRISP_APP_NAME + 1) + 320)
+#define KEY_POOL   (CRISP_APP_MAX * (CRISP_APP_NAME + CRISP_APP_TITLE + 56))
 
 /* Row contents recorded in g_shown[]. */
 #define ROW_EMPTY  0
@@ -29,6 +29,7 @@ static const crisp_app_ent_t *g_apps;
 static launch_idx_t g_idx[CRISP_APP_MAX];
 static char g_keys[KEY_POOL];
 static uint8_t g_order[CRISP_APP_MAX];
+static uint8_t g_src[CRISP_APP_MAX]; /* visible index -> catalog index */
 static int g_napps;
 static uint32_t g_cat_gen;
 static uint32_t g_uses_gen;
@@ -57,26 +58,34 @@ int launch_is_open(void)
     return g_launch > 0;
 }
 
-/* Friendly names and search words for apps whose binary name differs. */
+/* Extra search words for apps; display names live in the app catalog. */
 static const struct {
     const char *bin;
-    const char *title;
     const char *words;
-} g_titles[] = {
-    { "crisp-disk", "Disk Utility", "format erase floppy" },
-    { "crisp-wordle", "Wordle", "game word puzzle guess" },
-    { "crisp-minesweeper", "the crisp minesweep", "game puzzle mine flag" },
-    { "crisp-picross", "the crisp picross", "game puzzle nonogram chisel" },
+} g_keywords[] = {
+    { "crisp-disk",        "format erase floppy" },
+    { "crisp-wordle",      "game word puzzle guess" },
+    { "crisp-minesweeper", "game puzzle mine flag" },
+    { "crisp-picross",     "game puzzle nonogram chisel" },
+    { "crisp-book",        "read epub ebook" },
+    { "crisp-browser",     "web internet page" },
+    { "crisp-files",       "file manager folder" },
+    { "crisp-text-edit",   "text editor" },
+    { "crisp-settings",    "preferences control panel" },
+    { "crisp-terminal",    "shell console" },
+    { "crisp-wiki",        "encyclopedia article" },
+    { "crisp-share",       "file transfer http" },
+    { "crisp-monitor",     "system status cpu ram" },
 };
 
-static int title_find(const char *name)
+static const char *keywords_find(const char *name)
 {
     unsigned i;
-    for (i = 0; i < sizeof(g_titles) / sizeof(g_titles[0]); i++) {
-        if (strcmp(g_titles[i].bin, name) == 0)
-            return (int)i;
+    for (i = 0; i < sizeof(g_keywords) / sizeof(g_keywords[0]); i++) {
+        if (strcmp(g_keywords[i].bin, name) == 0)
+            return g_keywords[i].words;
     }
-    return -1;
+    return NULL;
 }
 
 static inline char lower(char c)
@@ -89,45 +98,50 @@ static inline uint32_t char_bit(char c)
     return 1UL << (c & 31);
 }
 
-static int key_add(int pos, const char *s, uint32_t *mask)
+static int key_add(int pos, const char *s, uint32_t *mask, int cap)
 {
-    if (!*s)
+    if (!s || !*s)
         return pos;
-    while (*s) {
+    while (*s && pos + 1 < cap) {
         char c = lower(*s++);
         *mask |= char_bit(c);
         g_keys[pos++] = c;
     }
-    g_keys[pos++] = '\0';
+    if (pos < cap)
+        g_keys[pos++] = '\0';
     return pos;
 }
 
 static void index_build(void)
 {
-    int i, pos = 0;
+    int total, i, pos = 0;
 
-    g_apps = crisp_app_catalog(&g_napps);
+    g_apps = crisp_app_catalog(&total);
     g_cat_gen = crisp_app_catalog_built();
-    for (i = 0; i < g_napps; i++) {
-        launch_idx_t *e = &g_idx[i];
-        const char *name = g_apps[i].name;
-        int t = title_find(name);
+    g_napps = 0;
+    for (i = 0; i < total && g_napps < CRISP_APP_MAX; i++) {
+        const crisp_app_ent_t *app = &g_apps[i];
+        launch_idx_t *e;
+        const char *name = app->name;
+        const char *words;
+        int vi;
 
-        e->title = name;
+        if (!name[0] || crisp_app_is_hidden(name))
+            continue;
+        vi = g_napps++;
+        g_src[vi] = (uint8_t)i;
+        e = &g_idx[vi];
+        e->title = app->title[0] ? app->title : name;
         e->icon = crisp_app_icon(name);
         e->mask = 0;
         e->key = (uint16_t)pos;
-        pos = key_add(pos, name, &e->mask);
-        if (t >= 0) {
-            e->title = g_titles[t].title;
-            /* Always leave room for the names of the remaining apps. */
-            if (pos + (int)(strlen(g_titles[t].title) + strlen(g_titles[t].words)) + 3 +
-                (g_napps - i - 1) * (CRISP_APP_NAME + 1) <= KEY_POOL) {
-                pos = key_add(pos, g_titles[t].title, &e->mask);
-                pos = key_add(pos, g_titles[t].words, &e->mask);
-            }
-        }
-        g_keys[pos++] = '\0';
+        pos = key_add(pos, name, &e->mask, KEY_POOL);
+        pos = key_add(pos, e->title, &e->mask, KEY_POOL);
+        words = keywords_find(name);
+        if (words)
+            pos = key_add(pos, words, &e->mask, KEY_POOL);
+        if (pos < KEY_POOL)
+            g_keys[pos++] = '\0';
     }
 }
 
@@ -143,7 +157,7 @@ static void index_sort(void)
     for (i = 0; i < g_napps; i++) {
         uint16_t u = 0;
         for (j = 0; j < n; j++) {
-            if (strcmp(names[j], g_apps[i].name) == 0) {
+            if (strcmp(names[j], g_apps[g_src[i]].name) == 0) {
                 u = counts[j];
                 break;
             }
@@ -219,6 +233,17 @@ static void launch_filter(int narrow)
         g_nrun = ui_session_list(g_run, RUN_MAX);
         if (g_nrun < 0)
             g_nrun = 0;
+        {
+            int w = 0;
+            for (i = 0; i < g_nrun; i++) {
+                if (g_run[i].app[0] && crisp_app_is_hidden(g_run[i].app))
+                    continue;
+                if (w != i)
+                    g_run[w] = g_run[i];
+                w++;
+            }
+            g_nrun = w;
+        }
         g_nres = g_nrun;
         memset(g_run_icon, 0, sizeof(g_run_icon));
         /* Running rows may have changed underneath the same slot. */
@@ -366,6 +391,7 @@ static void draw_row(int i)
     int id = st & ~ROW_SEL;
     int y = ROW_Y0 + i * ROW_H;
     const char *title;
+    char disp[CRISP_APP_TITLE];
     const gfx_icon_set_t *icon;
 
     g_shown[i] = st;
@@ -378,11 +404,11 @@ static void draw_row(int i)
     if (id >= ROW_RUN) {
         int r = id - ROW_RUN;
         const char *lab = run_label(r);
-        int t = title_find(lab);
         if (!g_run_icon[r])
             g_run_icon[r] = crisp_app_icon(lab);
         icon = g_run_icon[r];
-        title = t >= 0 ? g_titles[t].title : lab;
+        crisp_app_display_name(lab, disp, sizeof(disp));
+        title = disp;
     } else {
         icon = g_idx[id - ROW_APP].icon;
         title = g_idx[id - ROW_APP].title;
@@ -504,7 +530,7 @@ static void launch_activate(void)
     } else {
         char path[CRISP_APP_PATH];
         char name[CRISP_APP_NAME];
-        const crisp_app_ent_t *a = &g_apps[g_res[g_sel]];
+        const crisp_app_ent_t *a = &g_apps[g_src[g_res[g_sel]]];
         strncpy(path, a->path, sizeof(path) - 1);
         path[sizeof(path) - 1] = '\0';
         strncpy(name, a->name, sizeof(name) - 1);

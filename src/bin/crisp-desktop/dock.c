@@ -55,6 +55,8 @@ static int g_watch_on;
 static int g_any_max;
 static int g_any_fs;
 
+static const char *ent_display_name(const dock_ent_t *e, char *buf, size_t cap);
+
 static int dock_should_autohide(void)
 {
     return g_prefs.dock_autohide ||
@@ -137,7 +139,9 @@ static int label_width(void)
         int btns = btn_w("Cancel") + 4 + btn_w("Save");
         int need = btn_w("Move Left") + btn_w("Move Right") + btn_w("Remove") + 28;
         for (i = 0; i < g_nedit; i++) {
-            int tw = gfx_measure_text(g_ents[i].name) + 12 + btns;
+            char disp[CRISP_APP_TITLE];
+            int tw = gfx_measure_text(ent_display_name(&g_ents[i], disp,
+                                                       sizeof(disp))) + 12 + btns;
             if (tw > w)
                 w = tw;
         }
@@ -219,6 +223,19 @@ static const char *base_name(const char *path)
 {
     const char *s = strrchr(path, '/');
     return s ? s + 1 : path;
+}
+
+static const char *ent_display_name(const dock_ent_t *e, char *buf, size_t cap)
+{
+    crisp_app_ent_t app;
+
+    if (!e->is_dir && crisp_app_find(e->name, e->path, &app) == 0 &&
+        app.title[0]) {
+        strncpy(buf, app.title, cap - 1);
+        buf[cap - 1] = '\0';
+        return buf;
+    }
+    return e->name;
 }
 
 static int find_ent_name(const char *name)
@@ -824,6 +841,8 @@ static int hot_rect(int h, gfx_rect_t *r)
 
 static const char *hot_name(int h)
 {
+    static char disp[CRISP_APP_TITLE];
+
     if (h == HOT_APPS)
         return "All Apps";
     if (h == HOT_EDIT)
@@ -831,7 +850,7 @@ static const char *hot_name(int h)
     if (h == HOT_PANEL)
         return "Status Panel";
     if (h >= 0 && h < g_nents)
-        return g_ents[h].name;
+        return ent_display_name(&g_ents[h], disp, sizeof(disp));
     return NULL;
 }
 
@@ -1011,7 +1030,9 @@ void dock_draw(void)
                     add_row_rect(i, &row);
                     gfx_draw_icon_size(row.x + 2, row.y, crisp_app_icon(g_pick[top + i].name),
                                        GFX_ICON_SMALL);
-                    gfx_draw_text(row.x + 20, row.y + 1, g_pick[top + i].name);
+                    gfx_draw_text(row.x + 20, row.y + 1,
+                                  g_pick[top + i].title[0] ? g_pick[top + i].title
+                                                           : g_pick[top + i].name);
                 }
             }
             if (g_pick_n > rows) {
@@ -1042,16 +1063,18 @@ void dock_draw(void)
             ui_draw_button(&cb, "Cancel", 0);
             hi = g_sel;
             if (hi >= 0 && hi < g_nents) {
+                char disp[CRISP_APP_TITLE];
+                const char *dn = ent_display_name(&g_ents[hi], disp, sizeof(disp));
                 int tx1 = cb.x - 4;
                 int lw = tx1 - (lab.x + 4);
-                int tw = gfx_measure_text(g_ents[hi].name);
+                int tw = gfx_measure_text(dn);
                 int tx;
                 if (lw < 8)
                     lw = 8;
                 tx = lab.x + 4 + (lw - tw) / 2;
                 if (tx < lab.x + 4)
                     tx = lab.x + 4;
-                gfx_draw_text(tx, lab.y + 3, g_ents[hi].name);
+                gfx_draw_text(tx, lab.y + 3, dn);
             }
         }
 
@@ -1161,7 +1184,7 @@ static void pick_build(void)
     if (n < 0)
         n = 0;
     for (i = 0; i < n && g_pick_n < DOCK_PICK_MAX; i++) {
-        if (!apps[i].name[0] || strcmp(apps[i].name, "desktop") == 0)
+        if (!apps[i].name[0] || crisp_app_is_hidden(apps[i].name))
             continue;
         if (pin_has_name(g_edit_pins, g_nedit, apps[i].name))
             continue;
