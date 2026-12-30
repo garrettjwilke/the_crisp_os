@@ -15,6 +15,10 @@ int      gfx_get_info(gfx_info_t *out);
 int      gfx_clear(uint32_t pattern);
 int      gfx_fill_rect(const gfx_rect_t *r, uint32_t pattern);
 int      gfx_fill_pattern(const gfx_rect_t *r, const gfx_pattern_t *pat);
+/* 1-bit rounded rectangle: pattern fill or outline of 1..n px. Corners follow
+ * a quarter-circle of `radius` px (clamped to half the smaller side). */
+int      gfx_fill_round_rect(const gfx_rect_t *r, int radius, uint32_t pattern);
+int      gfx_frame_round_rect(const gfx_rect_t *r, int radius, int thickness);
 int      gfx_get_builtin_pat(int id, gfx_pattern_t *out, uint32_t *rows_out);
 int      gfx_frame_rect(const gfx_rect_t *r);
 int      gfx_hline(int x, int y, int w);
@@ -52,6 +56,8 @@ int      gfx_push_clip(const gfx_rect_t *r);
 int      gfx_pop_clip(void);
 int      gfx_scroll_rect(const gfx_rect_t *r, int dx, int dy);
 int      gfx_bitblt(const gfx_bitblt_req_t *req);
+/* Apply count bitblt requests in one TRAP (fewer calls for tile/key repaints). */
+int      gfx_blit_many(const gfx_bitblt_req_t *reqs, int count);
 int      gfx_draw_icon(int x, int y, const gfx_icon_t *icon);
 int      gfx_draw_icon_size(int x, int y, const gfx_icon_set_t *set, int size);
 int      gfx_draw_icon_label(int cx, int y, const char *s, int selected);

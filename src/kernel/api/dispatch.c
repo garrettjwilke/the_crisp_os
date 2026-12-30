@@ -188,6 +188,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
                 gfx_draw_text_ex(&req);
             } else if (c->op == GFX_BATCH_INVERT) {
                 gfx_invert_rect(c->x, c->y, c->w, c->h);
+            } else if (c->op == GFX_BATCH_ROUND_FILL) {
+                gfx_fill_round_rect(c->x, c->y, c->w, c->h, c->font_id, c->style);
+            } else if (c->op == GFX_BATCH_ROUND_FRAME) {
+                gfx_frame_round_rect(c->x, c->y, c->w, c->h, c->font_id, (int)c->style);
             }
         }
         return 0;
@@ -229,6 +233,9 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return 0;
     case API_GFX_BITBLT:
         return gfx_bitblt((const gfx_bitblt_req_t *)(uintptr_t)a1);
+    case API_GFX_BLIT_MANY:
+        gfx_blit_many((const gfx_bitblt_req_t *)(uintptr_t)a1, (int)a2);
+        return 0;
     case API_GFX_DRAW_ICON:
         return gfx_draw_icon((int)(int32_t)a1, (int)(int32_t)a2,
                              (const gfx_icon_t *)(uintptr_t)a3);
@@ -603,6 +610,21 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
     case API_UI_IDLE_QUERY:
         ui_idle_query((ui_idle_info_t *)(uintptr_t)a1);
         return 0;
+
+    case API_GFX_FILL_ROUND: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_fill_round_rect(r->x, r->y, r->w, r->h, (int)(int32_t)a2, a3);
+        return 0;
+    }
+    case API_GFX_FRAME_ROUND: {
+        const gfx_rect_t *r = (const gfx_rect_t *)(uintptr_t)a1;
+        if (!r)
+            return -1;
+        gfx_frame_round_rect(r->x, r->y, r->w, r->h, (int)(int32_t)a2, (int)(int32_t)a3);
+        return 0;
+    }
 
     default:
         return -1;

@@ -807,6 +807,141 @@ void gfx_box_pattern(int x, int y, int w, int h, uint32_t style, const gfx_patte
     }
 }
 
+/* Horizontal inset of row j (0 = outer edge) inside a quarter-circle of
+ * radius r. Small radii are the common case (tiles, buttons, keys). */
+static int round_corner_inset(int r, int j)
+{
+    int limit = 4 * r * r;
+    int dy = 2 * r - 1 - 2 * j;
+    int dy2 = dy * dy;
+    int x;
+
+    if (j < 0)
+        j = 0;
+    if (j >= r)
+        return 0;
+    for (x = 0; x < r; x++) {
+        int dx = 2 * r - 1 - 2 * x;
+        if (dx * dx + dy2 <= limit)
+            return x;
+    }
+    return r;
+}
+
+void gfx_fill_round_rect(int x, int y, int w, int h, int radius, uint32_t pattern)
+{
+    int r = radius;
+    int j;
+    int mid;
+
+    if (w <= 0 || h <= 0)
+        return;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    if (r <= 0) {
+        gfx_fill_rect(x, y, w, h, pattern);
+        return;
+    }
+    for (j = 0; j < r; j++) {
+        int in = round_corner_inset(r, j);
+        gfx_fill_rect(x + in, y + j, w - 2 * in, 1, pattern);
+        gfx_fill_rect(x + in, y + h - 1 - j, w - 2 * in, 1, pattern);
+    }
+    mid = h - 2 * r;
+    if (mid > 0)
+        gfx_fill_rect(x, y + r, w, mid, pattern);
+}
+
+void gfx_frame_round_rect(int x, int y, int w, int h, int radius, int thickness)
+{
+    int r = radius;
+    int t = thickness;
+    int ri;
+    int j;
+    int mid;
+
+    if (w <= 0 || h <= 0 || t <= 0)
+        return;
+    if (t > w / 2)
+        t = w / 2;
+    if (t > h / 2)
+        t = h / 2;
+    if (t <= 0)
+        return;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    if (r <= 0) {
+        if (t == 1) {
+            gfx_frame_rect(x, y, w, h);
+            return;
+        }
+        gfx_fill_rect(x, y, w, t, GFX_PAT_BLACK);
+        gfx_fill_rect(x, y + h - t, w, t, GFX_PAT_BLACK);
+        gfx_fill_rect(x, y + t, t, h - 2 * t, GFX_PAT_BLACK);
+        gfx_fill_rect(x + w - t, y + t, t, h - 2 * t, GFX_PAT_BLACK);
+        return;
+    }
+    ri = r - t;
+    if (ri < 0)
+        ri = 0;
+
+    /* Top/bottom corner bands: outer arc minus inner arc. */
+    for (j = 0; j < r; j++) {
+        int o = round_corner_inset(r, j);
+        int xl = x + o;
+        int xr = x + w - o;
+        int hole = 0;
+        int il = 0;
+        int ir = 0;
+        int jj = j - t;
+
+        if (jj >= 0 && h > 2 * t && w > 2 * t) {
+            int oi = 0;
+            if (ri > 0) {
+                int d = jj;
+                int other = ri - 1 - jj;
+                if (other < d)
+                    d = other;
+                if (d < 0)
+                    d = 0;
+                oi = round_corner_inset(ri, d);
+            }
+            il = x + t + oi;
+            ir = x + w - t - oi;
+            if (il < ir)
+                hole = 1;
+        }
+        if (!hole) {
+            gfx_fill_rect(xl, y + j, xr - xl, 1, GFX_PAT_BLACK);
+            gfx_fill_rect(xl, y + h - 1 - j, xr - xl, 1, GFX_PAT_BLACK);
+        } else {
+            if (il > xl) {
+                gfx_fill_rect(xl, y + j, il - xl, 1, GFX_PAT_BLACK);
+                gfx_fill_rect(xl, y + h - 1 - j, il - xl, 1, GFX_PAT_BLACK);
+            }
+            if (xr > ir) {
+                gfx_fill_rect(ir, y + j, xr - ir, 1, GFX_PAT_BLACK);
+                gfx_fill_rect(ir, y + h - 1 - j, xr - ir, 1, GFX_PAT_BLACK);
+            }
+        }
+    }
+
+    /* Straight sides between the corner bands. */
+    mid = h - 2 * r;
+    if (mid > 0) {
+        if (x + t < x + w - t) {
+            gfx_fill_rect(x, y + r, t, mid, GFX_PAT_BLACK);
+            gfx_fill_rect(x + w - t, y + r, t, mid, GFX_PAT_BLACK);
+        } else {
+            gfx_fill_rect(x, y + r, w, mid, GFX_PAT_BLACK);
+        }
+    }
+}
+
 void gfx_separator(int x, int y, int len, uint32_t flags)
 {
     int gray = (flags & GFX_SEP_GRAY) != 0;
@@ -1168,6 +1303,15 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
     if (!g_back)
         cursor_unshield(sh);
     return 0;
+}
+
+void gfx_blit_many(const gfx_bitblt_req_t *reqs, int count)
+{
+    int i;
+    if (!reqs || count <= 0)
+        return;
+    for (i = 0; i < count; i++)
+        (void)gfx_bitblt(&reqs[i]);
 }
 
 int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)

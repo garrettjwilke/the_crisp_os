@@ -334,6 +334,14 @@ int gfx_bitblt(const gfx_bitblt_req_t *req)
     return (int)api_call1(API_GFX_BITBLT, (uint32_t)(uintptr_t)req);
 }
 
+int gfx_blit_many(const gfx_bitblt_req_t *reqs, int count)
+{
+    if (!reqs || count <= 0)
+        return -1;
+    return (int)api_call2(API_GFX_BLIT_MANY, (uint32_t)(uintptr_t)reqs,
+                          (uint32_t)count);
+}
+
 int gfx_draw_icon(int x, int y, const gfx_icon_t *icon)
 {
     return (int)api_call3(API_GFX_DRAW_ICON, (uint32_t)x, (uint32_t)y,
@@ -1090,6 +1098,28 @@ int mouse_get(mouse_state_t *out)
 int gfx_fill_pattern(const gfx_rect_t *r, const gfx_pattern_t *pat)
 {
     return (int)api_call2(API_GFX_FILL_PAT, (uint32_t)(uintptr_t)r, (uint32_t)(uintptr_t)pat);
+}
+
+int gfx_fill_round_rect(const gfx_rect_t *r, int radius, uint32_t pattern)
+{
+    if (!r)
+        return -1;
+    if (gfx_batch_append(GFX_BATCH_ROUND_FILL, r->x, r->y, r->w, r->h,
+                         pattern, 0, radius, 0))
+        return 0;
+    return (int)api_call3(API_GFX_FILL_ROUND, (uint32_t)(uintptr_t)r,
+                          (uint32_t)radius, pattern);
+}
+
+int gfx_frame_round_rect(const gfx_rect_t *r, int radius, int thickness)
+{
+    if (!r)
+        return -1;
+    if (gfx_batch_append(GFX_BATCH_ROUND_FRAME, r->x, r->y, r->w, r->h,
+                         (uint32_t)thickness, 0, radius, 0))
+        return 0;
+    return (int)api_call3(API_GFX_FRAME_ROUND, (uint32_t)(uintptr_t)r,
+                          (uint32_t)radius, (uint32_t)thickness);
 }
 
 int gfx_box_pattern(const gfx_rect_t *r, uint32_t style, const gfx_pattern_t *pat)

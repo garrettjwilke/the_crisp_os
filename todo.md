@@ -1,4 +1,8 @@
 bugs found in current implementation or new things we need:
+- [ ] remove HD00 HD10 HD20 from debug builds...this way it's easier to see real bluescsi images
+- [ ] make plan for splitting floppies
+- [ ] make plan for single partition hda for simplified releases
+- [ ] make plan for fixing side panel to be in dock as permanent icon next to all apps icon
 - [ ] need to test floppy boot...check if mounted home directory is working...check if wiki mount reads...what do other OS mounts do?
 - [ ] quiet boot to hide tty messages...nice boot loading progress bar
 - [ ] the file transfer http page is really ugly...need better file browser for the HTML page

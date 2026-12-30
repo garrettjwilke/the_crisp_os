@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  25
+#define CRISP_API_VERSION  27
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -203,6 +203,9 @@
 #define API_UI_WIN_POWER_REPLY 188
 #define API_UI_WAIT_EVENT_WIN  189
 #define API_UI_BUSY_PROGRESS   190
+#define API_GFX_FILL_ROUND     191
+#define API_GFX_FRAME_ROUND    192
+#define API_GFX_BLIT_MANY      193
 
 typedef struct {
     uint32_t api_calls;
@@ -228,6 +231,8 @@ typedef struct {
 #define GFX_BATCH_TEXT   4
 #define GFX_BATCH_TEXT_EX 5
 #define GFX_BATCH_INVERT 6
+#define GFX_BATCH_ROUND_FILL  7  /* font_id = corner radius, style = pattern */
+#define GFX_BATCH_ROUND_FRAME 8  /* font_id = corner radius, style = thickness */
 
 typedef struct {
     uint8_t     op;
