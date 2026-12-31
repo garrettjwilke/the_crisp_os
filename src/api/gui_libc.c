@@ -587,6 +587,16 @@ int ui_mouse_get_speed(void)
     return (int)api_call0(API_MOUSE_GET_SPEED);
 }
 
+int ui_open_wombat_get(crisp_open_wombat_t *out)
+{
+    return (int)api_call1(API_UI_OPEN_WOMBAT_GET, (uint32_t)(uintptr_t)out);
+}
+
+int ui_open_wombat_set(const crisp_open_wombat_t *in)
+{
+    return (int)api_call1(API_UI_OPEN_WOMBAT_SET, (uint32_t)(uintptr_t)in);
+}
+
 int ui_app_launch(const char *path)
 {
     return (int)api_call1(API_UI_APP_LAUNCH, (uint32_t)(uintptr_t)path);

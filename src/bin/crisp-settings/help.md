@@ -4,7 +4,9 @@
 - Open Settings from the desktop dock or:
 `settings`
 
-- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Screensaver, Sound, Network.
+- Pages: Themes, Dock, Status Panel, Windows, User, Date & Time, Mouse, Screensaver, Sound, Network, plus **open-wombat** when an open-wombat ADB-USB adapter is connected.
+
+- open-wombat: detected automatically over ADB. Choose the right-button behavior (Ctrl-click or real right button), mouse speed (1x-16x), and scroll-wheel mode (true wheel or arrow keys). Changes are sent straight to the adapter over ADB and saved in its flash; no Ctrl-Alt-Shift hotkey or text editor is required. The page is hidden when no open-wombat device is attached.
 
 - Screensaver: choose how long the machine sits idle before the screen blanks. Never leaves the desktop up. The list is Checkerboard, Flashing Bars, Bouncing Ball, and Lightspeed. Checkerboard is the default. Each saver has its own speed and size settings. **Preview** runs the selected saver until a key or click. The choice is saved with the other desktop preferences.
 

@@ -151,6 +151,8 @@ int      ui_app_open_arg(char *out, int cap);
 int      ui_app_focus(uint16_t pid);
 int      ui_mouse_set_speed(int speed);
 int      ui_mouse_get_speed(void);
+int      ui_open_wombat_get(crisp_open_wombat_t *out);
+int      ui_open_wombat_set(const crisp_open_wombat_t *in);
 int      ui_get_work_area(gfx_rect_t *out);
 int      ui_get_metrics(ui_metrics_t *out);
 int      ui_set_title_btn_side(int side);

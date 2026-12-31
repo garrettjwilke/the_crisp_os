@@ -206,6 +206,8 @@
 #define API_GFX_FILL_ROUND     191
 #define API_GFX_FRAME_ROUND    192
 #define API_GFX_BLIT_MANY      193
+#define API_UI_OPEN_WOMBAT_GET 194
+#define API_UI_OPEN_WOMBAT_SET 195
 
 typedef struct {
     uint32_t api_calls;
@@ -663,6 +665,24 @@ typedef struct {
     int16_t  y;
     uint16_t buttons;
 } mouse_state_t;
+
+/* open-wombat (ADB-USB Wombat firmware) detection and settings.
+ * present is 1 only on ADB Macs with an open-wombat device answering the
+ * private wheel/config handler. right_click_mode/scroll_mode values match
+ * the device's settings; mouse_scale is 1..16. */
+#define CRISP_WOMBAT_RIGHT_CTRL_LEFT 0
+#define CRISP_WOMBAT_RIGHT_REAL      1
+#define CRISP_WOMBAT_SCROLL_ARROWS   0
+#define CRISP_WOMBAT_SCROLL_WHEEL    1
+typedef struct {
+    uint8_t  present;
+    uint8_t  protocol;
+    uint8_t  right_click_mode;
+    uint8_t  mouse_scale;
+    uint8_t  scroll_mode;
+    uint8_t  host_configured;
+    uint8_t  pad[2];
+} crisp_open_wombat_t;
 
 typedef struct {
     uint16_t id;

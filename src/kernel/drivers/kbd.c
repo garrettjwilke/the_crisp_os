@@ -331,6 +331,35 @@ static uint8_t  adb_last_talk = ADB_TALK0(2);
 static uint8_t  adb_poll_cmd  = ADB_TALK0(2);
 static uint32_t adb_last_tick;
 static uint8_t  adb_poll_turn;
+static volatile uint8_t adb_pause_req;
+static volatile uint8_t adb_paused;
+
+/* open-wombat ADB extension (private mouse handler 0x77). */
+#define ADB_OW_HANDLER        0x77u
+#define ADB_OW_CONFIG_VERSION 1u
+static bool     g_ow_present;
+static uint8_t  g_ow_protocol;
+static uint8_t  g_ow_right_click;
+static uint8_t  g_ow_scale = 1;
+static uint8_t  g_ow_scroll;
+static uint8_t  g_ow_host_cfg;
+
+static int ow_parse_config(const uint8_t *r, int n,
+                           uint8_t *right_click, uint8_t *scale,
+                           uint8_t *scroll, uint8_t *host_cfg)
+{
+    if (n < 2)
+        return 0;
+    if ((r[0] >> 4) != ADB_OW_CONFIG_VERSION)
+        return 0;
+    if (r[1] < 1 || r[1] > 16)
+        return 0;
+    *right_click = r[0] & 1U;
+    *scroll = (uint8_t)((r[0] >> 1) & 1U);
+    *host_cfg = (uint8_t)((r[0] >> 2) & 1U);
+    *scale = r[1];
+    return 1;
+}
 
 static void adb_start(uint8_t cmd)
 {
@@ -364,7 +393,7 @@ static void adb_deliver(void)
             handle_mac_key(b & 0x7F, (b & 0x80) != 0);
         }
     } else if (addr == 3 && adb_len >= 3) {
-        mouse_adb_report(&adb_reply[1], adb_len - 1);
+        mouse_adb_report_ex(&adb_reply[1], adb_len - 1, g_ow_present ? 1 : 0);
     }
 }
 
@@ -436,6 +465,13 @@ static void adb_sr_irq(void)
     }
 
     if (adb_state == ADB_IDLE) {
+        if (adb_pause_req) {
+            VIA_ACR &= ~ACR_SR_OUT;
+            (void)VIA_SR;
+            VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+            adb_paused = 1;
+            return;
+        }
         uint8_t cmd = adb_next_poll();
         if (cmd != adb_last_cmd) {
             adb_start(cmd);
@@ -451,6 +487,12 @@ static void adb_poll_tick(void)
 {
     uint32_t now = via_get_ticks();
     uint32_t idle_ticks = now - adb_last_tick;
+
+    if (adb_pause_req || adb_paused) {
+        if (adb_state == ADB_IDLE)
+            adb_paused = 1;
+        return;
+    }
 
     if (adb_state != ADB_IDLE) {
         if (idle_ticks >= 30) { /* 500 ms watchdog recovery */
@@ -633,8 +675,12 @@ static void adb_try_extended_mouse(void)
     uint8_t r3[2];
     uint8_t info[8];
     uint8_t set[2];
+    uint8_t r2[2];
     uint8_t orig_handler;
     int n;
+
+    g_ow_present = false;
+    g_ow_protocol = 0;
 
     n = adb_poll_talk(3, 3, r3, 2);
     if (n < 2)
@@ -653,7 +699,190 @@ static void adb_try_extended_mouse(void)
     if (n < 2 || r3[1] != 4 || adb_poll_talk(3, 1, info, 8) != 8) {
         set[1] = orig_handler;
         (void)adb_poll_listen(3, 3, set, 2);
+        return;
     }
+    /* open-wombat answers the extended info query with the OWBT signature. */
+    if (info[0] != 'O' || info[1] != 'W' || info[2] != 'B' || info[3] != 'T')
+        return;
+
+    /* Select its private true-wheel handler and verify identity again. */
+    set[1] = ADB_OW_HANDLER;
+    if (adb_poll_listen(3, 3, set, 2) == 0) {
+        n = adb_poll_talk(3, 3, r3, 2);
+        if (n >= 2 && r3[1] == ADB_OW_HANDLER &&
+            adb_poll_talk(3, 1, info, 8) == 8 &&
+            info[0] == 'O' && info[1] == 'W' &&
+            info[2] == 'B' && info[3] == 'T') {
+            uint8_t rc, sc, sc_mode, hc;
+
+            g_ow_present = true;
+            n = adb_poll_talk(3, 2, r2, 2);
+            if (ow_parse_config(r2, n, &rc, &sc, &sc_mode, &hc)) {
+                g_ow_protocol = ADB_OW_CONFIG_VERSION;
+                g_ow_right_click = rc;
+                g_ow_scale = sc;
+                g_ow_scroll = sc_mode;
+                g_ow_host_cfg = hc;
+                if (!hc) {
+                    /* First time a smart host sees this device: turn on the
+                     * true wheel and mark it configured so later explicit
+                     * choices (e.g. arrow keys) are not overridden. */
+                    uint8_t cfg[2];
+                    cfg[0] = (uint8_t)((ADB_OW_CONFIG_VERSION << 4) |
+                                       (g_ow_right_click & 1U) |
+                                       ((1U) << 1) | 4U);
+                    cfg[1] = g_ow_scale;
+                    if (adb_poll_listen(3, 2, cfg, 2) == 0) {
+                        uint8_t a, b, c, d;
+                        g_ow_scroll = 1;
+                        g_ow_host_cfg = 1;
+                        if (adb_poll_talk(3, 2, r2, 2) >= 2 &&
+                            ow_parse_config(r2, 2, &a, &b, &c, &d)) {
+                            g_ow_right_click = a;
+                            g_ow_scale = b;
+                            g_ow_scroll = c;
+                            g_ow_host_cfg = d;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+    /* Handler 0x77 failed: leave the verified extended handler active. */
+    set[1] = 4;
+    (void)adb_poll_listen(3, 3, set, 2);
+}
+
+static uint16_t adb_runtime_begin(void)
+{
+    uint16_t sr;
+    int i;
+
+    /* Ask the autopoll ISR to stop after the current transaction, then wait
+     * with interrupts enabled until the ADB bus is quiescent. */
+    adb_paused = 0;
+    adb_pause_req = 1;
+    for (i = 0; i < 400; i++) {
+        if (adb_paused)
+            break;
+        via_delay_us(100);
+    }
+    sr = irq_save();
+    adb_state = ADB_IDLE;
+    VIA_ACR &= ~ACR_SR_OUT;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+    VIA_IFR = VIA_INT_SR;
+    return sr;
+}
+
+static void adb_runtime_end(uint16_t sr)
+{
+    adb_state = ADB_IDLE;
+    adb_timeout = false;
+    adb_srq = false;
+    adb_len = 0;
+    adb_last_cmd = 0;
+    adb_last_talk = ADB_TALK0(2);
+    adb_poll_cmd = ADB_TALK0(2);
+    adb_last_tick = via_get_ticks() - 4U;
+    VIA_IFR = VIA_INT_SR;
+    adb_pause_req = 0;
+    adb_paused = 0;
+    irq_restore(sr);
+}
+
+static int adb_runtime_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
+{
+    uint16_t sr = adb_runtime_begin();
+    int n = adb_poll_talk(addr, reg, out, max);
+    adb_runtime_end(sr);
+    return n;
+}
+
+static int adb_runtime_listen(uint8_t addr, uint8_t reg,
+                              const uint8_t *data, int len)
+{
+    uint16_t sr = adb_runtime_begin();
+    int rc = adb_poll_listen(addr, reg, data, len);
+    adb_runtime_end(sr);
+    return rc;
+}
+
+int kbd_open_wombat_info(crisp_open_wombat_t *out)
+{
+    uint8_t r[2];
+    uint8_t rc, scale, scroll, host_cfg;
+    int n;
+
+    if (!out)
+        return -1;
+    out->present = 0;
+    out->protocol = 0;
+    out->right_click_mode = CRISP_WOMBAT_RIGHT_CTRL_LEFT;
+    out->mouse_scale = 1;
+    out->scroll_mode = CRISP_WOMBAT_SCROLL_ARROWS;
+    out->host_configured = 0;
+    out->pad[0] = out->pad[1] = 0;
+    if (!g_ow_present)
+        return 0;
+
+    if (g_ow_protocol == ADB_OW_CONFIG_VERSION) {
+        n = adb_runtime_talk(3, 2, r, 2);
+        if (ow_parse_config(r, n, &rc, &scale, &scroll, &host_cfg)) {
+            g_ow_right_click = rc;
+            g_ow_scale = scale;
+            g_ow_scroll = scroll;
+            g_ow_host_cfg = host_cfg;
+        }
+    }
+    out->present = 1;
+    out->protocol = g_ow_protocol;
+    out->right_click_mode = g_ow_right_click;
+    out->mouse_scale = g_ow_scale;
+    out->scroll_mode = g_ow_scroll;
+    out->host_configured = g_ow_host_cfg;
+    return 0;
+}
+
+int kbd_open_wombat_apply(const crisp_open_wombat_t *in)
+{
+    uint8_t cfg[2];
+    uint8_t r[2];
+    uint8_t rc, scale, scroll, host_cfg;
+    int n;
+
+    if (!in || !g_ow_present || g_ow_protocol != ADB_OW_CONFIG_VERSION)
+        return -1;
+    if (in->mouse_scale < 1 || in->mouse_scale > 16)
+        return -1;
+    if (in->right_click_mode > CRISP_WOMBAT_RIGHT_REAL ||
+        in->scroll_mode > CRISP_WOMBAT_SCROLL_WHEEL)
+        return -1;
+    cfg[0] = (uint8_t)((ADB_OW_CONFIG_VERSION << 4) |
+                       (in->right_click_mode & 1U) |
+                       ((in->scroll_mode & 1U) << 1) | 4U);
+    cfg[1] = in->mouse_scale;
+    if (adb_runtime_listen(3, 2, cfg, 2) != 0)
+        return -1;
+
+    g_ow_right_click = in->right_click_mode;
+    g_ow_scale = in->mouse_scale;
+    g_ow_scroll = in->scroll_mode;
+    g_ow_host_cfg = 1;
+
+    n = adb_runtime_talk(3, 2, r, 2);
+    if (!ow_parse_config(r, n, &rc, &scale, &scroll, &host_cfg))
+        return -1;
+    g_ow_right_click = rc;
+    g_ow_scale = scale;
+    g_ow_scroll = scroll;
+    g_ow_host_cfg = host_cfg;
+    if (rc != in->right_click_mode ||
+        scale != in->mouse_scale ||
+        scroll != in->scroll_mode)
+        return -1;
+    return 0;
 }
 
 void kbd_init(bool use_adb)

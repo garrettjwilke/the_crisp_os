@@ -258,6 +258,7 @@ void     mouse_init(bool use_adb);
 void     mouse_poll_tick(void);
 void     mouse_flush(void);
 void     mouse_adb_report(const uint8_t *data, int len);
+void     mouse_adb_report_ex(const uint8_t *data, int len, int wheel_mode);
 void     mouse_add_wheel(int delta);
 void     mouse_get(mouse_state_t *out);
 int16_t  mouse_x(void);
@@ -266,6 +267,8 @@ uint16_t mouse_buttons(void);
 uint32_t mouse_event_ticks(void);
 int      mouse_set_speed(int speed);
 int      mouse_get_speed(void);
+int      kbd_open_wombat_info(crisp_open_wombat_t *out);
+int      kbd_open_wombat_apply(const crisp_open_wombat_t *in);
 
 void     cursor_init(void);
 void     cursor_show(void);

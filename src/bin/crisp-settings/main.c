@@ -4,6 +4,7 @@
 #include "pat_editor.h"
 #include "net_page.h"
 #include "ext_page.h"
+#include "wombat_page.h"
 #include <crisp_user.h>
 #include <crisp_gui.h>
 #include <crisp_desktop.h>
@@ -44,8 +45,9 @@ static const ui_sidebar_item_t g_items[] = {
     { "Network", 0, 0 }
 };
 
-static ui_sidebar_item_t g_all_items[PG_COUNT + EXT_PAGE_MAX];
+static ui_sidebar_item_t g_all_items[PG_COUNT + EXT_PAGE_MAX + 1];
 static int g_total_pages;
+static int g_wom_page = -1;
 
 static const char *const g_corner_names[] = {
     "Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right"
@@ -1039,7 +1041,9 @@ static void draw_page(const gfx_rect_t *page)
         settings_net_draw(page);
         break;
     default:
-        if (g_sb.selected >= PG_COUNT)
+        if (g_wom_page >= 0 && g_sb.selected == g_wom_page)
+            settings_wombat_draw(page);
+        else if (g_sb.selected >= PG_COUNT)
             ext_page_draw(g_sb.selected - PG_COUNT, page);
         break;
     }
@@ -1527,6 +1531,8 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         (void)y;
         return 0;
     default:
+        if (g_wom_page >= 0 && g_sb.selected == g_wom_page)
+            return 0;
         if (g_sb.selected >= PG_COUNT)
             return ext_page_click(g_sb.selected - PG_COUNT, page, x, y);
         return 0;
@@ -1557,7 +1563,12 @@ static void select_page_by_name(const char *name)
         g_sb.selected = PG_SAVER;
     else if (strcmp(name, "sound") == 0)
         g_sb.selected = PG_SOUND;
-    else {
+    else if (strcmp(name, "wombat") == 0 ||
+             strcmp(name, "open-wombat") == 0 ||
+             strcmp(name, "openwombat") == 0) {
+        if (g_wom_page >= 0)
+            g_sb.selected = (int16_t)g_wom_page;
+    } else {
         int ei = ext_page_find_by_id(name);
         if (ei >= 0)
             g_sb.selected = (int16_t)(PG_COUNT + ei);
@@ -1586,6 +1597,7 @@ int main(int argc, char **argv)
     load_user();
     settings_net_init();
     ext_pages_init();
+    settings_wombat_init();
     saver_ui_init();
     now = time(NULL);
     if (localtime(&now))
@@ -1603,13 +1615,21 @@ int main(int argc, char **argv)
 
     {
         int pi;
+        int next = PG_COUNT;
         for (pi = 0; pi < PG_COUNT; pi++)
             g_all_items[pi] = g_items[pi];
-        for (pi = 0; pi < ext_pages_count(); pi++) {
-            memset(&g_all_items[PG_COUNT + pi], 0, sizeof(g_all_items[0]));
-            g_all_items[PG_COUNT + pi].label = ext_page_title(pi);
+        for (pi = 0; pi < ext_pages_count(); pi++, next++) {
+            memset(&g_all_items[next], 0, sizeof(g_all_items[0]));
+            g_all_items[next].label = ext_page_title(pi);
         }
-        g_total_pages = PG_COUNT + ext_pages_count();
+        g_wom_page = -1;
+        if (settings_wombat_present()) {
+            memset(&g_all_items[next], 0, sizeof(g_all_items[0]));
+            g_all_items[next].label = "open-wombat";
+            g_wom_page = next;
+            next++;
+        }
+        g_total_pages = next;
     }
 
     memset(&g_sb, 0, sizeof(g_sb));
@@ -1814,8 +1834,12 @@ int main(int argc, char **argv)
             }
         }
         if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
-            if (click_page(&page, ev.x, ev.y))
+            if (g_wom_page >= 0 && g_sb.selected == g_wom_page) {
+                if (settings_wombat_event(&page, &ev))
+                    settings_fast_page();
+            } else if (click_page(&page, ev.x, ev.y)) {
                 settings_fast_page();
+            }
         }
         if (ev.type == UI_EV_KEY && g_sb.selected == PG_PANEL && g_capturing_key) {
             if (ev.key == UI_KEY_ESC) {

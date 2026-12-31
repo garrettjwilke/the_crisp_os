@@ -589,6 +589,10 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return ui_busy_progress((const char *)(uintptr_t)a1, (int)a2, (int)a3);
     case API_UI_BUSY_CANCELLED:
         return ui_busy_cancelled();
+    case API_UI_OPEN_WOMBAT_GET:
+        return kbd_open_wombat_info((crisp_open_wombat_t *)(uintptr_t)a1);
+    case API_UI_OPEN_WOMBAT_SET:
+        return kbd_open_wombat_apply((const crisp_open_wombat_t *)(uintptr_t)a1);
     case API_UI_PERF_GET:
         return ui_perf_get((ui_perf_t *)(uintptr_t)a1);
     case API_UI_APP_ICON:

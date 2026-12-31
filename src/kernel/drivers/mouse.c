@@ -44,6 +44,7 @@ static int      g_speed = 1; /* 0=slow, 1=normal, 2=fast, 3=faster */
 /* Byte 1 bit 7 is the second button only after it has been seen released.
  * Classic 1-button mice leave it set; Snow's 1-button mouse leaves it clear. */
 static uint8_t  g_adb_btn2_seen_up;
+static int32_t  g_wheel_pending;
 
 static int scale_delta(int d)
 {
@@ -167,7 +168,20 @@ static void poll_snow_absolute(void)
     }
 }
 
+static int signed8(uint8_t v)
+{
+    int d = (int)v;
+    if (d & 0x80)
+        d -= 256;
+    return d;
+}
+
 void mouse_adb_report(const uint8_t *data, int len)
+{
+    mouse_adb_report_ex(data, len, 0);
+}
+
+void mouse_adb_report_ex(const uint8_t *data, int len, int wheel_mode)
 {
     int dx, dy;
     uint16_t buttons = 0;
@@ -192,10 +206,16 @@ void mouse_adb_report(const uint8_t *data, int len)
             buttons |= 8U;
     }
     if (len >= 4) {
-        if (!(data[3] & 0x80))
-            buttons |= 16U;
-        if (!(data[3] & 0x08))
-            buttons |= 32U;
+        if (wheel_mode) {
+            int wheel = signed8(data[3]);
+            if (wheel)
+                mouse_add_wheel(wheel);
+        } else {
+            if (!(data[3] & 0x80))
+                buttons |= 16U;
+            if (!(data[3] & 0x08))
+                buttons |= 32U;
+        }
     }
     g_buttons = buttons;
     dy = scale_delta(signed7(data[0]));
@@ -209,7 +229,15 @@ void mouse_add_wheel(int delta)
 {
     if (!delta)
         return;
-    ui_on_wheel(g_x, g_y, delta);
+    /* ADB reports arrive from the shift-register interrupt. Keep the
+     * accumulated wheel delta here and dispatch it from mouse_poll_tick()
+     * so UI event queue access stays in the normal polling path. */
+    int32_t next = g_wheel_pending + delta;
+    if (next > 1000)
+        next = 1000;
+    if (next < -1000)
+        next = -1000;
+    g_wheel_pending = next;
 }
 
 void mouse_init(bool use_adb)
@@ -230,6 +258,7 @@ void mouse_init(bool use_adb)
     g_edge_n = 0;
     g_event_tick = 0;
     g_adb_btn2_seen_up = 0;
+    g_wheel_pending = 0;
     /* Snow Absolute mode waits for RawMouse == (15, 15) before enabling
      * coordinate injection. Seed it if low memory was cleared. */
     if (*(volatile uint16_t *)ADDR_RAWMOUSE_Y == 0 &&
@@ -277,6 +306,13 @@ void mouse_poll_tick(void)
         if (!g_use_adb)
             poll_plus();
         poll_snow_absolute();
+
+        if (g_wheel_pending != 0) {
+            int32_t wheel = g_wheel_pending;
+            g_wheel_pending = 0;
+            if (!ui_is_busy_blocking())
+                ui_on_wheel(g_x, g_y, (int)wheel);
+        }
 
         if (ui_is_busy_blocking()) {
             g_edge_n = 0;
@@ -346,6 +382,7 @@ void mouse_poll_tick(void)
 void mouse_flush(void)
 {
     uint16_t sr = irq_save();
+    g_wheel_pending = 0;
     g_edge_n = 0;
     g_posted_x = g_x;
     g_posted_y = g_y;
