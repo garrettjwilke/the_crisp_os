@@ -13,3 +13,6 @@
 [submodule "ports/tcc/upstream"]
 	path = ports/tcc/upstream
 	url = https://github.com/TinyCC/tinycc.git
+[submodule "ports/open-wombat"]
+	path = ports/open-wombat
+	url = https://github.com/garrettjwilke/open-wombat.git

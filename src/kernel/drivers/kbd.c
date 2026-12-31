@@ -557,6 +557,14 @@ static int adb_wait_complete(void)
     return 0;
 }
 
+/* Return the transceiver to idle after a polled command, even on timeout. */
+static void adb_poll_abort(void)
+{
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+    VIA_ACR &= ~ACR_SR_OUT;
+    (void)VIA_SR;
+}
+
 static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
 {
     int n = 0;
@@ -565,8 +573,10 @@ static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
     VIA_ACR |= ACR_SR_OUT;
     VIA_SR = cmd;
     VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
-    if (adb_wait_complete() != 0)
+    if (adb_wait_complete() != 0) {
+        adb_poll_abort();
         return -1;
+    }
     (void)VIA_SR;
     VIA_ACR &= ~ACR_SR_OUT;
     VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
@@ -576,18 +586,17 @@ static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
         uint8_t status;
         while (!(VIA_IFR & VIA_INT_SR)) {
             if (++spins > 8000U)
-                goto done;
+                break;
         }
+        if (!(VIA_IFR & VIA_INT_SR))
+            break;
         status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ);
         if (!(status & ADB_CTLR_IRQ))
             break;
         out[n++] = VIA_SR;
         VIA_ORB ^= ADB_ST_MASK;
     }
-done:
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
-    VIA_ACR &= ~ACR_SR_OUT;
-    (void)VIA_SR;
+    adb_poll_abort();
     return n;
 }
 
@@ -601,38 +610,48 @@ static int adb_poll_listen(uint8_t addr, uint8_t reg, const uint8_t *data, int l
     VIA_ACR |= ACR_SR_OUT;
     VIA_SR = cmd;
     VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
-    if (adb_wait_complete() != 0)
+    if (adb_wait_complete() != 0) {
+        adb_poll_abort();
         return -1;
+    }
     (void)VIA_SR;
     for (i = 0; i < len; i++) {
         VIA_SR = data[i];
         VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ((i & 1) ? ADB_ST_ODD : ADB_ST_EVEN);
-        if (adb_wait_complete() != 0)
+        if (adb_wait_complete() != 0) {
+            adb_poll_abort();
             return -1;
+        }
         (void)VIA_SR;
     }
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
-    VIA_ACR &= ~ACR_SR_OUT;
-    (void)VIA_SR;
+    adb_poll_abort();
     return 0;
 }
 
 static void adb_try_extended_mouse(void)
 {
     uint8_t r3[2];
+    uint8_t info[8];
     uint8_t set[2];
+    uint8_t orig_handler;
     int n;
 
     n = adb_poll_talk(3, 3, r3, 2);
     if (n < 2)
         return;
-    set[0] = r3[0];
+    orig_handler = r3[1] ? r3[1] : 1;
+    /* Register 3 byte 0 bits 11-8 are a RANDOM value in Talk replies
+     * (used for collision detection). Echoing it back in Listen would
+     * move the device to a random ADB address. Write our real address. */
+    set[0] = (uint8_t)((r3[0] & 0xF0U) | 3U);
     set[1] = 4; /* Apple extended mouse protocol */
     if (adb_poll_listen(3, 3, set, 2) != 0)
         return;
     n = adb_poll_talk(3, 3, r3, 2);
-    if (n < 2 || r3[1] != 4) {
-        set[1] = r3[1] ? r3[1] : 1;
+    /* Per Apple's ADB spec, verify register 1 really returns 8 bytes
+     * before keeping handler 4; otherwise revert to the old handler. */
+    if (n < 2 || r3[1] != 4 || adb_poll_talk(3, 1, info, 8) != 8) {
+        set[1] = orig_handler;
         (void)adb_poll_listen(3, 3, set, 2);
     }
 }
