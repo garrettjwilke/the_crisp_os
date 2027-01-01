@@ -92,11 +92,21 @@ static bool load_home_user(char *user_out, size_t cap)
     return n > 0;
 }
 
-/* Returns true when /home is mounted but has no user yet (fresh install). */
+static bool home_on_root_enabled(void)
+{
+    int fd = vfs_open("/home/.crisp_home_ready", O_RDONLY);
+    if (fd >= 0) {
+        vfs_close(fd);
+        return true;
+    }
+    return false;
+}
+
+/* Returns true when /home is ready (mounted or unified root) with no user yet. */
 static bool init_home_and_xdg(void)
 {
     char user[32];
-    bool has_home_mount = vfs_is_mounted("/home");
+    bool has_home_mount = vfs_is_mounted("/home") || home_on_root_enabled();
     bool has_user = load_home_user(user, sizeof(user));
 
     if (!has_home_mount && !has_user) {

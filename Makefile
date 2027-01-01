@@ -218,7 +218,7 @@ UI_ICON_SRCS := $(wildcard assets/ui-icons/*.png)
 LIBGCC   := $(shell $(CC) -m$(CPU) -print-libgcc-file-name)
 LIBCRISP := $(OBJROOT)/libcrisp.a
 
-.PHONY: all release debug os floppy apps apps-reset install-app build-os-arch build-apps-arch \
+.PHONY: all release debug os unified floppy apps apps-reset install-app stage-apps-sdk build-os-arch build-apps-arch \
 	clean distclean check-toolchain size disasm emu smoke audit \
 	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
@@ -247,7 +247,7 @@ FLOPPY_ROOTFS := $(BUILD)/floppy_rootfs.crispfs
 FLOPPY_DSK := $(BUILD)/the_crisp_floppy.dsk
 
 floppy: check-toolchain
-	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch
+	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch $(patsubst %,$(BUILD)/obj_68000/apps_bin/%,$(FLOPPY_APP_BINS))
 	@$(MAKE) DEBUG=0 $(FLOPPY_DSK)
 
 $(FLOPPY_ROOTFS): scripts/mkcrispfs.py \
@@ -778,13 +778,14 @@ SSH_LINK_NAMES := ssh sshd ssh-keygen
 SSH_DISK_PATHS := $(foreach n,$(SSH_BIN_NAMES),/bin/$(n) /bin020/$(n)) \
                   /etc/help/crisp-ssh.md /etc/settings/ssh.conf
 SSH_SYMLINKS := $(foreach n,$(SSH_LINK_NAMES),/bin/crisp-ssh:/bin/$(n) /bin020/crisp-ssh:/bin020/$(n))
-.PHONY: install-apps-disk
-install-apps-disk: scripts/crisp-install.py $(APPS_HELP_DOCS) \
-                   $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
-                   $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h \
-                   $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
-                   $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
-                   $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
+UNIFIED_SSH_SYMLINKS := $(foreach n,$(SSH_LINK_NAMES),/apps/bin/crisp-ssh:/apps/bin/$(n) /apps/bin020/crisp-ssh:/apps/bin020/$(n))
+
+stage-apps-sdk: $(APPS_HELP_DOCS) \
+                $(VARIANT_DIR)/obj_68000/src/api/crt0.o $(VARIANT_DIR)/obj_68000/libcrisp.a \
+                $(GEN_DIR)/gen_icons.h $(GEN_DIR)/crisp_ui_icons.h \
+                $(wildcard ports/tcc/include/*.h) $(wildcard src/api/include/*.h) $(wildcard src/api/include/*/*.h) \
+                $(patsubst %,$(VARIANT_DIR)/obj_68000/apps_bin/%,$(APPS_DISK_NAMES)) \
+                $(patsubst %,$(VARIANT_DIR)/obj_68020/apps_bin/%,$(APPS_DISK_NAMES)) | $(VARIANT_DIR)
 	@rm -f $(addprefix $(VARIANT_DIR)/obj_68000/apps_bin/,$(SSH_LINK_NAMES)) \
 	       $(addprefix $(VARIANT_DIR)/obj_68020/apps_bin/,$(SSH_LINK_NAMES))
 ifeq ($(WITH_SSH),0)
@@ -805,6 +806,9 @@ endif
 	@for n in $(PORT_NAMES); do \
 		[ -f "ports/$$n/help.md" ] && cp "ports/$$n/help.md" "$(TCC_SDK_ROOT)/help/$$n.md" || true; \
 	done
+
+.PHONY: install-apps-disk
+install-apps-disk: scripts/crisp-install.py stage-apps-sdk
 	python3 scripts/crisp-install.py \
 		--hda $(APPS_HDA) \
 		--label "$(APPS_LABEL)" \
@@ -817,6 +821,60 @@ endif
 		--put-dir $(TCC_SDK_ROOT)/usr:/usr \
 		--ota-manifest-prefix /apps \
 		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
+
+# ---- Unified Single-Disk Image (HD00: 32 MB OS + Apps + writable /home) ----
+
+UNIFIED_ROOTFS := $(BUILD)/unified_rootfs.crispfs
+UNIFIED_HDA    := $(BUILD)/HD00_the_crisp_os_unified.hda
+
+unified: check-toolchain
+	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch build-apps-arch
+	@$(MAKE) DEBUG=0 CPU=68020 build-os-arch build-apps-arch
+	@$(MAKE) DEBUG=0 $(UNIFIED_HDA)
+
+$(UNIFIED_ROOTFS): scripts/mkcrispfs.py scripts/crisp-install.py $(BASE_HELP_DOCS) $(FONTS_DIR)/.stamp stage-apps-sdk \
+                   $(patsubst %,$(VARIANT_DIR)/obj_68000/bin/%,$(BASE_NAMES)) \
+                   $(patsubst %,$(VARIANT_DIR)/obj_68020/bin/%,$(BASE_NAMES)) \
+                   $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin | $(VARIANT_DIR)
+	@for d in $(VARIANT_DIR)/obj_68000/bin $(VARIANT_DIR)/obj_68020/bin; do \
+		for f in $$d/*; do \
+			[ -e "$$f" ] || continue; \
+			keep=0; \
+			for n in $(BASE_NAMES); do [ "$$(basename $$f)" = "$$n" ] && keep=1; done; \
+			[ $$keep -eq 1 ] || rm -f "$$f"; \
+		done; \
+	done
+	python3 scripts/mkcrispfs.py \
+		--out $(UNIFIED_ROOTFS) \
+		--label "$(ROOT_LABEL)" \
+		--blocks 65536 \
+		--inodes 2048 \
+		--bin-dir $(VARIANT_DIR)/obj_68000/bin \
+		--bin020-dir $(VARIANT_DIR)/obj_68020/bin \
+		--help-dir docs/help \
+		--apps-dir src/bin \
+		--fonts-dir $(FONTS_DIR) \
+		--home-ready
+	python3 scripts/crisp-install.py \
+		--hda $(UNIFIED_ROOTFS) \
+		--put-dir $(VARIANT_DIR)/obj_68000/apps_bin:/apps/bin \
+		--put-dir $(VARIANT_DIR)/obj_68020/apps_bin:/apps/bin020 \
+		--put-dir $(TCC_SDK_ROOT)/help:/apps/etc/help \
+		--put-dir $(TCC_SDK_ROOT)/settings:/apps/etc/settings \
+		--put-dir $(TCC_SDK_ROOT)/usr:/apps/usr \
+		$(if $(filter 0,$(WITH_SSH)),,$(addprefix --symlink ,$(UNIFIED_SSH_SYMLINKS)))
+
+$(UNIFIED_HDA): $(VARIANT_DIR)/obj_68000/boot.bin $(VARIANT_DIR)/obj_68000/scsidrvr.bin $(VARIANT_DIR)/obj_68000/stage2.bin \
+                $(VARIANT_DIR)/obj_68000/the_crisp.bin $(VARIANT_DIR)/obj_68020/the_crisp.bin $(UNIFIED_ROOTFS) scripts/mkimage.py
+	python3 scripts/mkimage.py \
+		--boot $(VARIANT_DIR)/obj_68000/boot.bin \
+		--scsidrvr $(VARIANT_DIR)/obj_68000/scsidrvr.bin \
+		--stage2 $(VARIANT_DIR)/obj_68000/stage2.bin \
+		--kernel $(VARIANT_DIR)/obj_68000/the_crisp.bin \
+		--kernel020 $(VARIANT_DIR)/obj_68020/the_crisp.bin \
+		--rootfs $(UNIFIED_ROOTFS) \
+		--dsk $(BUILD)/the_crisp_os.dsk \
+		--hda $(UNIFIED_HDA)
 
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.
 $(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
@@ -855,7 +913,8 @@ smoke:
 clean:
 	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/fonts $(BUILD)/src $(BUILD)/bin \
 		$(BUILD)/*.o $(BUILD)/*.bin $(BUILD)/*.elf $(BUILD)/*.map \
-		$(BUILD)/rootfs.crispfs $(BUILD)/floppy_rootfs.crispfs $(BUILD)/the_crisp_os*.dsk $(BUILD)/the_crisp_floppy.dsk $(BUILD)/HD00_the_crisp_os*.hda
+		$(BUILD)/rootfs.crispfs $(BUILD)/unified_rootfs.crispfs $(BUILD)/floppy_rootfs.crispfs \
+		$(BUILD)/the_crisp_os*.dsk $(BUILD)/the_crisp_floppy.dsk $(BUILD)/HD00_the_crisp_os*.hda
 
 # distclean removes everything including HD20_the_crisp_home.hda
 distclean:

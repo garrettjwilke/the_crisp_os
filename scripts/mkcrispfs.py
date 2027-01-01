@@ -269,6 +269,7 @@ def main():
     ap.add_argument('--include-bins', default=None, help='Comma-separated allowlist of /bin names to include')
     ap.add_argument('--no-ota', action='store_true', help='Omit /etc/ota.manifest to save space (e.g. floppy builds)')
     ap.add_argument('--seed-home', default=None, help='Pre-create /home/<user> with XDG layout and boot_desktop=1')
+    ap.add_argument('--home-ready', action='store_true', help='Mark /home on rootfs as ready for first-boot user setup (unified image)')
     ap.add_argument('--empty', action='store_true', help='Create an empty crispfs volume (e.g. for HD20_the_crisp_home.hda)')
     ap.add_argument('--tree', default=None, help='Populate volume root recursively from a host directory (used with --empty)')
     ap.add_argument('--label', default='', help='Volume name shown by Disk Utility (up to 31 characters)')
@@ -453,6 +454,9 @@ def main():
                 '  ls -l /dev\n'
                 '  mount /dev/sd1 /mnt\n'
                 '  df\n')
+
+    if a.home_ready:
+        fs.add_file(home, '.crisp_home_ready', 'unified\n')
 
     if a.seed_home:
         uname = a.seed_home.strip()

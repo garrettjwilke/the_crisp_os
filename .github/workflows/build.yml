@@ -1,0 +1,183 @@
+name: Build the crisp OS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v0.1.0-alpha)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build OS Images
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "error: 'tag' input is required (e.g. v0.1.0-alpha)"
+            exit 1
+          fi
+          case "$RELEASE_TAG" in
+            *[[:space:]]* | */* | *..*)
+              echo "error: invalid release tag: '$RELEASE_TAG'"
+              exit 1
+              ;;
+          esac
+          echo "Building release tag: $RELEASE_TAG"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install host build dependencies
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            build-essential \
+            texinfo \
+            wget \
+            tar \
+            gzip \
+            bzip2 \
+            xz-utils \
+            patch \
+            python3 \
+            python3-pil \
+            zip
+
+      - name: Cache m68k-elf GCC toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/build/m68k-gcc-toolchain
+          key: m68k-elf-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-toolchain.sh') }}
+
+      - name: Ensure m68k-elf GCC toolchain
+        run: |
+          TOOLCHAIN="$HOME/build/m68k-gcc-toolchain"
+          if ! ./scripts/setup-toolchain.sh --check "$TOOLCHAIN"; then
+            ./scripts/setup-toolchain.sh "$TOOLCHAIN"
+          fi
+
+      - name: Build multi-disk, unified, and floppy images
+        run: |
+          TOOLCHAIN="$HOME/build/m68k-gcc-toolchain"
+          make TOOLCHAIN="$TOOLCHAIN" release unified floppy
+
+      - name: Package release bundles
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          rm -rf dist
+          mkdir -p dist/multidisk dist/unified dist/floppy
+
+          # 1. Multi-disk bundle (HD00 + HD10 + fresh ready-to-go HD20 + 800K boot floppy)
+          cp build/HD00_the_crisp_os.hda \
+             build/HD10_the_crisp_apps.hda \
+             build/the_crisp_os.dsk \
+             dist/multidisk/
+          python3 scripts/mkcrispfs.py \
+            --out dist/multidisk/HD20_the_crisp_home.hda \
+            --blocks 32768 \
+            --inodes 1024 \
+            --empty \
+            --label "crisp Home"
+          cat > dist/multidisk/README.txt <<'EOF'
+          the crisp OS — Multi-Disk Bundle
+          ================================
+
+          Files included:
+            HD00_the_crisp_os.hda    Base OS (68000 + 68020 kernels, /bin, fonts, help) — SCSI ID 0
+            HD10_the_crisp_apps.hda  Apps, ports, and TCC C SDK (/apps)                 — SCSI ID 1
+            HD20_the_crisp_home.hda  Ready-to-go 16 MB home disk (/home)                — SCSI ID 2
+            the_crisp_os.dsk         800K boot floppy (for Macs without SCSI boot ROM)
+
+          Quick start (BlueSCSI v2 / Snow):
+            1. Copy HD00, HD10, and HD20 onto your BlueSCSI SD card (or attach at SCSI IDs 0, 1, 2 in Snow).
+            2. Boot your Mac. First boot will open the GUI username setup and initialize /home on HD20.
+            3. Keeping HD20 separate lets you upgrade HD00/HD10 later without losing your files.
+          EOF
+
+          # 2. Unified single-disk bundle (all-in-one HD00)
+          cp build/HD00_the_crisp_os_unified.hda dist/unified/
+          cat > dist/unified/README.txt <<'EOF'
+          the crisp OS — Unified Single-Disk Image
+          ========================================
+
+          Files included:
+            HD00_the_crisp_os_unified.hda  All-in-one 32 MB SCSI disk (Base OS + Apps + TCC SDK + /home)
+
+          Quick start (BlueSCSI v2 / Snow):
+            1. Copy HD00_the_crisp_os_unified.hda onto your BlueSCSI SD card (or attach at SCSI ID 0 in Snow).
+            2. No HD10 or HD20 image is required — everything lives on this single disk.
+            3. Boot your Mac. First boot will open the GUI username setup and create your home folder on HD00.
+          EOF
+
+          # 3. Standalone 800K floppy bundle
+          cp build/the_crisp_floppy.dsk dist/floppy/
+          cat > dist/floppy/README.txt <<'EOF'
+          the crisp OS — Standalone 800K Floppy
+          =====================================
+
+          Files included:
+            the_crisp_floppy.dsk  Self-contained 800K bootable floppy (68000 kernel + compressed RAM disk)
+
+          Quick start:
+            Boot directly from this 800K floppy image in Snow or on real 68k Mac hardware (Floppy Emu / 800K disk).
+          EOF
+
+          (cd dist/multidisk && zip -9 -r "../the-crisp-os-${RELEASE_TAG}-multidisk.zip" .)
+          (cd dist/unified   && zip -9 -r "../the-crisp-os-${RELEASE_TAG}-unified.zip" .)
+          (cd dist/floppy    && zip -9 -r "../the-crisp-os-${RELEASE_TAG}-floppy.zip" .)
+          (cd dist && sha256sum \
+            "the-crisp-os-${RELEASE_TAG}-multidisk.zip" \
+            "the-crisp-os-${RELEASE_TAG}-unified.zip" \
+            "the-crisp-os-${RELEASE_TAG}-floppy.zip" > SHA256SUMS.txt)
+          sed "s/{{TAG}}/${RELEASE_TAG}/g" .github/release-notes.md > dist/RELEASE_NOTES.md
+          ls -lh dist/*.zip dist/SHA256SUMS.txt dist/RELEASE_NOTES.md
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: the-crisp-os-${{ inputs.tag }}
+          path: |
+            dist/the-crisp-os-${{ inputs.tag }}-multidisk.zip
+            dist/the-crisp-os-${{ inputs.tag }}-unified.zip
+            dist/the-crisp-os-${{ inputs.tag }}-floppy.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ !env.ACT }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: the crisp OS ${{ inputs.tag }}
+          body_path: dist/RELEASE_NOTES.md
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            dist/the-crisp-os-${{ inputs.tag }}-multidisk.zip
+            dist/the-crisp-os-${{ inputs.tag }}-unified.zip
+            dist/the-crisp-os-${{ inputs.tag }}-floppy.zip
+            dist/SHA256SUMS.txt

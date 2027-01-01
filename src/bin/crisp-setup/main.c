@@ -160,12 +160,12 @@ int main(int argc, char **argv)
         int rc;
         if (ui_wait_event(&ev) <= 0)
             continue;
-        if (ev.win != (uint16_t)g_win)
-            continue;
         if (ev.type == UI_EV_REDRAW) {
             draw();
             continue;
         }
+        if (ev.win != (uint16_t)g_win)
+            continue;
         if (ev.type == UI_EV_CLOSE || ev.type == UI_EV_KEY) {
             if (ev.type == UI_EV_CLOSE)
                 continue;
