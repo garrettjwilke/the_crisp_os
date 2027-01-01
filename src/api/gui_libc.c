@@ -597,6 +597,33 @@ int ui_open_wombat_set(const crisp_open_wombat_t *in)
     return (int)api_call1(API_UI_OPEN_WOMBAT_SET, (uint32_t)(uintptr_t)in);
 }
 
+int ui_open_wombat_gamepad_info(crisp_gamepad_info_t *out)
+{
+    return (int)api_call1(API_UI_OPEN_WOMBAT_GP_INFO, (uint32_t)(uintptr_t)out);
+}
+
+int ui_open_wombat_gamepad_read(int id, crisp_gamepad_profile_t *out)
+{
+    return (int)api_call2(API_UI_OPEN_WOMBAT_GP_READ, (uint32_t)id,
+                          (uint32_t)(uintptr_t)out);
+}
+
+int ui_open_wombat_gamepad_save(int id, const crisp_gamepad_profile_t *in)
+{
+    return (int)api_call2(API_UI_OPEN_WOMBAT_GP_SAVE, (uint32_t)id,
+                          (uint32_t)(uintptr_t)in);
+}
+
+int ui_open_wombat_gamepad_set_active(int id)
+{
+    return (int)api_call1(API_UI_OPEN_WOMBAT_GP_ACTIVE, (uint32_t)id);
+}
+
+int ui_open_wombat_refresh(void)
+{
+    return (int)api_call0(API_UI_OPEN_WOMBAT_REFRESH);
+}
+
 int ui_app_launch(const char *path)
 {
     return (int)api_call1(API_UI_APP_LAUNCH, (uint32_t)(uintptr_t)path);

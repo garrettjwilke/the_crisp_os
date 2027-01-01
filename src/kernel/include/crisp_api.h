@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define CRISP_API_VERSION  27
+#define CRISP_API_VERSION  28
 
 #define API_VERSION           0
 #define API_UI_INIT           1
@@ -208,6 +208,11 @@
 #define API_GFX_BLIT_MANY      193
 #define API_UI_OPEN_WOMBAT_GET 194
 #define API_UI_OPEN_WOMBAT_SET 195
+#define API_UI_OPEN_WOMBAT_GP_INFO 196
+#define API_UI_OPEN_WOMBAT_GP_READ 197
+#define API_UI_OPEN_WOMBAT_GP_SAVE 198
+#define API_UI_OPEN_WOMBAT_GP_ACTIVE 199
+#define API_UI_OPEN_WOMBAT_REFRESH 200
 
 typedef struct {
     uint32_t api_calls;
@@ -674,6 +679,11 @@ typedef struct {
 #define CRISP_WOMBAT_RIGHT_REAL      1
 #define CRISP_WOMBAT_SCROLL_ARROWS   0
 #define CRISP_WOMBAT_SCROLL_WHEEL    1
+#define CRISP_WOMBAT_OK              0
+#define CRISP_WOMBAT_ERR_NOT_PRESENT (-1)
+#define CRISP_WOMBAT_ERR_PROTOCOL    (-2)
+#define CRISP_WOMBAT_ERR_TRANSFER    (-3)
+#define CRISP_WOMBAT_ERR_CHECKSUM    (-4)
 typedef struct {
     uint8_t  present;
     uint8_t  protocol;
@@ -683,6 +693,33 @@ typedef struct {
     uint8_t  host_configured;
     uint8_t  pad[2];
 } crisp_open_wombat_t;
+
+/* open-wombat game controller profiles. Control key map order matches the
+ * firmware: up, down, left, right, west, south, east, north, L1, R1, L2,
+ * R2, select, start, L3, R3, right-stick up/down/left/right. Built-in
+ * profiles are ids 0..3; custom profiles start at id 4. */
+#define CRISP_GP_NAME_LEN      16
+#define CRISP_GP_CONTROLS      20
+#define CRISP_GP_MAX_PROFILES  10
+#define CRISP_GP_BUILTIN_COUNT 2
+#define CRISP_GP_MAX_CUSTOM    8
+#define CRISP_GP_KEY_NONE      0xFF
+typedef struct {
+    uint8_t  id;
+    uint8_t  builtin;
+    uint8_t  pad[2];
+    char     name[CRISP_GP_NAME_LEN];
+    uint8_t  keys[CRISP_GP_CONTROLS];
+    uint8_t  reserved[4];
+} crisp_gamepad_profile_t;
+
+typedef struct {
+    uint8_t present;       /* 1 when open-wombat supports profiles (v3) */
+    uint8_t protocol;
+    uint8_t active;        /* active profile id */
+    uint8_t custom_count;  /* number of custom profiles (ids 2..2+count-1) */
+    uint8_t pad[4];        /* pad[0] = last CRISP_WOMBAT_ERR_* if present=0 */
+} crisp_gamepad_info_t;
 
 typedef struct {
     uint16_t id;

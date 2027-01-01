@@ -269,6 +269,12 @@ int      mouse_set_speed(int speed);
 int      mouse_get_speed(void);
 int      kbd_open_wombat_info(crisp_open_wombat_t *out);
 int      kbd_open_wombat_apply(const crisp_open_wombat_t *in);
+int      kbd_open_wombat_gamepad_info(crisp_gamepad_info_t *out);
+int      kbd_open_wombat_gamepad_read(int id, crisp_gamepad_profile_t *out);
+int      kbd_open_wombat_gamepad_save(int id,
+                                      const crisp_gamepad_profile_t *in);
+int      kbd_open_wombat_gamepad_set_active(int id);
+int      kbd_open_wombat_refresh(void);
 
 void     cursor_init(void);
 void     cursor_show(void);

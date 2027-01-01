@@ -593,6 +593,19 @@ int32_t api_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, uint32
         return kbd_open_wombat_info((crisp_open_wombat_t *)(uintptr_t)a1);
     case API_UI_OPEN_WOMBAT_SET:
         return kbd_open_wombat_apply((const crisp_open_wombat_t *)(uintptr_t)a1);
+    case API_UI_OPEN_WOMBAT_GP_INFO:
+        return kbd_open_wombat_gamepad_info(
+            (crisp_gamepad_info_t *)(uintptr_t)a1);
+    case API_UI_OPEN_WOMBAT_GP_READ:
+        return kbd_open_wombat_gamepad_read(
+            (int)a1, (crisp_gamepad_profile_t *)(uintptr_t)a2);
+    case API_UI_OPEN_WOMBAT_GP_SAVE:
+        return kbd_open_wombat_gamepad_save(
+            (int)a1, (const crisp_gamepad_profile_t *)(uintptr_t)a2);
+    case API_UI_OPEN_WOMBAT_GP_ACTIVE:
+        return kbd_open_wombat_gamepad_set_active((int)a1);
+    case API_UI_OPEN_WOMBAT_REFRESH:
+        return kbd_open_wombat_refresh();
     case API_UI_PERF_GET:
         return ui_perf_get((ui_perf_t *)(uintptr_t)a1);
     case API_UI_APP_ICON:

@@ -1655,7 +1655,7 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof(d));
     d.type = UI_WIN_SETTINGS;
     d.w = 380;
-    d.h = 252;
+    d.h = 282;
     if (d.w > wa.w - 12)
         d.w = (int16_t)(wa.w - 12);
     if (d.h > wa.h - 12)
@@ -1728,6 +1728,17 @@ int main(int argc, char **argv)
                 g_delay_dd.open = 0;
                 g_delay_dd_hold = 0;
                 ui_win_invalidate(g_win, 0);
+                continue;
+            }
+        }
+        if (g_wom_page >= 0 && g_sb.selected == g_wom_page &&
+            ev.win == (uint16_t)g_win) {
+            int wr = settings_wombat_event(&page, &ev);
+            if (wr) {
+                if (wr == 2)
+                    ui_win_invalidate(g_win, 0);
+                else
+                    settings_fast_page();
                 continue;
             }
         }
@@ -1833,13 +1844,10 @@ int main(int argc, char **argv)
                 continue;
             }
         }
-        if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win) {
-            if (g_wom_page >= 0 && g_sb.selected == g_wom_page) {
-                if (settings_wombat_event(&page, &ev))
-                    settings_fast_page();
-            } else if (click_page(&page, ev.x, ev.y)) {
+        if (ev.type == UI_EV_MOUSE_UP && ev.win == (uint16_t)g_win &&
+            !(g_wom_page >= 0 && g_sb.selected == g_wom_page)) {
+            if (click_page(&page, ev.x, ev.y))
                 settings_fast_page();
-            }
         }
         if (ev.type == UI_EV_KEY && g_sb.selected == PG_PANEL && g_capturing_key) {
             if (ev.key == UI_KEY_ESC) {

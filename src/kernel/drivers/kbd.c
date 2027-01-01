@@ -336,13 +336,28 @@ static volatile uint8_t adb_paused;
 
 /* open-wombat ADB extension (private mouse handler 0x77). */
 #define ADB_OW_HANDLER        0x77u
-#define ADB_OW_CONFIG_VERSION 1u
+#define ADB_OW_CMD_GAP_US     6000u
+#define ADB_OW_BASIC_WRITE_V1 1u
+#define ADB_OW_PROTOCOL_V1    1u
+#define ADB_OW_PROTOCOL_V2    2u
+#define ADB_OW_PROTOCOL_V3    3u
+#define ADB_OW_V3_MAGIC       0x57u
+#define ADB_OW_V3_HELLO0      0x30u
+#define ADB_OW_SNAP_HDR       8
+#define ADB_OW_RECORD_SIZE    40
+#define ADB_OW_SNAP_SIZE      (ADB_OW_SNAP_HDR + CRISP_GP_MAX_PROFILES * ADB_OW_RECORD_SIZE)
 static bool     g_ow_present;
 static uint8_t  g_ow_protocol;
 static uint8_t  g_ow_right_click;
 static uint8_t  g_ow_scale = 1;
 static uint8_t  g_ow_scroll;
 static uint8_t  g_ow_host_cfg;
+static uint8_t  g_ow_fw_ver;
+static uint8_t  g_ow_custom;
+static uint8_t  g_ow_active;
+static int      g_ow_last_err;
+static uint8_t  g_ow_snap[ADB_OW_SNAP_SIZE];
+static uint16_t g_ow_rec_valid;
 
 static int ow_parse_config(const uint8_t *r, int n,
                            uint8_t *right_click, uint8_t *scale,
@@ -350,7 +365,8 @@ static int ow_parse_config(const uint8_t *r, int n,
 {
     if (n < 2)
         return 0;
-    if ((r[0] >> 4) != ADB_OW_CONFIG_VERSION)
+    uint8_t ver = (uint8_t)(r[0] >> 4);
+    if (ver != ADB_OW_PROTOCOL_V1 && ver != ADB_OW_PROTOCOL_V2)
         return 0;
     if (r[1] < 1 || r[1] > 16)
         return 0;
@@ -360,6 +376,74 @@ static int ow_parse_config(const uint8_t *r, int n,
     *scale = r[1];
     return 1;
 }
+
+static int ow_parse_v3_status(const uint8_t *r, int n)
+{
+    if (n != 8 || r[0] != ADB_OW_V3_MAGIC || r[1] != ADB_OW_PROTOCOL_V3)
+        return 0;
+    if (r[4] < 1 || r[4] > 16)
+        return 0;
+    if (r[5] > CRISP_GP_MAX_CUSTOM)
+        return 0;
+    if (r[6] >= CRISP_GP_BUILTIN_COUNT + r[5])
+        return 0;
+    g_ow_protocol = ADB_OW_PROTOCOL_V3;
+    g_ow_fw_ver = r[2];
+    g_ow_right_click = r[3] & 1U;
+    g_ow_scroll = (uint8_t)((r[3] >> 1) & 1U);
+    g_ow_host_cfg = (uint8_t)((r[3] >> 2) & 1U);
+    g_ow_scale = r[4];
+    g_ow_custom = r[5];
+    g_ow_active = r[6];
+    return 1;
+}
+
+static uint8_t ow_crc8(const uint8_t *p, int n)
+{
+    uint8_t c = 0;
+    int i, b;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (b = 0; b < 8; b++)
+            c = (uint8_t)((c & 0x80u) ? (((unsigned)c << 1) ^ 0x07u)
+                                      : ((unsigned)c << 1));
+    }
+    return c;
+}
+
+static uint32_t gp_record_checksum(const uint8_t *rec)
+{
+    uint32_t h = 2166136261u;
+    int i;
+    for (i = 0; i < CRISP_GP_NAME_LEN + CRISP_GP_CONTROLS; i++) {
+        h ^= rec[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int ow_record_checksum_ok(const uint8_t *rec)
+{
+    uint32_t stored = (uint32_t)rec[36] | ((uint32_t)rec[37] << 8) |
+                      ((uint32_t)rec[38] << 16) | ((uint32_t)rec[39] << 24);
+    return stored == gp_record_checksum(rec);
+}
+
+static void ow_copy(uint8_t *dst, const uint8_t *src, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        dst[i] = src[i];
+}
+
+static void ow_clear_cache(void)
+{
+    g_ow_rec_valid = 0;
+    g_ow_custom = 0;
+    g_ow_active = 0;
+}
+
+static int ow_runtime_probe(void);
 
 static void adb_start(uint8_t cmd)
 {
@@ -401,6 +485,15 @@ static void adb_sr_irq(void)
 {
     uint8_t status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ);
     uint8_t x;
+
+    /* While a runtime polled transaction has autopoll paused, ignore any
+     * stray shift-register interrupt instead of feeding it into the state
+     * machine as a fake input report. */
+    if (adb_paused) {
+        (void)VIA_SR;
+        VIA_IFR = VIA_INT_SR;
+        return;
+    }
 
     adb_last_tick = via_get_ticks();
 
@@ -505,11 +598,19 @@ static void adb_poll_tick(void)
         return;
     }
 
-    /* Do not interrupt active hardware autopoll; only kick if bus is quiet (~50 ms) */
+    /* Do not interrupt active hardware autopoll; only kick if bus is quiet (~50 ms).
+     * If ADB_CTLR_IRQ stays stuck low for >= 500 ms while idle (e.g. an unread
+     * autopoll report), recover instead of deadlocking mouse & keyboard forever. */
     if (idle_ticks < 3)
         return;
-    if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
-        return;
+    if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ)) {
+        if (idle_ticks < 30)
+            return;
+        VIA_ACR &= ~ACR_SR_OUT;
+        (void)VIA_SR;
+        VIA_IFR = VIA_INT_SR;
+        VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+    }
 
     adb_last_tick = now;
     adb_poll_turn ^= 1U;
@@ -589,11 +690,13 @@ static void pk_t2_irq(void)
 /* =========================================================================
  * Public API
  * ========================================================================= */
+/* Wait up to ~20 ms (15668 VIA T1 ticks at 783.36 kHz) for VIA_INT_SR.
+ * Hardware-timed so 68020/68030 accelerators do not time out early. */
 static int adb_wait_complete(void)
 {
-    uint32_t spins = 0;
+    uint16_t start = via_t1_count();
     while (!(VIA_IFR & VIA_INT_SR)) {
-        if (++spins > 20000U)
+        if ((uint16_t)(start - via_t1_count()) >= 15668U)
             return -1;
     }
     return 0;
@@ -605,6 +708,74 @@ static void adb_poll_abort(void)
     VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
     VIA_ACR &= ~ACR_SR_OUT;
     (void)VIA_SR;
+    VIA_IFR = VIA_INT_SR;
+}
+
+/* Drain a hardware autopoll report (ReportSent) so the transceiver returns
+ * to Ready before we issue a new command. Call with IRQs masked. */
+static void adb_poll_drain_report(void)
+{
+    int i;
+    uint8_t status;
+
+    VIA_ACR &= ~ACR_SR_OUT;
+    (void)VIA_SR;
+    VIA_IFR = VIA_INT_SR;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
+
+    for (i = 0; i < 8; i++) {
+        if (adb_wait_complete() != 0)
+            break;
+        status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ);
+        (void)VIA_SR;
+        if (!(status & ADB_CTLR_IRQ)) {
+            if (i == 0 || i >= 2)
+                break;
+            /* i == 1 (ADB_ST_ODD): PB3 low signals SRQ, keep draining. */
+        }
+        if (i < 7)
+            VIA_ORB ^= ADB_ST_MASK;
+    }
+    adb_poll_abort();
+}
+
+/* Send one ADB command byte, draining any pending hardware autopoll report
+ * or collision before retrying. Leaves the transceiver in ADB_ST_CMD with
+ * command accepted (PB3 high) on return 0, or aborted to IDLE on -1. */
+static int adb_poll_send_cmd(uint8_t cmd)
+{
+    int tries;
+
+    for (tries = 0; tries < 4; tries++) {
+        if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ)) {
+            adb_poll_drain_report();
+            via_delay_us(200);
+        }
+        VIA_ACR |= ACR_SR_OUT;
+        VIA_IFR = VIA_INT_SR;
+        VIA_SR = cmd;
+        VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
+        if (adb_wait_complete() != 0) {
+            adb_poll_abort();
+            return -1;
+        }
+        /* PB3 high means the transceiver accepted our command; PB3 low
+         * means an autopoll collision (ReportSent): drain it and retry. */
+        if (VIA_ORB & ADB_CTLR_IRQ)
+            return 0;
+        adb_poll_drain_report();
+        via_delay_us(200);
+    }
+    adb_poll_abort();
+    return -1;
+}
+
+static int adb_poll_cmd_only(uint8_t cmd)
+{
+    if (adb_poll_send_cmd(cmd) != 0)
+        return -1;
+    adb_poll_abort();
+    return 0;
 }
 
 static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
@@ -612,31 +783,31 @@ static int adb_poll_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
     int n = 0;
     uint8_t cmd = ADB_TALK(addr, reg);
 
-    VIA_ACR |= ACR_SR_OUT;
-    VIA_SR = cmd;
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
-    if (adb_wait_complete() != 0) {
-        adb_poll_abort();
+    if (adb_poll_send_cmd(cmd) != 0)
         return -1;
-    }
-    (void)VIA_SR;
+
     VIA_ACR &= ~ACR_SR_OUT;
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
     (void)VIA_SR;
+    VIA_IFR = VIA_INT_SR;
+    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
+
     while (n < max) {
-        uint32_t spins = 0;
         uint8_t status;
-        while (!(VIA_IFR & VIA_INT_SR)) {
-            if (++spins > 8000U)
-                break;
-        }
-        if (!(VIA_IFR & VIA_INT_SR))
+        uint8_t b;
+        if (adb_wait_complete() != 0)
             break;
         status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ);
-        if (!(status & ADB_CTLR_IRQ))
-            break;
-        out[n++] = VIA_SR;
-        VIA_ORB ^= ADB_ST_MASK;
+        b = VIA_SR;
+        if (!(status & ADB_CTLR_IRQ)) {
+            if (n == 0)
+                break; /* timeout: device did not reply */
+            if (n >= 2)
+                break; /* end of reply: no more data bytes */
+            /* n == 1 (ADB_ST_ODD): PB3 low signals SRQ, NOT end of data! */
+        }
+        out[n++] = b;
+        if (n < max)
+            VIA_ORB ^= ADB_ST_MASK;
     }
     adb_poll_abort();
     return n;
@@ -649,25 +820,43 @@ static int adb_poll_listen(uint8_t addr, uint8_t reg, const uint8_t *data, int l
 
     if (!data || len <= 0)
         return -1;
-    VIA_ACR |= ACR_SR_OUT;
-    VIA_SR = cmd;
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
-    if (adb_wait_complete() != 0) {
-        adb_poll_abort();
+    if (adb_poll_send_cmd(cmd) != 0)
         return -1;
-    }
-    (void)VIA_SR;
+
     for (i = 0; i < len; i++) {
+        VIA_IFR = VIA_INT_SR;
         VIA_SR = data[i];
         VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ((i & 1) ? ADB_ST_ODD : ADB_ST_EVEN);
         if (adb_wait_complete() != 0) {
             adb_poll_abort();
             return -1;
         }
-        (void)VIA_SR;
     }
     adb_poll_abort();
     return 0;
+}
+
+/* On Mac SE, the ADB transceiver begins transmitting a Listen packet on the
+ * wire only after the CPU returns to ADB_ST_IDLE. An 8-byte Listen takes
+ * ~8.5 ms on the wire, so wait 4 ms + 1 ms/byte before the next command. */
+static uint32_t adb_listen_gap_us(int len)
+{
+    uint32_t gap = 4000U + (uint32_t)len * 1000U;
+    return gap > ADB_OW_CMD_GAP_US ? gap : ADB_OW_CMD_GAP_US;
+}
+
+static int adb_boot_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
+{
+    int n = adb_poll_talk(addr, reg, out, max);
+    via_delay_us(ADB_OW_CMD_GAP_US);
+    return n;
+}
+
+static int adb_boot_listen(uint8_t addr, uint8_t reg, const uint8_t *data, int len)
+{
+    int rc = adb_poll_listen(addr, reg, data, len);
+    via_delay_us(adb_listen_gap_us(len));
+    return rc;
 }
 
 static void adb_try_extended_mouse(void)
@@ -681,8 +870,10 @@ static void adb_try_extended_mouse(void)
 
     g_ow_present = false;
     g_ow_protocol = 0;
+    g_ow_last_err = CRISP_WOMBAT_ERR_NOT_PRESENT;
+    ow_clear_cache();
 
-    n = adb_poll_talk(3, 3, r3, 2);
+    n = adb_boot_talk(3, 3, r3, 2);
     if (n < 2)
         return;
     orig_handler = r3[1] ? r3[1] : 1;
@@ -691,14 +882,14 @@ static void adb_try_extended_mouse(void)
      * move the device to a random ADB address. Write our real address. */
     set[0] = (uint8_t)((r3[0] & 0xF0U) | 3U);
     set[1] = 4; /* Apple extended mouse protocol */
-    if (adb_poll_listen(3, 3, set, 2) != 0)
+    if (adb_boot_listen(3, 3, set, 2) != 0)
         return;
-    n = adb_poll_talk(3, 3, r3, 2);
+    n = adb_boot_talk(3, 3, r3, 2);
     /* Per Apple's ADB spec, verify register 1 really returns 8 bytes
      * before keeping handler 4; otherwise revert to the old handler. */
-    if (n < 2 || r3[1] != 4 || adb_poll_talk(3, 1, info, 8) != 8) {
+    if (n < 2 || r3[1] != 4 || adb_boot_talk(3, 1, info, 8) != 8) {
         set[1] = orig_handler;
-        (void)adb_poll_listen(3, 3, set, 2);
+        (void)adb_boot_listen(3, 3, set, 2);
         return;
     }
     /* open-wombat answers the extended info query with the OWBT signature. */
@@ -707,36 +898,64 @@ static void adb_try_extended_mouse(void)
 
     /* Select its private true-wheel handler and verify identity again. */
     set[1] = ADB_OW_HANDLER;
-    if (adb_poll_listen(3, 3, set, 2) == 0) {
-        n = adb_poll_talk(3, 3, r3, 2);
-        if (n >= 2 && r3[1] == ADB_OW_HANDLER &&
-            adb_poll_talk(3, 1, info, 8) == 8 &&
-            info[0] == 'O' && info[1] == 'W' &&
+    if (adb_boot_listen(3, 3, set, 2) == 0) {
+        int info_ok = 0;
+        n = adb_boot_talk(3, 3, r3, 2);
+        if (n >= 2 && r3[1] == ADB_OW_HANDLER) {
+            n = adb_boot_talk(3, 1, info, 8);
+            info_ok = (n == 8);
+        }
+        if (info_ok && info[0] == 'O' && info[1] == 'W' &&
             info[2] == 'B' && info[3] == 'T') {
             uint8_t rc, sc, sc_mode, hc;
+            uint8_t hello[2] = { ADB_OW_V3_HELLO0, 0 };
+            uint8_t st[8];
 
             g_ow_present = true;
-            n = adb_poll_talk(3, 2, r2, 2);
+            n = adb_boot_talk(3, 2, r2, 2);
             if (ow_parse_config(r2, n, &rc, &sc, &sc_mode, &hc)) {
-                g_ow_protocol = ADB_OW_CONFIG_VERSION;
+                g_ow_protocol = (uint8_t)(r2[0] >> 4);
                 g_ow_right_click = rc;
                 g_ow_scale = sc;
                 g_ow_scroll = sc_mode;
                 g_ow_host_cfg = hc;
-                if (!hc) {
-                    /* First time a smart host sees this device: turn on the
-                     * true wheel and mark it configured so later explicit
-                     * choices (e.g. arrow keys) are not overridden. */
+            }
+            if (adb_boot_listen(3, 2, hello, 2) == 0) {
+                n = adb_boot_talk(3, 2, st, 8);
+                if (ow_parse_v3_status(st, n))
+                    g_ow_last_err = 0;
+                else if (g_ow_protocol == ADB_OW_PROTOCOL_V2)
+                    g_ow_last_err = CRISP_WOMBAT_ERR_PROTOCOL;
+            }
+            if (!g_ow_host_cfg) {
+                /* First time a smart host sees this device: turn on the
+                 * true wheel and mark it configured so later explicit
+                 * choices (e.g. arrow keys) are not overridden. */
+                if (g_ow_protocol == ADB_OW_PROTOCOL_V3) {
+                    uint8_t cfg[8];
+                    int i;
+                    for (i = 0; i < 8; i++)
+                        cfg[i] = 0;
+                    cfg[0] = 0x35;
+                    cfg[2] = (uint8_t)((g_ow_right_click & 1U) | (1U << 1));
+                    cfg[3] = g_ow_scale;
+                    if (adb_boot_listen(3, 2, cfg, 8) == 0) {
+                        g_ow_scroll = 1;
+                        g_ow_host_cfg = 1;
+                        n = adb_boot_talk(3, 2, st, 8);
+                        (void)ow_parse_v3_status(st, n);
+                    }
+                } else {
                     uint8_t cfg[2];
-                    cfg[0] = (uint8_t)((ADB_OW_CONFIG_VERSION << 4) |
+                    cfg[0] = (uint8_t)((ADB_OW_BASIC_WRITE_V1 << 4) |
                                        (g_ow_right_click & 1U) |
                                        ((1U) << 1) | 4U);
                     cfg[1] = g_ow_scale;
-                    if (adb_poll_listen(3, 2, cfg, 2) == 0) {
+                    if (adb_boot_listen(3, 2, cfg, 2) == 0) {
                         uint8_t a, b, c, d;
                         g_ow_scroll = 1;
                         g_ow_host_cfg = 1;
-                        if (adb_poll_talk(3, 2, r2, 2) >= 2 &&
+                        if (adb_boot_talk(3, 2, r2, 2) >= 2 &&
                             ow_parse_config(r2, 2, &a, &b, &c, &d)) {
                             g_ow_right_click = a;
                             g_ow_scale = b;
@@ -751,32 +970,10 @@ static void adb_try_extended_mouse(void)
     }
     /* Handler 0x77 failed: leave the verified extended handler active. */
     set[1] = 4;
-    (void)adb_poll_listen(3, 3, set, 2);
+    (void)adb_boot_listen(3, 3, set, 2);
 }
 
-static uint16_t adb_runtime_begin(void)
-{
-    uint16_t sr;
-    int i;
-
-    /* Ask the autopoll ISR to stop after the current transaction, then wait
-     * with interrupts enabled until the ADB bus is quiescent. */
-    adb_paused = 0;
-    adb_pause_req = 1;
-    for (i = 0; i < 400; i++) {
-        if (adb_paused)
-            break;
-        via_delay_us(100);
-    }
-    sr = irq_save();
-    adb_state = ADB_IDLE;
-    VIA_ACR &= ~ACR_SR_OUT;
-    VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
-    VIA_IFR = VIA_INT_SR;
-    return sr;
-}
-
-static void adb_runtime_end(uint16_t sr)
+static void adb_polled_reset_state(void)
 {
     adb_state = ADB_IDLE;
     adb_timeout = false;
@@ -787,33 +984,363 @@ static void adb_runtime_end(uint16_t sr)
     adb_poll_cmd = ADB_TALK0(2);
     adb_last_tick = via_get_ticks() - 4U;
     VIA_IFR = VIA_INT_SR;
+}
+
+static void adb_runtime_recover(void)
+{
+    uint16_t sr = irq_save();
+    adb_poll_abort();
+    adb_state = ADB_IDLE;
+    adb_timeout = false;
+    adb_srq = false;
+    irq_restore(sr);
+}
+
+static void adb_runtime_end(void);
+static int adb_runtime_begin(void)
+{
+    uint16_t sr;
+    int i;
+    int attempt;
+
+    /* Ask the autopoll ISR to stop after the current transaction, then wait
+     * with interrupts enabled until the ADB bus is quiescent. */
+    for (attempt = 0; attempt < 2; attempt++) {
+        adb_paused = 0;
+        adb_pause_req = 1;
+        for (i = 0; i < 1000; i++) {
+            if (adb_paused)
+                break;
+            via_delay_us(100);
+        }
+        if (adb_paused)
+            break;
+        adb_runtime_recover();
+        sr = irq_save();
+        adb_paused = 1;
+        irq_restore(sr);
+    }
+    if (!adb_paused) {
+        adb_pause_req = 0;
+        return 0;
+    }
+    /* Mask VIA_INT_SR while paused so hardware autopoll reports remain
+     * latched in VIA_IFR for adb_poll_send_cmd() to drain cleanly instead of
+     * being silently discarded by adb_sr_irq(). */
+    sr = irq_save();
+    VIA_IER = VIA_INT_SR;
+    adb_polled_reset_state();
+    adb_paused = 1;
+    irq_restore(sr);
+    via_delay_us(1000);
+    return 1;
+}
+
+static int adb_runtime_reset_bus(void)
+{
+    uint16_t sr;
+    int rc;
+
+    if (!adb_runtime_begin())
+        return 0;
+    sr = irq_save();
+    rc = adb_poll_cmd_only(0x00);
+    irq_restore(sr);
+    /* Wait for the 3 ms SendReset pulse + transceiver & device reset to
+     * finish BEFORE resuming autopoll! */
+    via_delay_us(20000);
+    adb_runtime_end();
+    return rc == 0;
+}
+
+static void adb_runtime_end(void)
+{
+    uint16_t sr = irq_save();
+    if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
+        adb_poll_drain_report();
+    adb_polled_reset_state();
+    adb_last_tick = via_get_ticks();
     adb_pause_req = 0;
     adb_paused = 0;
+    VIA_IER = VIA_IER_SET | VIA_INT_SR;
+    /* Restart autopoll exactly like kbd_init does instead of letting a VBL
+     * idle-kick start the first command from an arbitrary interrupt phase. */
+    adb_start(ADB_TALK0(2));
     irq_restore(sr);
+}
+
+/* One polled ADB command while autopoll is paused. Interrupts are masked only
+ * around the command itself; the gap lets open-wombat's main loop return to
+ * its ADB receiver before the next command attention. */
+static int adb_paused_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
+{
+    uint16_t sr = irq_save();
+    int n;
+    n = adb_poll_talk(addr, reg, out, max);
+    adb_polled_reset_state();
+    irq_restore(sr);
+    via_delay_us(2500U);
+    return n;
+}
+
+static int adb_paused_listen(uint8_t addr, uint8_t reg,
+                             const uint8_t *data, int len)
+{
+    uint16_t sr = irq_save();
+    int rc;
+    rc = adb_poll_listen(addr, reg, data, len);
+    adb_polled_reset_state();
+    irq_restore(sr);
+    via_delay_us(adb_listen_gap_us(len));
+    return rc;
 }
 
 static int adb_runtime_talk(uint8_t addr, uint8_t reg, uint8_t *out, int max)
 {
-    uint16_t sr = adb_runtime_begin();
-    int n = adb_poll_talk(addr, reg, out, max);
-    adb_runtime_end(sr);
+    int n;
+    if (!adb_runtime_begin())
+        return 0;
+    n = adb_paused_talk(addr, reg, out, max);
+    adb_runtime_end();
     return n;
 }
 
 static int adb_runtime_listen(uint8_t addr, uint8_t reg,
                               const uint8_t *data, int len)
 {
-    uint16_t sr = adb_runtime_begin();
-    int rc = adb_poll_listen(addr, reg, data, len);
-    adb_runtime_end(sr);
+    int rc;
+    if (!adb_runtime_begin())
+        return -1;
+    rc = adb_paused_listen(addr, reg, data, len);
+    adb_runtime_end();
     return rc;
+}
+
+static int ow_v3_cmd_paused(uint8_t cmd, uint8_t arg)
+{
+    uint8_t d[8];
+    int i;
+    for (i = 0; i < 8; i++)
+        d[i] = 0;
+    d[0] = (uint8_t)((ADB_OW_PROTOCOL_V3 << 4) | (cmd & 0x0Fu));
+    d[1] = arg;
+    return adb_paused_listen(3, 2, d, 8);
+}
+
+static int ow_sync_status_paused(void)
+{
+    uint8_t st[8];
+    uint8_t hello[2] = { ADB_OW_V3_HELLO0, 0 };
+    uint8_t rc, scale, scroll, hc;
+    int n;
+    int attempt;
+
+    for (attempt = 0; attempt < 3; attempt++) {
+        n = adb_paused_talk(3, 2, st, 8);
+        if (ow_parse_v3_status(st, n)) {
+            g_ow_last_err = 0;
+            return 1;
+        }
+        /* Only treat a 2-byte reply as v2. A short v3 read must not be
+         * followed by a 2-byte hello: firmware would still expect 8. */
+        if (n == 2 && ow_parse_config(st, n, &rc, &scale, &scroll, &hc)) {
+            g_ow_protocol = (uint8_t)(st[0] >> 4);
+            g_ow_right_click = rc;
+            g_ow_scale = scale;
+            g_ow_scroll = scroll;
+            g_ow_host_cfg = hc;
+            (void)adb_paused_listen(3, 2, hello, 2);
+            n = adb_paused_talk(3, 2, st, 8);
+            if (ow_parse_v3_status(st, n)) {
+                g_ow_last_err = 0;
+                return 1;
+            }
+            g_ow_last_err = CRISP_WOMBAT_ERR_PROTOCOL;
+            return 0;
+        }
+        via_delay_us(ADB_OW_CMD_GAP_US);
+    }
+    g_ow_last_err = CRISP_WOMBAT_ERR_TRANSFER;
+    return 0;
+}
+
+static int ow_read_config_retry(int attempts)
+{
+    int ok = 0;
+    int attempt;
+
+    if (!adb_runtime_begin())
+        return 0;
+    {
+        uint8_t st[8];
+        int n = adb_paused_talk(3, 2, st, 8);
+        if (ow_parse_v3_status(st, n) && (st[3] & 0x18u) == 0) {
+            g_ow_last_err = 0;
+            adb_runtime_end();
+            return 1;
+        }
+        if (n == 8) {
+            uint8_t abort[8];
+            int i;
+            for (i = 0; i < 8; i++)
+                abort[i] = 0;
+            abort[0] = 0x31;
+            (void)adb_paused_listen(3, 2, abort, 8);
+        } else {
+            static const uint8_t clr[2] = { 0x24u, 0x00u };
+            (void)adb_paused_listen(3, 2, clr, 2);
+        }
+    }
+    for (attempt = 0; attempt < attempts; attempt++) {
+        if (ow_sync_status_paused()) {
+            ok = 1;
+            break;
+        }
+        if (g_ow_protocol == ADB_OW_PROTOCOL_V2 &&
+            g_ow_last_err == CRISP_WOMBAT_ERR_PROTOCOL) {
+            ok = 1;
+            break;
+        }
+        via_delay_us(ADB_OW_CMD_GAP_US);
+    }
+    adb_runtime_end();
+    return ok;
+}
+
+static int ow_reselect_handler(void)
+{
+    uint8_t r3[2];
+    if (!adb_runtime_begin())
+        return 0;
+    if (adb_paused_talk(3, 3, r3, 2) >= 2) {
+        uint8_t set[2];
+        set[0] = (uint8_t)((r3[0] & 0xF0U) | 3U);
+        set[1] = ADB_OW_HANDLER;
+        (void)adb_paused_listen(3, 3, set, 2);
+    }
+    adb_runtime_end();
+    return 1;
+}
+
+static int ow_ensure_ready(void)
+{
+    if (!g_ow_present)
+        (void)ow_runtime_probe();
+    if (!g_ow_present) {
+        g_ow_last_err = CRISP_WOMBAT_ERR_NOT_PRESENT;
+        return 0;
+    }
+    if (ow_read_config_retry(2) && g_ow_protocol == ADB_OW_PROTOCOL_V3)
+        return 1;
+    (void)ow_reselect_handler();
+    if (ow_read_config_retry(3) && g_ow_protocol == ADB_OW_PROTOCOL_V3)
+        return 1;
+    if (g_ow_protocol == ADB_OW_PROTOCOL_V2)
+        g_ow_last_err = CRISP_WOMBAT_ERR_PROTOCOL;
+    else if (g_ow_last_err == 0)
+        g_ow_last_err = CRISP_WOMBAT_ERR_TRANSFER;
+    return 0;
+}
+
+static int ow_info_is_wombat(const uint8_t *info, int n)
+{
+    return n == 8 && info[0] == 'O' && info[1] == 'W' &&
+           info[2] == 'B' && info[3] == 'T';
+}
+
+static int ow_identify_paused(void)
+{
+    uint8_t r3[2], info[8], set[2];
+    int n;
+
+    n = adb_paused_talk(3, 3, r3, 2);
+    if (n < 2)
+        return 0;
+    set[0] = (uint8_t)((r3[0] & 0xF0U) | 3U);
+
+    if (r3[1] == 4 || r3[1] == ADB_OW_HANDLER) {
+        n = adb_paused_talk(3, 1, info, 8);
+        if (ow_info_is_wombat(info, n) && r3[1] == ADB_OW_HANDLER)
+            return 1;
+    }
+
+    set[1] = 4;
+    if (adb_paused_listen(3, 3, set, 2) != 0)
+        return 0;
+    n = adb_paused_talk(3, 3, r3, 2);
+    if (n < 2 || r3[1] != 4)
+        return 0;
+    n = adb_paused_talk(3, 1, info, 8);
+    if (!ow_info_is_wombat(info, n))
+        return 0;
+
+    set[1] = ADB_OW_HANDLER;
+    if (adb_paused_listen(3, 3, set, 2) != 0)
+        return 0;
+    n = adb_paused_talk(3, 3, r3, 2);
+    if (n < 2 || r3[1] != ADB_OW_HANDLER)
+        return 0;
+    n = adb_paused_talk(3, 1, info, 8);
+    return ow_info_is_wombat(info, n);
+}
+
+static int ow_runtime_probe(void)
+{
+    int attempt;
+    int saw_mouse = 0;
+
+    if (!adb_runtime_begin()) {
+        g_ow_last_err = CRISP_WOMBAT_ERR_TRANSFER;
+        return 0;
+    }
+    for (attempt = 0; attempt < 5; attempt++) {
+        uint8_t r3[2];
+        if (adb_paused_talk(3, 3, r3, 2) >= 2)
+            saw_mouse = 1;
+        if (ow_identify_paused()) {
+            g_ow_present = true;
+            break;
+        }
+        via_delay_us(ADB_OW_CMD_GAP_US);
+    }
+    adb_runtime_end();
+    if (!g_ow_present) {
+        g_ow_last_err = saw_mouse ? CRISP_WOMBAT_ERR_TRANSFER
+                                  : CRISP_WOMBAT_ERR_NOT_PRESENT;
+        ow_clear_cache();
+        return 0;
+    }
+    if (ow_read_config_retry(2) && !g_ow_host_cfg) {
+        if (g_ow_protocol == ADB_OW_PROTOCOL_V3) {
+            uint8_t cfg[8];
+            int i;
+            for (i = 0; i < 8; i++)
+                cfg[i] = 0;
+            cfg[0] = 0x35;
+            cfg[2] = (uint8_t)((g_ow_right_click & 1U) | (1U << 1));
+            cfg[3] = g_ow_scale;
+            if (adb_runtime_listen(3, 2, cfg, 8) == 0) {
+                g_ow_scroll = 1;
+                g_ow_host_cfg = 1;
+                (void)ow_read_config_retry(1);
+            }
+        } else {
+            uint8_t cfg[2];
+            cfg[0] = (uint8_t)((ADB_OW_BASIC_WRITE_V1 << 4) |
+                               (g_ow_right_click & 1U) | ((1U) << 1) | 4U);
+            cfg[1] = g_ow_scale;
+            if (adb_runtime_listen(3, 2, cfg, 2) == 0) {
+                g_ow_scroll = 1;
+                g_ow_host_cfg = 1;
+                (void)ow_read_config_retry(1);
+            }
+        }
+    }
+    return 1;
 }
 
 int kbd_open_wombat_info(crisp_open_wombat_t *out)
 {
-    uint8_t r[2];
-    uint8_t rc, scale, scroll, host_cfg;
-    int n;
 
     if (!out)
         return -1;
@@ -825,16 +1352,24 @@ int kbd_open_wombat_info(crisp_open_wombat_t *out)
     out->host_configured = 0;
     out->pad[0] = out->pad[1] = 0;
     if (!g_ow_present)
+        (void)ow_runtime_probe();
+    if (!g_ow_present) {
+        out->pad[0] = (uint8_t)(-(g_ow_last_err ? g_ow_last_err
+                                                : CRISP_WOMBAT_ERR_NOT_PRESENT));
         return 0;
-
-    if (g_ow_protocol == ADB_OW_CONFIG_VERSION) {
-        n = adb_runtime_talk(3, 2, r, 2);
-        if (ow_parse_config(r, n, &rc, &scale, &scroll, &host_cfg)) {
-            g_ow_right_click = rc;
-            g_ow_scale = scale;
-            g_ow_scroll = scroll;
-            g_ow_host_cfg = host_cfg;
-        }
+    }
+    if (!ow_read_config_retry(2)) {
+        (void)ow_reselect_handler();
+        (void)ow_read_config_retry(2);
+    }
+    /* Identity succeeded. Keep present=1 only when status also parsed. */
+    if (g_ow_protocol != ADB_OW_PROTOCOL_V2 &&
+        g_ow_protocol != ADB_OW_PROTOCOL_V3) {
+        g_ow_present = false;
+        ow_clear_cache();
+        g_ow_last_err = CRISP_WOMBAT_ERR_TRANSFER;
+        out->pad[0] = (uint8_t)(-CRISP_WOMBAT_ERR_TRANSFER);
+        return 0;
     }
     out->present = 1;
     out->protocol = g_ow_protocol;
@@ -842,47 +1377,351 @@ int kbd_open_wombat_info(crisp_open_wombat_t *out)
     out->mouse_scale = g_ow_scale;
     out->scroll_mode = g_ow_scroll;
     out->host_configured = g_ow_host_cfg;
+    out->pad[0] = g_ow_fw_ver;
+    out->pad[1] = (uint8_t)(-g_ow_last_err);
     return 0;
 }
 
 int kbd_open_wombat_apply(const crisp_open_wombat_t *in)
 {
-    uint8_t cfg[2];
-    uint8_t r[2];
-    uint8_t rc, scale, scroll, host_cfg;
-    int n;
-
-    if (!in || !g_ow_present || g_ow_protocol != ADB_OW_CONFIG_VERSION)
-        return -1;
+    if (!in)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (!g_ow_present)
+        (void)ow_runtime_probe();
+    if (!g_ow_present)
+        return CRISP_WOMBAT_ERR_NOT_PRESENT;
     if (in->mouse_scale < 1 || in->mouse_scale > 16)
-        return -1;
+        return CRISP_WOMBAT_ERR_TRANSFER;
     if (in->right_click_mode > CRISP_WOMBAT_RIGHT_REAL ||
         in->scroll_mode > CRISP_WOMBAT_SCROLL_WHEEL)
-        return -1;
-    cfg[0] = (uint8_t)((ADB_OW_CONFIG_VERSION << 4) |
-                       (in->right_click_mode & 1U) |
-                       ((in->scroll_mode & 1U) << 1) | 4U);
-    cfg[1] = in->mouse_scale;
-    if (adb_runtime_listen(3, 2, cfg, 2) != 0)
-        return -1;
+        return CRISP_WOMBAT_ERR_TRANSFER;
 
-    g_ow_right_click = in->right_click_mode;
-    g_ow_scale = in->mouse_scale;
-    g_ow_scroll = in->scroll_mode;
-    g_ow_host_cfg = 1;
+    (void)ow_read_config_retry(2);
+    if (g_ow_protocol == ADB_OW_PROTOCOL_V3) {
+        uint8_t cfg[8];
+        uint8_t st[8];
+        int i, n, tries;
+        for (i = 0; i < 8; i++)
+            cfg[i] = 0;
+        cfg[0] = 0x35;
+        cfg[2] = (uint8_t)((in->right_click_mode & 1U) |
+                           ((in->scroll_mode & 1U) << 1));
+        cfg[3] = in->mouse_scale;
+        if (!adb_runtime_begin())
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        for (tries = 0; tries < 2; tries++) {
+            if (adb_paused_listen(3, 2, cfg, 8) != 0)
+                continue;
+            n = adb_paused_talk(3, 2, st, 8);
+            if (ow_parse_v3_status(st, n) &&
+                g_ow_right_click == in->right_click_mode &&
+                g_ow_scale == in->mouse_scale &&
+                g_ow_scroll == in->scroll_mode) {
+                adb_runtime_end();
+                return 0;
+            }
+        }
+        adb_runtime_end();
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    }
 
-    n = adb_runtime_talk(3, 2, r, 2);
-    if (!ow_parse_config(r, n, &rc, &scale, &scroll, &host_cfg))
-        return -1;
-    g_ow_right_click = rc;
-    g_ow_scale = scale;
-    g_ow_scroll = scroll;
-    g_ow_host_cfg = host_cfg;
-    if (rc != in->right_click_mode ||
-        scale != in->mouse_scale ||
-        scroll != in->scroll_mode)
-        return -1;
+    {
+        uint8_t cfg[2];
+        uint8_t r[2];
+        uint8_t rc, scale, scroll, host_cfg;
+        int n;
+        if (g_ow_protocol < ADB_OW_PROTOCOL_V1)
+            return CRISP_WOMBAT_ERR_PROTOCOL;
+        cfg[0] = (uint8_t)((ADB_OW_BASIC_WRITE_V1 << 4) |
+                           (in->right_click_mode & 1U) |
+                           ((in->scroll_mode & 1U) << 1) | 4U);
+        cfg[1] = in->mouse_scale;
+        if (adb_runtime_listen(3, 2, cfg, 2) != 0)
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        n = adb_runtime_talk(3, 2, r, 2);
+        if (!ow_parse_config(r, n, &rc, &scale, &scroll, &host_cfg))
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        g_ow_right_click = rc;
+        g_ow_scale = scale;
+        g_ow_scroll = scroll;
+        g_ow_host_cfg = host_cfg;
+        if (rc != in->right_click_mode ||
+            scale != in->mouse_scale ||
+            scroll != in->scroll_mode)
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        return 0;
+    }
+}
+
+/* ---- open-wombat profile cache (protocol v3) ---- */
+
+static int ow_load_record_paused(int id, uint8_t rec[ADB_OW_RECORD_SIZE])
+{
+    uint8_t chunk[8];
+    uint8_t tmp[42];
+    uint8_t seq = 0;
+    int got = 0;
+    int n;
+    int i;
+    uint16_t t0;
+
+    if (ow_v3_cmd_paused(8, (uint8_t)id) != 0)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    while (got < 42) {
+        {
+            uint16_t sr = irq_save();
+            t0 = via_t1_count();
+            n = adb_poll_talk(3, 1, chunk, 8);
+            adb_polled_reset_state();
+            irq_restore(sr);
+        }
+        via_delay_us(ADB_OW_CMD_GAP_US);
+        via_credit_ticks((uint16_t)(t0 - via_t1_count()));
+        if (n != 8 || chunk[0] != seq || ow_crc8(chunk, 7) != chunk[7])
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        for (i = 0; i < 6 && got < 42; i++)
+            tmp[got++] = chunk[1 + i];
+        seq++;
+    }
+    for (i = 0; i < ADB_OW_RECORD_SIZE; i++)
+        rec[i] = tmp[i];
+    if (!ow_record_checksum_ok(rec))
+        return CRISP_WOMBAT_ERR_CHECKSUM;
     return 0;
+}
+
+static int ow_ensure_profiles_ready(void)
+{
+    if (!ow_ensure_ready())
+        return g_ow_last_err ? g_ow_last_err : CRISP_WOMBAT_ERR_TRANSFER;
+    if (g_ow_fw_ver < 0x09u)
+        return CRISP_WOMBAT_ERR_PROTOCOL;
+    return 0;
+}
+
+static int ow_ensure_record(int id)
+{
+    uint8_t rec[ADB_OW_RECORD_SIZE];
+    int rc;
+    int tries;
+
+    rc = ow_ensure_profiles_ready();
+    if (rc != 0)
+        return rc;
+    if (id < 0 || id >= CRISP_GP_BUILTIN_COUNT + g_ow_custom)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (g_ow_rec_valid & (uint16_t)(1u << id))
+        return 0;
+
+    if (!adb_runtime_begin()) {
+        g_ow_last_err = CRISP_WOMBAT_ERR_TRANSFER;
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    }
+    rc = CRISP_WOMBAT_ERR_TRANSFER;
+    for (tries = 0; tries < 5; tries++) {
+        rc = ow_load_record_paused(id, rec);
+        if (rc == 0)
+            break;
+        (void)ow_v3_cmd_paused(1, 0);
+        via_delay_us(ADB_OW_CMD_GAP_US);
+    }
+    adb_runtime_end();
+    if (rc != 0) {
+        g_ow_last_err = rc;
+        return rc;
+    }
+    ow_copy(g_ow_snap + ADB_OW_SNAP_HDR + id * ADB_OW_RECORD_SIZE,
+            rec, ADB_OW_RECORD_SIZE);
+    g_ow_rec_valid = (uint16_t)(g_ow_rec_valid | (uint16_t)(1u << id));
+    g_ow_last_err = 0;
+    return 0;
+}
+
+static void ow_fill_profile(int id, crisp_gamepad_profile_t *out)
+{
+    const uint8_t *rec = g_ow_snap + ADB_OW_SNAP_HDR + id * ADB_OW_RECORD_SIZE;
+    int i;
+
+    out->id = (uint8_t)id;
+    out->builtin = (uint8_t)(id < CRISP_GP_BUILTIN_COUNT ? 1 : 0);
+    out->pad[0] = out->pad[1] = 0;
+    for (i = 0; i < CRISP_GP_NAME_LEN; i++)
+        out->name[i] = (char)rec[i];
+    out->name[CRISP_GP_NAME_LEN - 1] = '\0';
+    for (i = 0; i < CRISP_GP_CONTROLS; i++)
+        out->keys[i] = rec[CRISP_GP_NAME_LEN + i];
+    for (i = 0; i < 4; i++)
+        out->reserved[i] = rec[CRISP_GP_NAME_LEN + CRISP_GP_CONTROLS + i];
+}
+
+int kbd_open_wombat_refresh(void)
+{
+    g_ow_present = false;
+    g_ow_protocol = 0;
+    ow_clear_cache();
+    g_ow_last_err = CRISP_WOMBAT_ERR_NOT_PRESENT;
+    if (!ow_runtime_probe()) {
+        (void)adb_runtime_reset_bus();
+        if (!ow_runtime_probe())
+            return g_ow_last_err ? g_ow_last_err : CRISP_WOMBAT_ERR_NOT_PRESENT;
+    }
+    if (!ow_ensure_ready())
+        return g_ow_last_err ? g_ow_last_err : CRISP_WOMBAT_ERR_TRANSFER;
+    return ow_ensure_profiles_ready();
+}
+
+int kbd_open_wombat_gamepad_info(crisp_gamepad_info_t *out)
+{
+    int rc;
+
+    if (!out)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    out->present = 0;
+    out->protocol = g_ow_protocol;
+    out->active = 0;
+    out->custom_count = 0;
+    out->pad[0] = 0;
+    out->pad[1] = 0;
+    out->pad[2] = 0;
+    out->pad[3] = 0;
+    rc = ow_ensure_profiles_ready();
+    if (rc != 0) {
+        out->pad[0] = (uint8_t)(-rc);
+        return rc;
+    }
+    out->present = 1;
+    out->protocol = g_ow_protocol;
+    out->active = g_ow_active;
+    out->custom_count = g_ow_custom;
+    return 0;
+}
+
+int kbd_open_wombat_gamepad_read(int id, crisp_gamepad_profile_t *out)
+{
+    int rc;
+
+    if (!out)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (id < 0 || id >= CRISP_GP_MAX_PROFILES)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    rc = ow_ensure_record(id);
+    if (rc != 0)
+        return rc;
+    ow_fill_profile(id, out);
+    return 0;
+}
+
+int kbd_open_wombat_gamepad_save(int id,
+                                 const crisp_gamepad_profile_t *in)
+{
+    uint8_t rec[ADB_OW_RECORD_SIZE];
+    int slot = -1;
+    int rc;
+    int i;
+    int off;
+
+    if (!in)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    rc = ow_ensure_profiles_ready();
+    if (rc != 0)
+        return rc;
+    if (id >= 0 && id < CRISP_GP_BUILTIN_COUNT) {
+        if (g_ow_fw_ver < 0x08u)
+            return CRISP_WOMBAT_ERR_PROTOCOL;
+        slot = id;
+    } else if (id < 0 || id >= CRISP_GP_BUILTIN_COUNT + g_ow_custom) {
+        if (g_ow_custom >= CRISP_GP_MAX_CUSTOM)
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        slot = g_ow_custom;
+    } else {
+        slot = id - CRISP_GP_BUILTIN_COUNT;
+    }
+
+    for (i = 0; i < ADB_OW_RECORD_SIZE; i++)
+        rec[i] = 0;
+    for (i = 0; i < CRISP_GP_NAME_LEN - 1 && in->name[i]; i++)
+        rec[i] = (uint8_t)in->name[i];
+    rec[CRISP_GP_NAME_LEN - 1] = 0;
+    for (i = 0; i < CRISP_GP_CONTROLS; i++) {
+        uint8_t k = in->keys[i];
+        if (k >= 0x80u && k != CRISP_GP_KEY_NONE)
+            k = CRISP_GP_KEY_NONE;
+        rec[CRISP_GP_NAME_LEN + i] = k;
+    }
+    {
+        uint32_t sum = gp_record_checksum(rec);
+        rec[36] = (uint8_t)(sum & 0xFF);
+        rec[37] = (uint8_t)((sum >> 8) & 0xFF);
+        rec[38] = (uint8_t)((sum >> 16) & 0xFF);
+        rec[39] = (uint8_t)((sum >> 24) & 0xFF);
+    }
+
+    if (!adb_runtime_begin())
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (id >= 0 && id < CRISP_GP_BUILTIN_COUNT)
+        rc = ow_v3_cmd_paused(7, (uint8_t)id);
+    else
+        rc = ow_v3_cmd_paused(3, (uint8_t)slot);
+    off = 0;
+    while (rc == 0 && off < ADB_OW_RECORD_SIZE) {
+        uint8_t pkt[8];
+        int n = ADB_OW_RECORD_SIZE - off;
+        if (n > 6)
+            n = 6;
+        for (i = 0; i < 8; i++)
+            pkt[i] = 0;
+        pkt[0] = 0x36;
+        ow_copy(pkt + 2, rec + off, n);
+        rc = adb_paused_listen(3, 2, pkt, 8);
+        off += n;
+    }
+    adb_runtime_end();
+    if (rc != 0)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    {
+        int rec_id = (id >= 0 && id < CRISP_GP_BUILTIN_COUNT) ?
+                     id : (CRISP_GP_BUILTIN_COUNT + slot);
+        uint8_t rb[ADB_OW_RECORD_SIZE];
+        g_ow_rec_valid = (uint16_t)(g_ow_rec_valid &
+                                    (uint16_t)~(1u << rec_id));
+        if (!adb_runtime_begin())
+            return CRISP_WOMBAT_ERR_TRANSFER;
+        rc = ow_load_record_paused(rec_id, rb);
+        adb_runtime_end();
+        if (rc != 0)
+            return rc;
+        for (i = 0; i < 36; i++) {
+            if (rb[i] != rec[i])
+                return CRISP_WOMBAT_ERR_TRANSFER;
+        }
+        ow_copy(g_ow_snap + ADB_OW_SNAP_HDR + rec_id * ADB_OW_RECORD_SIZE,
+                rb, ADB_OW_RECORD_SIZE);
+        g_ow_rec_valid = (uint16_t)(g_ow_rec_valid | (uint16_t)(1u << rec_id));
+        (void)ow_read_config_retry(2);
+        return rec_id;
+    }
+}
+
+int kbd_open_wombat_gamepad_set_active(int id)
+{
+    int rc;
+
+    if (id < 0 || id >= CRISP_GP_MAX_PROFILES)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    rc = ow_ensure_profiles_ready();
+    if (rc != 0)
+        return rc;
+    if (id >= CRISP_GP_BUILTIN_COUNT + g_ow_custom)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (!adb_runtime_begin())
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    rc = ow_v3_cmd_paused(4, (uint8_t)id);
+    adb_runtime_end();
+    if (rc != 0)
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    if (!ow_read_config_retry(2))
+        return CRISP_WOMBAT_ERR_TRANSFER;
+    return g_ow_active == (uint8_t)id ? 0 : CRISP_WOMBAT_ERR_TRANSFER;
 }
 
 void kbd_init(bool use_adb)
