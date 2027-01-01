@@ -110,7 +110,7 @@ void net_poll(void)
 
     g_in_net_poll = 1;
     g_net_stats.net_poll_calls++;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 16; i++) {
         const uint8_t *frame = NULL;
         uint32_t n = 0;
         int r = g_hw.rx_poll(&frame, &n);

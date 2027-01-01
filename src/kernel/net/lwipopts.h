@@ -30,16 +30,16 @@
 #define MEMP_NUM_UDP_PCB            4
 #define MEMP_NUM_TCP_PCB            4
 #define MEMP_NUM_TCP_PCB_LISTEN     2
-#define MEMP_NUM_TCP_SEG            24
+#define MEMP_NUM_TCP_SEG            32
 #define MEMP_NUM_REASSDATA          2
 #define MEMP_NUM_ARP_QUEUE          4
-#define PBUF_POOL_SIZE              12
+#define PBUF_POOL_SIZE              20
 #define PBUF_POOL_BUFSIZE           1536
 
 #define TCP_MSS                     1460
-#define TCP_SND_BUF                 (8 * TCP_MSS)
-#define TCP_WND                     (8 * TCP_MSS)
-#define TCP_SND_QUEUELEN            16
+#define TCP_SND_BUF                 (12 * TCP_MSS)
+#define TCP_WND                     (16 * TCP_MSS)
+#define TCP_SND_QUEUELEN            24
 #define LWIP_WND_SCALE              0
 
 #define LWIP_NETIF_HOSTNAME         1

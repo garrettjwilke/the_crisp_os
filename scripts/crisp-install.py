@@ -10,6 +10,7 @@ import argparse
 import os
 import struct
 import sys
+import zlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
@@ -312,6 +313,15 @@ class CrispFSEditor:
             self.free_inodes += 1
             self.dirty = True
 
+    def read_file(self, dst_path):
+        parent_ino, leaf = self._resolve_parent(dst_path)
+        if not parent_ino or not leaf:
+            return None
+        ino, ftype = self._dir_lookup(parent_ino, leaf)
+        if not ino or ftype != 1:
+            return None
+        return self._read_file_bytes(ino)
+
     def unlink_file(self, dst_path):
         parent, name = self._resolve_parent(dst_path)
         if not parent or not name:
@@ -488,6 +498,8 @@ def main():
     ap.add_argument('--delete', action='append', default=[], help='Remove a file from the image if present')
     ap.add_argument('--symlink', action='append', default=[], help='Install symlink as TARGET:DST_PATH')
     ap.add_argument('--label', default=None, help='Volume name shown by Disk Utility (up to 31 characters)')
+    ap.add_argument('--ota-manifest-prefix', default=None,
+                    help='Record installed files in /etc/ota.manifest prefixed with this mount point (e.g. /apps)')
     a = ap.parse_args()
 
     ensure_image(a.hda, a.blocks, a.inodes, reset=a.reset)
@@ -498,9 +510,21 @@ def main():
     skipped = 0
     deleted = 0
 
+    manifest = {}
+    if a.ota_manifest_prefix is not None:
+        prefix = a.ota_manifest_prefix.rstrip('/')
+        raw_m = ed.read_file('/etc/ota.manifest')
+        if raw_m is not None:
+            for line in raw_m.decode('ascii', errors='ignore').splitlines():
+                parts = line.split()
+                if len(parts) == 3:
+                    manifest[parts[0]] = (parts[1], parts[2])
+
     for dst in a.delete:
         if ed.unlink_file(dst):
             deleted += 1
+        if a.ota_manifest_prefix is not None:
+            manifest.pop(prefix + '/' + dst.lstrip('/'), None)
 
     for spec in a.put:
         src, dst = spec.split(':', 1)
@@ -512,6 +536,8 @@ def main():
             updated += 1
         else:
             skipped += 1
+        if a.ota_manifest_prefix is not None:
+            manifest[prefix + '/' + dst.lstrip('/')] = (str(len(data)), f'{zlib.crc32(data) & 0xFFFFFFFF:08x}')
 
     for spec in a.put_dir:
         src_dir, dst_dir = spec.split(':', 1)
@@ -532,6 +558,8 @@ def main():
                     updated += 1
                 else:
                     skipped += 1
+                if a.ota_manifest_prefix is not None:
+                    manifest[prefix + '/' + dst_path.lstrip('/')] = (str(len(data)), f'{zlib.crc32(data) & 0xFFFFFFFF:08x}')
 
     for spec in a.symlink:
         target, dst = spec.split(':', 1)
@@ -539,6 +567,10 @@ def main():
             updated += 1
         else:
             skipped += 1
+
+    if a.ota_manifest_prefix is not None and manifest:
+        m_text = ''.join(f'{p} {sz} {crc}\n' for p, (sz, crc) in sorted(manifest.items()))
+        ed.upsert_file('/etc/ota.manifest', m_text.encode('ascii'))
 
     ed.save()
     extra = f', {deleted} deleted' if deleted else ''

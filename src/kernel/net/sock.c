@@ -17,8 +17,9 @@
 #include "lwip/inet_chksum.h"
 #include "lwip/prot/icmp.h"
 
-#define SOCK_RX_MAX 12288
-#define SOCK_DGRAM_TMP 2048
+#define SOCK_TCP_RX_MAX   24576
+#define SOCK_DGRAM_RX_MAX 4096
+#define SOCK_DGRAM_TMP    2048
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM  2
@@ -43,6 +44,7 @@ typedef struct {
     uint8_t  err;
     uint16_t rx_len;
     uint16_t rx_off;
+    uint16_t rx_cap;
     uint8_t *rx;
     uint32_t peer_ip;
     uint16_t peer_port;
@@ -81,16 +83,16 @@ static void sock_dgram_push(ksock_t *s, const uint8_t *data, uint16_t len,
     if (!s || !data || !s->rx)
         return;
     uint32_t need = (uint32_t)sizeof(ksock_dgram_hdr_t) + (uint32_t)len;
-    if (need > (uint32_t)(SOCK_RX_MAX - s->rx_len)) {
+    if (need > (uint32_t)(s->rx_cap - s->rx_len)) {
         /* Drop whole datagram cleanly rather than corrupting framing */
         g_net_stats.net_input_drops++;
         return;
     }
-    if (s->rx_off && (uint32_t)s->rx_off + s->rx_len + need > SOCK_RX_MAX) {
+    if (s->rx_off && (uint32_t)s->rx_off + s->rx_len + need > s->rx_cap) {
         kmemmove(s->rx, s->rx + s->rx_off, s->rx_len);
         s->rx_off = 0;
     }
-    if ((uint32_t)s->rx_off + s->rx_len + need > SOCK_RX_MAX) {
+    if ((uint32_t)s->rx_off + s->rx_len + need > s->rx_cap) {
         g_net_stats.net_input_drops++;
         return;
     }
@@ -158,12 +160,12 @@ static err_t tcp_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t 
         return ERR_OK;
     }
     /* Apply TCP backpressure instead of silently dropping bytes when rx is full. */
-    if (p->tot_len > (uint16_t)(SOCK_RX_MAX - s->rx_len)) {
+    if (p->tot_len > (uint16_t)(s->rx_cap - s->rx_len)) {
         g_net_stats.sock_tcp_backpressure++;
         net_dbg_event(NET_EV_TCP_BACKPRESSURE, 0, p->tot_len);
         return ERR_MEM;
     }
-    if (s->rx_off && s->rx_off + s->rx_len + p->tot_len > SOCK_RX_MAX) {
+    if (s->rx_off && (uint32_t)s->rx_off + s->rx_len + p->tot_len > s->rx_cap) {
         kmemmove(s->rx, s->rx + s->rx_off, s->rx_len);
         s->rx_off = 0;
     }
@@ -204,7 +206,8 @@ static int sock_alloc_slot(uint16_t pid, uint8_t type, uint8_t proto)
     for (int i = 0; i < SOCK_FD_COUNT; i++) {
         if (!g_socks[i].used) {
             ksock_t *s = &g_socks[i];
-            uint8_t *rx = (uint8_t *)kmalloc_pid(SOCK_RX_MAX, pid);
+            uint16_t rx_cap = (type == SOCK_STREAM) ? SOCK_TCP_RX_MAX : SOCK_DGRAM_RX_MAX;
+            uint8_t *rx = (uint8_t *)kmalloc_pid(rx_cap, pid);
             if (!rx)
                 return -1;
             kmemset(s, 0, sizeof(*s));
@@ -214,6 +217,7 @@ static int sock_alloc_slot(uint16_t pid, uint8_t type, uint8_t proto)
             s->type = type;
             s->proto = proto;
             s->accept_fd = -1;
+            s->rx_cap = rx_cap;
             s->rx = rx;
             return SOCK_FD_BASE + i;
         }
@@ -524,6 +528,7 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
         return -1;
 
     uint32_t t0 = via_get_ticks();
+    int fast_polls = 0;
     while (s->rx_len == 0 && !s->eof && !s->err) {
         net_poll();
         if (s->rx_len)
@@ -533,6 +538,13 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             net_dbg_event(NET_EV_SOCK_TIMEOUT, s->type, s->local_port);
             return -1;
         }
+        /* Brief poll retries on active TCP streams avoid 16.7ms tick stalls
+         * between consecutive DaynaPORT bursts before yielding. */
+        if (s->type == SOCK_STREAM && s->connected && fast_polls < 4) {
+            fast_polls++;
+            continue;
+        }
+        fast_polls = 0;
         proc_sleep_ticks(1);
     }
     if (s->rx_len == 0)
@@ -580,8 +592,11 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
     if (s->rx_len == 0)
         s->rx_off = 0;
 
-    if (s->type == SOCK_STREAM && s->tcp)
+    if (s->type == SOCK_STREAM && s->tcp) {
         tcp_recved(s->tcp, (u16_t)n);
+        if (s->rx_len == 0)
+            tcp_output(s->tcp);
+    }
 
     if (addr) {
         k_sockaddr_in_t *sa = (k_sockaddr_in_t *)(uintptr_t)addr;

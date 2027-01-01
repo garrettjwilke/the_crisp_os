@@ -1130,8 +1130,13 @@ static void layout_rects(const gfx_rect_t *c, gfx_rect_t *tab_r, gfx_rect_t *too
 		sync_sidebar_list();
 		ui_w_tabsidebar_layout(side_r, &g_side);
 	}
-	if (!home)
+	if (!home) {
 		*sb_r = gfx_rect_split_right(&rem, (int)g_m.scrollbar_w, 0);
+		if (rem.w > 24) {
+			rem.x = (int16_t)(rem.x + 8);
+			rem.w = (int16_t)(rem.w - 16);
+		}
+	}
 	*body_r = rem;
 }
 
@@ -1150,7 +1155,7 @@ static int ensure_layout(void)
 static void sync_article_layout(const gfx_rect_t *body_r)
 {
 	int32_t max_y;
-	int want_w = body_r->w - 8;
+	int want_w = body_r->w;
 
 	if (want_w < 24)
 		want_w = 24;
@@ -1258,6 +1263,12 @@ static void draw(void)
 			ui_w_textfield_draw(&g_lay.tool_r, &g_query);
 			ui_w_list_draw(&g_lay.body_r, &g_hits);
 		} else {
+			if (g_prefs.dark_mode && g_lay.body_r.w > 0) {
+				gfx_rect_t pad_l = { (int16_t)(g_lay.body_r.x - 8), g_lay.body_r.y, 8, g_lay.body_r.h };
+				gfx_rect_t pad_r = { (int16_t)(g_lay.body_r.x + g_lay.body_r.w), g_lay.body_r.y, 8, g_lay.body_r.h };
+				gfx_fill_rect(&pad_l, GFX_PAT_BLACK);
+				gfx_fill_rect(&pad_r, GFX_PAT_BLACK);
+			}
 			draw_article_pane(&g_lay.body_r);
 			ui_draw_scrollbar(&g_lay.sb_r, &g_sb);
 		}

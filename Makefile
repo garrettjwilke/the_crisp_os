@@ -814,6 +814,7 @@ endif
 		--put-dir $(TCC_SDK_ROOT)/help:/etc/help \
 		--put-dir $(TCC_SDK_ROOT)/settings:/etc/settings \
 		--put-dir $(TCC_SDK_ROOT)/usr:/usr \
+		--ota-manifest-prefix /apps \
 		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
 
 # Dedicated home disk: keep user data unless the volume is still CRSPFS01.

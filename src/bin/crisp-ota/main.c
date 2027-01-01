@@ -17,7 +17,7 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
 #define OTA_PORT            4712
 #define OTA_MAGIC           0x4F544131UL /* "OTA1" */
-#define OTA_PROTO_VER       1
+#define OTA_PROTO_VER       2
 #define OTA_HDR_LEN         16
 
 #define CMD_INFO            0x01
@@ -37,16 +37,21 @@ extern int32_t sys_call1(uint32_t num, uint32_t a1);
 #define ST_NO_MEM           5
 #define ST_BAD_REQ          6
 
-#define PUT_FLAG_GUI_APP    0x0001U
-#define FLASH_FLAG_REBOOT   0x0001U
+#define PUT_FLAG_GUI_APP     0x0001U
+#define PUT_FLAG_LZ4         0x0002U
+#define PUT_FLAG_VERIFY_DISK 0x0004U
+#define FLASH_FLAG_REBOOT    0x0001U
+#define FLASH_FLAG_LZ4       0x0002U
 
-#define OTA_CHUNK_SZ        8192
+#define OTA_CHUNK_SZ        32768
 #define OTA_FLASH_CHUNK_SZ  32768
+#define OTA_RAM_BUF_MAX     262144UL
 #define OTA_MAX_PATH        240
 #define OTA_BOOT_PATH       "/dev/boot"
 #define OTA_BOOT_TMP        "/tmp/.ota_boot"
 
 static uint8_t *g_io_buf;
+static uint8_t *g_comp_buf;
 static uint32_t g_crc_table[256];
 static int      g_crc_ready = 0;
 
@@ -97,6 +102,96 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, uint32_t len)
     for (uint32_t i = 0; i < len; i++)
         c = g_crc_table[(c ^ buf[i]) & 0xFFU] ^ (c >> 8);
     return ~c;
+}
+
+static int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
+                                uint8_t *dst, uint32_t dst_len)
+{
+    const uint8_t *ip = src;
+    const uint8_t *iend = src + src_len;
+    uint8_t *op = dst;
+    uint8_t *oend = dst + dst_len;
+
+    while (ip < iend) {
+        uint8_t token = *ip++;
+        uint32_t lit_len = (uint32_t)(token >> 4);
+        if (lit_len == 15U) {
+            uint8_t s;
+            do {
+                if (ip >= iend)
+                    return -1;
+                s = *ip++;
+                lit_len += s;
+            } while (s == 255U);
+        }
+        if (lit_len > (uint32_t)(iend - ip) || lit_len > (uint32_t)(oend - op))
+            return -1;
+        if (lit_len > 0) {
+            memcpy(op, ip, lit_len);
+            ip += lit_len;
+            op += lit_len;
+        }
+        if (ip >= iend)
+            break;
+        if ((uint32_t)(iend - ip) < 2U)
+            return -1;
+        uint32_t offset = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8);
+        ip += 2;
+        if (offset == 0 || offset > (uint32_t)(op - dst))
+            return -1;
+        uint32_t match_len = (uint32_t)(token & 0x0FU) + 4U;
+        if ((token & 0x0FU) == 15U) {
+            uint8_t s;
+            do {
+                if (ip >= iend)
+                    return -1;
+                s = *ip++;
+                match_len += s;
+            } while (s == 255U);
+        }
+        if (match_len > (uint32_t)(oend - op))
+            return -1;
+        const uint8_t *ref = op - offset;
+        while (match_len--)
+            *op++ = *ref++;
+    }
+    return (op == oend) ? 0 : -1;
+}
+
+static int tcp_recv_exact(int fd, void *buf, uint32_t len);
+
+/* Receive one LZ4-framed block (<= max_out bytes) into dst.
+ * Returns raw_len (>0) on success, -1 on TCP error, -2 on corrupt stream. */
+static int recv_lz4_block(int fd, uint32_t *stream_rem,
+                          uint8_t *dst, uint32_t max_out)
+{
+    if (*stream_rem < 8U)
+        return -2;
+    uint8_t bhdr[8];
+    if (tcp_recv_exact(fd, bhdr, 8) != 0)
+        return -1;
+    *stream_rem -= 8U;
+
+    uint32_t raw_len  = get_be32(bhdr + 0);
+    uint32_t comp_len = get_be32(bhdr + 4);
+    if (raw_len == 0 || raw_len > max_out || comp_len == 0 ||
+        comp_len > raw_len || comp_len > *stream_rem) {
+        return -2;
+    }
+
+    if (comp_len == raw_len) {
+        if (tcp_recv_exact(fd, dst, raw_len) != 0)
+            return -1;
+        *stream_rem -= raw_len;
+        return (int)raw_len;
+    }
+
+    if (tcp_recv_exact(fd, g_comp_buf, comp_len) != 0)
+        return -1;
+    *stream_rem -= comp_len;
+    if (lz4_decompress_block(g_comp_buf, comp_len, dst, raw_len) != 0)
+        return -2;
+    return (int)raw_len;
 }
 
 static int tcp_recv_exact(int fd, void *buf, uint32_t len)
@@ -428,10 +523,26 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
         return -1;
     path[plen] = '\0';
 
-    uint32_t data_len = len - 2U - (uint32_t)plen;
+    uint32_t wire_len = len - 2U - (uint32_t)plen;
     if (path[0] != '/') {
-        tcp_drain(cfd, data_len);
+        tcp_drain(cfd, wire_len);
         return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+    }
+
+    int use_lz4 = (flags & PUT_FLAG_LZ4) != 0;
+    uint32_t stream_rem = wire_len;
+    uint32_t raw_total = wire_len;
+
+    if (use_lz4) {
+        if (stream_rem < 4U) {
+            tcp_drain(cfd, stream_rem);
+            return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+        }
+        uint8_t rlen_buf[4];
+        if (tcp_recv_exact(cfd, rlen_buf, 4) != 0)
+            return -1;
+        stream_rem -= 4U;
+        raw_total = get_be32(rlen_buf);
     }
 
     ensure_parent_dirs(path);
@@ -439,30 +550,107 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
     char tmp_path[OTA_MAX_PATH + 12];
     snprintf(tmp_path, sizeof(tmp_path), "%s.ota.tmp", path);
 
-    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC);
-    if (fd < 0) {
-        tcp_drain(cfd, data_len);
-        printf("  ERROR: open('%s') failed\n", tmp_path);
-        return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
+    /* Prefer full RAM buffering for files up to 256 KB so TCP stays hot
+     * with zero interleaved SCSI writes, then flush in 32 KB CrispFS writes. */
+    uint8_t *ram_buf = NULL;
+    if (raw_total > 0 && raw_total <= OTA_RAM_BUF_MAX &&
+        get_free_ram() > raw_total + 262144UL) {
+        ram_buf = (uint8_t *)malloc(raw_total);
     }
 
-    uint32_t rem = data_len;
+    int fd = -1;
+    if (!ram_buf) {
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC);
+        if (fd < 0) {
+            tcp_drain(cfd, stream_rem);
+            printf("  ERROR: open('%s') failed\n", tmp_path);
+            return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
+        }
+    }
+
+    uint32_t got_raw = 0;
     uint32_t crc = 0;
     int io_err = 0;
-    while (rem > 0) {
-        uint32_t chunk = rem > OTA_CHUNK_SZ ? OTA_CHUNK_SZ : rem;
-        if (tcp_recv_exact(cfd, g_io_buf, chunk) != 0) {
-            close(fd);
-            unlink(tmp_path);
-            return -1;
+    int bad_stream = 0;
+
+    while (got_raw < raw_total) {
+        uint32_t rem_raw = raw_total - got_raw;
+        uint32_t max_blk = rem_raw > OTA_CHUNK_SZ ? OTA_CHUNK_SZ : rem_raw;
+        uint8_t *dst = ram_buf ? (ram_buf + got_raw) : g_io_buf;
+        int got_blk;
+
+        if (use_lz4) {
+            got_blk = recv_lz4_block(cfd, &stream_rem, dst, max_blk);
+            if (got_blk == -1) {
+                if (ram_buf) free(ram_buf);
+                if (fd >= 0) { close(fd); unlink(tmp_path); }
+                return -1;
+            }
+            if (got_blk < 0) {
+                bad_stream = 1;
+                break;
+            }
+        } else {
+            if (tcp_recv_exact(cfd, dst, max_blk) != 0) {
+                if (ram_buf) free(ram_buf);
+                if (fd >= 0) { close(fd); unlink(tmp_path); }
+                return -1;
+            }
+            stream_rem -= max_blk;
+            got_blk = (int)max_blk;
         }
-        crc = crc32_update(crc, g_io_buf, chunk);
-        if (!io_err) {
-            int w = write(fd, g_io_buf, chunk);
-            if (w != (int)chunk)
+
+        crc = crc32_update(crc, dst, (uint32_t)got_blk);
+        if (!ram_buf && !io_err) {
+            int w = write(fd, dst, (size_t)got_blk);
+            if (w != got_blk)
                 io_err = 1;
         }
-        rem -= chunk;
+        got_raw += (uint32_t)got_blk;
+    }
+
+    if (stream_rem > 0) {
+        if (tcp_drain(cfd, stream_rem) != 0) {
+            if (ram_buf) free(ram_buf);
+            if (fd >= 0) { close(fd); unlink(tmp_path); }
+            return -1;
+        }
+        bad_stream = 1;
+    }
+
+    if (bad_stream) {
+        if (ram_buf) free(ram_buf);
+        if (fd >= 0) { close(fd); unlink(tmp_path); }
+        printf("  ERROR: corrupt LZ4 stream for %s\n", path);
+        return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+    }
+
+    if (crc != expected_crc) {
+        if (ram_buf) free(ram_buf);
+        if (fd >= 0) { close(fd); unlink(tmp_path); }
+        printf("  ERROR: CRC mismatch for %s (got %08lx, want %08lx)\n",
+               path, (unsigned long)crc, (unsigned long)expected_crc);
+        return send_resp(cfd, ST_BAD_CRC, crc, NULL, 0);
+    }
+
+    if (ram_buf) {
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC);
+        if (fd < 0) {
+            free(ram_buf);
+            printf("  ERROR: open('%s') failed\n", tmp_path);
+            return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
+        }
+        uint32_t off = 0;
+        while (off < raw_total) {
+            uint32_t chunk = (raw_total - off) > OTA_FLASH_CHUNK_SZ
+                             ? OTA_FLASH_CHUNK_SZ : (raw_total - off);
+            if (write(fd, ram_buf + off, chunk) != (int)chunk) {
+                io_err = 1;
+                break;
+            }
+            off += chunk;
+        }
+        free(ram_buf);
     }
     close(fd);
 
@@ -471,17 +659,9 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
         printf("  ERROR: write('%s') failed\n", tmp_path);
         return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
     }
-    if (crc != expected_crc) {
-        unlink(tmp_path);
-        printf("  ERROR: CRC mismatch for %s (got %08lx, want %08lx)\n",
-               path, (unsigned long)crc, (unsigned long)expected_crc);
-        return send_resp(cfd, ST_BAD_CRC, crc, NULL, 0);
-    }
 
-    /* Read the staged file back from disk before replacing the live file.
-     * This catches SCSI/SD write corruption instead of trusting the socket
-     * CRC alone; a bad update leaves the old working binary untouched. */
-    {
+    /* Optional disk read-back verification (enabled via PUT_FLAG_VERIFY_DISK). */
+    if (flags & PUT_FLAG_VERIFY_DISK) {
         int vfd = open(tmp_path, O_RDONLY);
         uint32_t vcrc = 0;
         uint32_t vtotal = 0;
@@ -504,7 +684,7 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
             vtotal += (uint32_t)r;
         }
         close(vfd);
-        if (vtotal != data_len || vcrc != expected_crc) {
+        if (vtotal != raw_total || vcrc != expected_crc) {
             unlink(tmp_path);
             printf("  ERROR: read-back verify failed for %s (%lu bytes, %08lx)\n",
                    path, (unsigned long)vtotal, (unsigned long)vcrc);
@@ -521,8 +701,9 @@ static int handle_cmd_put_file(int cfd, uint16_t flags, uint32_t len, uint32_t e
     if (flags & PUT_FLAG_GUI_APP)
         register_gui_app(path);
 
-    printf("  installed %s (%lu bytes, CRC %08lx)\n",
-           path, (unsigned long)data_len, (unsigned long)crc);
+    printf("  installed %s (%lu bytes, CRC %08lx%s)\n",
+           path, (unsigned long)raw_total, (unsigned long)crc,
+           use_lz4 ? ", lz4" : "");
     return send_resp(cfd, ST_OK, crc, NULL, 0);
 }
 
@@ -534,68 +715,117 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
         printf("  ERROR: %s not found\n", OTA_BOOT_PATH);
         return send_resp(cfd, ST_ENOENT, 0, NULL, 0);
     }
-    if (len < 2048 || len > boot_sz || (len & 511U) != 0) {
-        tcp_drain(cfd, len);
+
+    int use_lz4 = (flags & FLASH_FLAG_LZ4) != 0;
+    uint32_t stream_rem = len;
+    uint32_t raw_len = len;
+
+    if (use_lz4) {
+        if (stream_rem < 4U) {
+            tcp_drain(cfd, stream_rem);
+            return send_resp(cfd, ST_BAD_REQ, boot_sz, NULL, 0);
+        }
+        uint8_t rlen_buf[4];
+        if (tcp_recv_exact(cfd, rlen_buf, 4) != 0)
+            return -1;
+        stream_rem -= 4U;
+        raw_len = get_be32(rlen_buf);
+    }
+
+    if (raw_len < 2048 || raw_len > boot_sz || (raw_len & 511U) != 0) {
+        tcp_drain(cfd, stream_rem);
         printf("  ERROR: invalid boot image size %lu (boot_sz=%lu)\n",
-               (unsigned long)len, (unsigned long)boot_sz);
+               (unsigned long)raw_len, (unsigned long)boot_sz);
         return send_resp(cfd, ST_BAD_REQ, boot_sz, NULL, 0);
     }
 
     /* Prefer RAM staging when plenty of RAM is free; otherwise stage to /tmp/.ota_boot */
     uint8_t *ram_buf = NULL;
     int stage_fd = -1;
-    if (get_free_ram() > len + 262144UL)
-        ram_buf = (uint8_t *)malloc(len);
+    if (get_free_ram() > raw_len + 262144UL)
+        ram_buf = (uint8_t *)malloc(raw_len);
 
     if (!ram_buf) {
         mkdir("/tmp", 0755);
         stage_fd = open(OTA_BOOT_TMP, O_WRONLY | O_CREAT | O_TRUNC);
         if (stage_fd < 0) {
-            tcp_drain(cfd, len);
+            tcp_drain(cfd, stream_rem);
             return send_resp(cfd, ST_NO_MEM, 0, NULL, 0);
         }
     }
 
-    printf("  receiving OS boot image (%lu bytes via %s)...\n",
-           (unsigned long)len, ram_buf ? "RAM" : OTA_BOOT_TMP);
+    printf("  receiving OS boot image (%lu bytes%s via %s)...\n",
+           (unsigned long)raw_len, use_lz4 ? " lz4" : "",
+           ram_buf ? "RAM" : OTA_BOOT_TMP);
 
     uint32_t got = 0;
     uint32_t crc = 0;
     uint8_t hdr_lk[2] = { 0, 0 };
     uint8_t mdb_bd[2] = { 0, 0 };
     int io_err = 0;
+    int bad_stream = 0;
 
-    while (got < len) {
-        uint32_t chunk = (len - got) > OTA_CHUNK_SZ ? OTA_CHUNK_SZ : (len - got);
+    while (got < raw_len) {
+        uint32_t rem = raw_len - got;
+        uint32_t max_blk = rem > OTA_CHUNK_SZ ? OTA_CHUNK_SZ : rem;
         uint8_t *dst = ram_buf ? (ram_buf + got) : g_io_buf;
-        if (tcp_recv_exact(cfd, dst, chunk) != 0) {
-            if (ram_buf)
-                free(ram_buf);
-            if (stage_fd >= 0) {
-                close(stage_fd);
-                unlink(OTA_BOOT_TMP);
+        int got_blk;
+
+        if (use_lz4) {
+            got_blk = recv_lz4_block(cfd, &stream_rem, dst, max_blk);
+            if (got_blk == -1) {
+                if (ram_buf) free(ram_buf);
+                if (stage_fd >= 0) { close(stage_fd); unlink(OTA_BOOT_TMP); }
+                return -1;
             }
-            return -1;
+            if (got_blk < 0) {
+                bad_stream = 1;
+                break;
+            }
+        } else {
+            if (tcp_recv_exact(cfd, dst, max_blk) != 0) {
+                if (ram_buf) free(ram_buf);
+                if (stage_fd >= 0) { close(stage_fd); unlink(OTA_BOOT_TMP); }
+                return -1;
+            }
+            stream_rem -= max_blk;
+            got_blk = (int)max_blk;
         }
-        crc = crc32_update(crc, dst, chunk);
-        if (got == 0 && chunk >= 1026) {
+
+        crc = crc32_update(crc, dst, (uint32_t)got_blk);
+        if (got == 0 && got_blk >= 1026) {
             hdr_lk[0] = dst[0];
             hdr_lk[1] = dst[1];
             mdb_bd[0] = dst[1024];
             mdb_bd[1] = dst[1025];
         }
         if (stage_fd >= 0 && !io_err) {
-            if (write(stage_fd, dst, chunk) != (int)chunk)
+            if (write(stage_fd, dst, (size_t)got_blk) != got_blk)
                 io_err = 1;
         }
-        got += chunk;
+        got += (uint32_t)got_blk;
+    }
+
+    if (stream_rem > 0) {
+        if (tcp_drain(cfd, stream_rem) != 0) {
+            if (ram_buf) free(ram_buf);
+            if (stage_fd >= 0) { close(stage_fd); unlink(OTA_BOOT_TMP); }
+            return -1;
+        }
+        bad_stream = 1;
     }
 
     if (stage_fd >= 0)
         close(stage_fd);
 
+    if (bad_stream) {
+        if (ram_buf) free(ram_buf); else unlink(OTA_BOOT_TMP);
+        printf("  ERROR: corrupt LZ4 boot stream\n");
+        return send_resp(cfd, ST_BAD_REQ, 0, NULL, 0);
+    }
+
     if (io_err) {
-        unlink(OTA_BOOT_TMP);
+        if (ram_buf) free(ram_buf); else unlink(OTA_BOOT_TMP);
         return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
     }
 
@@ -636,9 +866,9 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
     uint32_t written = 0;
     int last_pct = -1;
     int flash_err = 0;
-    while (written < len) {
-        uint32_t chunk = (len - written) > OTA_FLASH_CHUNK_SZ
-                         ? OTA_FLASH_CHUNK_SZ : (len - written);
+    while (written < raw_len) {
+        uint32_t chunk = (raw_len - written) > OTA_FLASH_CHUNK_SZ
+                         ? OTA_FLASH_CHUNK_SZ : (raw_len - written);
         const uint8_t *src;
         if (ram_buf) {
             src = ram_buf + written;
@@ -656,7 +886,7 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
             break;
         }
         written += chunk;
-        int pct = (int)((written * 100UL) / len);
+        int pct = (int)((written * 100UL) / raw_len);
         if (pct / 25 != last_pct / 25) {
             printf("  flashing %s: %d%%\n", OTA_BOOT_PATH, pct);
             last_pct = pct;
@@ -798,7 +1028,8 @@ int main(int argc, char **argv)
     (void)argv;
 
     g_io_buf = (uint8_t *)malloc(OTA_FLASH_CHUNK_SZ);
-    if (!g_io_buf) {
+    g_comp_buf = (uint8_t *)malloc(OTA_FLASH_CHUNK_SZ);
+    if (!g_io_buf || !g_comp_buf) {
         puts("crisp-ota: out of memory");
         return 1;
     }

@@ -29,8 +29,8 @@
 
 static netif_hw_t *g_hw;
 static uint8_t     g_rx[DP_RX_CAP];
-static uint16_t    g_pq_off[4];
-static uint16_t    g_pq_len[4];
+static uint16_t    g_pq_off[8];
+static uint16_t    g_pq_len[8];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
 static uint8_t     g_dp_more;
 
@@ -98,14 +98,14 @@ static void pq_push(uint16_t off, uint32_t len)
         net_dbg_event(NET_EV_DP_TRUNC, 1, (uint16_t)len);
         return;
     }
-    if (g_pq_n >= 4) {
+    if (g_pq_n >= 8) {
         g_net_stats.dp_rx_queue_drops++;
         net_dbg_event(NET_EV_DP_RX_DROP, g_pq_n, (uint16_t)len);
         return;
     }
     g_pq_off[g_pq_w] = off;
     g_pq_len[g_pq_w] = (uint16_t)len;
-    g_pq_w = (uint8_t)((g_pq_w + 1) & 3);
+    g_pq_w = (uint8_t)((g_pq_w + 1) & 7);
     g_pq_n++;
     g_net_stats.dp_rx_frames++;
     g_net_stats.dp_rx_bytes += len;
@@ -118,7 +118,7 @@ static int pq_pop(const uint8_t **frame_out, uint32_t *out_len)
     *frame_out = g_rx + g_pq_off[g_pq_r];
     if (out_len)
         *out_len = g_pq_len[g_pq_r];
-    g_pq_r = (uint8_t)((g_pq_r + 1) & 3);
+    g_pq_r = (uint8_t)((g_pq_r + 1) & 7);
     g_pq_n--;
     return 1;
 }
