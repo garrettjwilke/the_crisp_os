@@ -1669,6 +1669,13 @@ void ui_scroll_view_set_unit(ui_scroll_view_t *v, int32_t pixels_per_unit)
     v->unit = pixels_per_unit > 0 ? pixels_per_unit : 1;
 }
 
+int32_t ui_scroll_view_pos(const ui_scroll_view_t *v)
+{
+    if (!v)
+        return 0;
+    return v->rendered_pos;
+}
+
 void ui_scroll_view_sync(ui_scroll_view_t *v, int32_t rendered_pos)
 {
     if (!v)

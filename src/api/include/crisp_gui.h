@@ -219,6 +219,10 @@ void     ui_scroll_view_set_geometry(ui_scroll_view_t *v,
                                      const gfx_rect_t *sb_r);
 /* For list/line scrollbars whose positions are row indexes instead of pixels. */
 void     ui_scroll_view_set_unit(ui_scroll_view_t *v, int32_t pixels_per_unit);
+/* Returns the currently rendered scroll offset on screen. Always use this
+ * (not sb->pos) for hit-testing, hover highlights, XOR overlays, and selection
+ * so deferred scrolling cannot desynchronize on-screen pixels from sb->pos. */
+int32_t  ui_scroll_view_pos(const ui_scroll_view_t *v);
 void     ui_scroll_view_sync(ui_scroll_view_t *v, int32_t rendered_pos);
 void     ui_scroll_view_cancel(ui_scroll_view_t *v);
 void     ui_scroll_view_commit(ui_scroll_view_t *v);

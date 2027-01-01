@@ -2565,7 +2565,7 @@ int main(int argc, char **argv)
                 };
                 if (gfx_rect_contains(&list_r, ev.x, ev.y)) {
                     int row = (ev.y - list_r.y - 2) / 14;
-                    int idx = (int)g_font_sb.pos + row;
+                    int idx = (int)ui_scroll_view_pos(&g_font_view) + row;
                     if (idx >= 0 && idx < gfx_font_count() && idx != g_font_sel) {
                         g_font_sel = idx;
                         ui_win_invalidate(g_wins[WT_FONTS], &list_r);
@@ -2597,7 +2597,7 @@ int main(int argc, char **argv)
                 if (ui_win_content(g_wins[WT_RICHTEXT], &c) == 0) {
                     rt_win_layout(&c, &box_r, &view_r, &sb_r);
                     if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
-                        rt_draw(&g_rt_doc, &view_r, g_rt_sb.pos);
+                        rt_draw(&g_rt_doc, &view_r, ui_scroll_view_pos(&g_rt_view));
                         ui_win_end_draw();
                     } else {
                         ui_win_invalidate(g_wins[WT_RICHTEXT], &view_r);
@@ -2612,19 +2612,21 @@ int main(int argc, char **argv)
         if (ev.win == (uint16_t)g_wins[WT_RICHTEXT] &&
             ui_win_content(g_wins[WT_RICHTEXT], &c) == 0) {
             gfx_rect_t box_r, view_r, sb_r;
+            int32_t rt_pos;
             rt_win_layout(&c, &box_r, &view_r, &sb_r);
             rt_scroll_geometry(&c, &view_r, &sb_r);
             if (ui_scroll_view_event(&g_rt_view, &ev))
                 continue;
+            rt_pos = ui_scroll_view_pos(&g_rt_view);
             if (ev.type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&view_r, ev.x, ev.y)) {
                 rt_hit_t hit;
-                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0) {
+                if (rt_hit_test(&g_rt_doc, &view_r, rt_pos, ev.x, ev.y, &hit) == 0) {
                     if (hit.link_id == 1) {
                         open_test_window(WT_FONTS);
                         set_status("Link: opened Font Browser");
                     } else if (hit.link_id == 2) {
                         if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
-                            rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos, -1, -1);
+                            rt_select_update(&g_rt_doc, &view_r, rt_pos, -1, -1);
                             ui_win_end_draw();
                         } else {
                             g_rt_doc.sel_start = -1;
@@ -2634,7 +2636,7 @@ int main(int argc, char **argv)
                         set_status("Link: cleared selection");
                     } else {
                         if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
-                            rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos,
+                            rt_select_update(&g_rt_doc, &view_r, rt_pos,
                                              hit.char_index, hit.char_index);
                             ui_win_end_draw();
                         } else {
@@ -2650,7 +2652,7 @@ int main(int argc, char **argv)
             if (ev.type == UI_EV_MOUSE_MOVE && !g_rt_selecting) {
                 rt_hit_t hit;
                 uint16_t old = g_rt_doc.hover_link;
-                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0)
+                if (rt_hit_test(&g_rt_doc, &view_r, rt_pos, ev.x, ev.y, &hit) == 0)
                     g_rt_doc.hover_link = hit.link_id;
                 else
                     g_rt_doc.hover_link = 0;
@@ -2661,10 +2663,10 @@ int main(int argc, char **argv)
             if (ev.type == UI_EV_MOUSE_MOVE && g_rt_selecting) {
                 rt_hit_t hit;
                 ui_set_cursor(g_rt_doc.hover_link ? UI_CURSOR_HAND : UI_CURSOR_IBEAM);
-                if (rt_hit_test(&g_rt_doc, &view_r, g_rt_sb.pos, ev.x, ev.y, &hit) == 0 &&
+                if (rt_hit_test(&g_rt_doc, &view_r, rt_pos, ev.x, ev.y, &hit) == 0 &&
                     hit.char_index != g_rt_doc.sel_end) {
                     if (ui_win_begin_scroll(g_wins[WT_RICHTEXT]) == 0) {
-                        rt_select_update(&g_rt_doc, &view_r, g_rt_sb.pos,
+                        rt_select_update(&g_rt_doc, &view_r, rt_pos,
                                          g_rt_doc.sel_start, hit.char_index);
                         ui_win_end_draw();
                     } else {

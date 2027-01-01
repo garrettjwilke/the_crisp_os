@@ -310,7 +310,9 @@ static int hit_cell(int x, int y)
 {
     int i;
     gfx_rect_t r;
-    y += (int)g_apps_sb.pos;
+    if (!gfx_rect_contains(&g_apps_view_r, x, y))
+        return -1;
+    y += (int)ui_scroll_view_pos(&g_apps_scroll);
     for (i = 0; i < g_nitems; i++) {
         cell_rect(i, &r);
         if (gfx_rect_contains(&r, x, y))
@@ -322,22 +324,26 @@ static int hit_cell(int x, int y)
 static void set_hot(int h)
 {
     int old = g_hot;
-    gfx_rect_t r;
+    int32_t pos;
+    gfx_rect_t r, vis;
 
     if (h == old)
         return;
     g_hot = h;
     if (g_apps_win <= 0)
         return;
+    pos = ui_scroll_view_pos(&g_apps_scroll);
     if (old >= 0 && old < g_nitems) {
         cell_rect(old, &r);
-        r.y = (int16_t)(r.y - g_apps_sb.pos);
-        ui_win_xor_rect(g_apps_win, &r);
+        r.y = (int16_t)(r.y - pos);
+        if (gfx_rect_intersect(&vis, &r, &g_apps_view_r))
+            ui_win_xor_rect(g_apps_win, &vis);
     }
     if (h >= 0 && h < g_nitems) {
         cell_rect(h, &r);
-        r.y = (int16_t)(r.y - g_apps_sb.pos);
-        ui_win_xor_rect(g_apps_win, &r);
+        r.y = (int16_t)(r.y - pos);
+        if (gfx_rect_intersect(&vis, &r, &g_apps_view_r))
+            ui_win_xor_rect(g_apps_win, &vis);
     }
 }
 
@@ -694,15 +700,42 @@ void apps_popup_event(const ui_event_t *ev)
     if (ev->win != (uint16_t)g_apps_win)
         return;
 
-    apps_scroll_sync();
-    if (ui_scroll_view_event(&g_apps_scroll, ev))
-        return;
+    {
+        int32_t old_pos = ui_scroll_view_pos(&g_apps_scroll);
+        apps_scroll_sync();
+        if (ui_scroll_view_event(&g_apps_scroll, ev)) {
+            if (ui_scroll_view_pos(&g_apps_scroll) != old_pos) {
+                int mx, my, cur;
+                if (g_sort_hot) {
+                    g_sort_hot = 0;
+                    ui_float_label_hide();
+                }
+                if (ev->type == UI_EV_TIMER) {
+                    mouse_state_t ms;
+                    mouse_get(&ms);
+                    mx = ms.x - (g_popup_x + 1);
+                    my = ms.y - (g_popup_y + 1);
+                } else {
+                    mx = ev->x;
+                    my = ev->y;
+                }
+                hit = hit_cell(mx, my);
+                set_hot(hit);
+                cur = hit >= 0 ? UI_CURSOR_HAND : UI_CURSOR_ARROW;
+                if (cur != g_last_cursor) {
+                    g_last_cursor = cur;
+                    ui_set_cursor(cur);
+                }
+            }
+            return;
+        }
+    }
 
     if (g_dir_mode) {
         gfx_rect_t sb_r;
         int cw = g_prefs.dock_apps_view ? APPS_LIST_W : (APPS_COLS * APPS_CELL_W + APPS_PAD * 2);
         sort_btn_rect(cw, &sb_r);
-        sb_r.y = (int16_t)(sb_r.y - g_apps_sb.pos);
+        sb_r.y = (int16_t)(sb_r.y - ui_scroll_view_pos(&g_apps_scroll));
         if (gfx_rect_contains(&g_apps_view_r, ev->x, ev->y) &&
             gfx_rect_contains(&sb_r, ev->x, ev->y)) {
             if (ev->type == UI_EV_MOUSE_MOVE) {
