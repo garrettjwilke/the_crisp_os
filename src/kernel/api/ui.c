@@ -2305,6 +2305,12 @@ static void raise_with_pair(int win)
     raise_win_smart(win);
 }
 
+static int win_is_dirty(int win)
+{
+    ui_win_t *w = win_get(win);
+    return w && (w->dirty_on || w->chrome_dirty);
+}
+
 static int pid_has_dirty(uint16_t pid)
 {
     int i;
@@ -7377,7 +7383,8 @@ static int ui_wait_event_filtered(int win, ui_event_t *out, uint32_t ms)
             ui_gui_lock();
             if (c->redraw_queued && c->count == 0)
                 c->redraw_queued = 0;
-            if (!c->redraw_queued && pid_has_dirty(c->pid))
+            if (!c->redraw_queued &&
+                (win > 0 ? win_is_dirty(win) : pid_has_dirty(c->pid)))
                 post_redraw();
             ui_gui_unlock();
             if (ev_pop_wait(win, out)) {
