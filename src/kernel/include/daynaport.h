@@ -26,5 +26,7 @@ bool daynaport_wifi_known(void);
 int  daynaport_wifi_scan(dayna_wifi_ap_t *out, int max);
 int  daynaport_wifi_join(const char *ssid, const char *key, uint8_t channel);
 int  daynaport_wifi_info(dayna_wifi_ap_t *out);
+void daynaport_tx_batch_begin(void);
+void daynaport_tx_batch_flush(void);
 
 #endif /* THE_CRISP_DAYNAPORT_H */

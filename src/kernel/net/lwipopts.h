@@ -28,25 +28,25 @@
 
 #define MEM_ALIGNMENT               4
 #define MEM_LIBC_MALLOC             1
-#define MEMP_MEM_MALLOC             1
+#define MEMP_MEM_MALLOC             0
 #define mem_clib_malloc(s)          kmalloc((uint32_t)(s))
 #define mem_clib_free(p)            kfree(p)
 #define mem_clib_calloc(n, s)       kzalloc((uint32_t)(n) * (uint32_t)(s))
 #define MEM_SIZE                    (32 * 1024)
-#define MEMP_NUM_PBUF               24
-#define MEMP_NUM_UDP_PCB            4
-#define MEMP_NUM_TCP_PCB            4
+#define MEMP_NUM_PBUF               32
+#define MEMP_NUM_UDP_PCB            6
+#define MEMP_NUM_TCP_PCB            6
 #define MEMP_NUM_TCP_PCB_LISTEN     2
-#define MEMP_NUM_TCP_SEG            32
+#define MEMP_NUM_TCP_SEG            40
 #define MEMP_NUM_REASSDATA          2
 #define MEMP_NUM_ARP_QUEUE          4
-#define PBUF_POOL_SIZE              20
+#define PBUF_POOL_SIZE              24
 #define PBUF_POOL_BUFSIZE           1536
 
 #define TCP_MSS                     1460
-#define TCP_SND_BUF                 (12 * TCP_MSS)
+#define TCP_SND_BUF                 (16 * TCP_MSS)
 #define TCP_WND                     (16 * TCP_MSS)
-#define TCP_SND_QUEUELEN            24
+#define TCP_SND_QUEUELEN            32
 #define LWIP_WND_SCALE              0
 
 #define LWIP_NETIF_HOSTNAME         1
@@ -68,7 +68,7 @@
 #define UDP_STATS                   1
 #define TCP_STATS                   1
 #define MEM_STATS                   0
-#define MEMP_STATS                  0
+#define MEMP_STATS                  1
 #define SYS_STATS                   0
 #define MIB2_STATS                  0
 #define LWIP_DEBUG                  0

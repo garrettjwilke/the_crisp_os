@@ -308,6 +308,14 @@ typedef struct {
     uint32_t event_total;
     uint32_t event_count;
     sys_netevent_t events[NET_DBG_EVENTS_MAX];
+
+    /* Microsecond profiling (VIA Timer 1 @ 783.36 kHz) */
+    uint32_t scsi_sel_us;
+    uint32_t scsi_data_in_us;
+    uint32_t scsi_data_out_us;
+    uint32_t scsi_wait_us;
+    uint32_t net_rx_cpu_us;
+    uint32_t net_tx_cpu_us;
 } sys_netstats_t;
 
 #endif /* THE_CRISP_SYSCALL_H */

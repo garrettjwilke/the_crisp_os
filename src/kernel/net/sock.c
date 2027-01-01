@@ -496,18 +496,39 @@ int32_t sys_sendto(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
     }
     if (s->tcp && s->connected) {
         uint32_t sent = 0;
+        int retries = 0;
         while (sent < len) {
-            uint16_t chunk = (uint16_t)((len - sent) > 1024 ? 1024 : (len - sent));
-            err_t e = tcp_write(s->tcp, p + sent, chunk, TCP_WRITE_FLAG_COPY);
+            uint32_t rem = len - sent;
+            uint16_t avail = tcp_sndbuf(s->tcp);
+            uint16_t chunk = (rem > (uint32_t)(TCP_MSS * 2)) ? (uint16_t)(TCP_MSS * 2) : (uint16_t)rem;
+            if (avail > 0 && chunk > avail)
+                chunk = avail;
+            err_t e = (avail > 0)
+                          ? tcp_write(s->tcp, p + sent, chunk, TCP_WRITE_FLAG_COPY)
+                          : ERR_MEM;
             if (e != ERR_OK) {
                 g_net_stats.sock_tcp_tx_retries++;
+                net_tx_batch_begin();
+                tcp_output(s->tcp);
+                net_tx_batch_flush();
                 net_poll();
-                proc_sleep_ticks(1);
+                if (!s->connected || s->err)
+                    return sent ? (int32_t)sent : -1;
+                if (retries < 4) {
+                    retries++;
+                    via_delay_us(500);
+                } else {
+                    retries = 0;
+                    proc_sleep_ticks(1);
+                }
                 continue;
             }
+            retries = 0;
             sent += chunk;
         }
+        net_tx_batch_begin();
         tcp_output(s->tcp);
+        net_tx_batch_flush();
         if (tcp_sndbuf(s->tcp) < (TCP_SND_BUF / 2))
             net_poll();
         return (int32_t)len;
@@ -533,10 +554,12 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
             net_dbg_event(NET_EV_SOCK_TIMEOUT, s->type, s->local_port);
             return -1;
         }
-        /* Brief poll retries on active TCP streams avoid 16.7ms tick stalls
-         * between consecutive DaynaPORT bursts before yielding. */
-        if (s->type == SOCK_STREAM && s->connected && fast_polls < 4) {
+        /* Short microsecond backoff on active TCP streams catches the next
+         * Wi-Fi frame (~1-3 ms) without burning empty READ(6)s or stalling
+         * for a full 16.7 ms VBL tick. */
+        if (s->type == SOCK_STREAM && s->connected && fast_polls < 6) {
             fast_polls++;
+            via_delay_us(500);
             continue;
         }
         fast_polls = 0;
@@ -588,9 +611,9 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
         s->rx_off = 0;
 
     if (s->type == SOCK_STREAM && s->tcp) {
+        /* Let lwIP's delayed-ACK and TCP_WND_UPDATE_THRESHOLD drive ACKs
+         * instead of forcing a ~4 ms SCSI WRITE(6) ACK on every recv(). */
         tcp_recved(s->tcp, (u16_t)n);
-        if (s->rx_len == 0)
-            tcp_output(s->tcp);
     }
 
     if (addr) {
@@ -605,10 +628,17 @@ int32_t sys_recvfrom(uint32_t fd, uint32_t buf, uint32_t len, uint32_t addr)
 
 int32_t sys_setsockopt(uint32_t fd, uint32_t level, uint32_t opt, uint32_t val)
 {
-    (void)level;
-    (void)opt;
-    (void)val;
-    return sock_get((int)fd) ? 0 : -1;
+    ksock_t *s = sock_get((int)fd);
+    if (!s)
+        return -1;
+    /* IPPROTO_TCP (6), TCP_NODELAY (1) */
+    if (level == 6U && opt == 1U && s->tcp) {
+        if (val)
+            tcp_nagle_disable(s->tcp);
+        else
+            tcp_nagle_enable(s->tcp);
+    }
+    return 0;
 }
 
 int32_t sys_pollsock(uint32_t fd, uint32_t events, uint32_t timeout_ticks)

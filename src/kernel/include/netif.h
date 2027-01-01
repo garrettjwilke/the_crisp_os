@@ -29,5 +29,7 @@ netif_hw_t *netif_hw_get(void);
 void        net_init(void);
 void        net_poll(void);
 void        net_timer(void);
+void        net_tx_batch_begin(void);
+void        net_tx_batch_flush(void);
 
 #endif /* THE_CRISP_NETIF_H */

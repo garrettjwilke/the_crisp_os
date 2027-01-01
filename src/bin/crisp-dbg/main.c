@@ -520,10 +520,10 @@ static void handle_tcp_bench(int lfd)
     uint32_t chunk = get_be32(hdr + 8);
     if (chunk < 64)
         chunk = 64;
-    if (chunk > 1024)
-        chunk = 1024;
+    if (chunk > 4096)
+        chunk = 4096;
 
-    static uint8_t buf[1024];
+    static uint8_t buf[4096];
     for (uint32_t i = 0; i < sizeof(buf); i++)
         buf[i] = (uint8_t)(0xA5 ^ (i & 0xFF));
 

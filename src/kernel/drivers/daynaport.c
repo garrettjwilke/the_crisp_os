@@ -25,11 +25,18 @@
 #define DP_WIFI_INFO     0x04
 #define DP_WIFI_JOIN     0x05
 
-#define DP_RX_CAP    8192
-#define DP_MORE      0x10
+#define DP_RX_CAP       8192
+#define DP_TX_BATCH_CAP 8192
+#define DP_MORE         0x10
 
 static netif_hw_t *g_hw;
 static uint8_t    *g_rx;
+static uint8_t    *g_tx_batch;
+static uint32_t    g_tx_batch_len;
+static uint32_t    g_tx_batch_bytes;
+static uint16_t    g_tx_batch_first_len;
+static uint8_t     g_tx_batch_cnt;
+static uint8_t     g_tx_batch_active;
 static uint16_t    g_pq_off[8];
 static uint16_t    g_pq_len[8];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
@@ -69,10 +76,8 @@ static int dp_set_up(bool up)
     return st == 0 ? 0 : -1;
 }
 
-static int dp_tx(const uint8_t *frame, uint32_t len)
+static int dp_tx_single(const uint8_t *frame, uint32_t len)
 {
-    if (!frame || len < 14 || len > NETIF_FRAME_MAX)
-        return -1;
     uint8_t cdb[6];
     kmemset(cdb, 0, sizeof(cdb));
     cdb[0] = DP_WRITE6;
@@ -90,6 +95,89 @@ static int dp_tx(const uint8_t *frame, uint32_t len)
     g_net_stats.dp_last_scsi_status = (uint32_t)st;
     net_dbg_event(NET_EV_DP_TX_ERR, (uint8_t)st, (uint16_t)len);
     return -1;
+}
+
+static int dp_tx_flush_internal(void)
+{
+    if (g_tx_batch_cnt == 0)
+        return 0;
+    uint8_t cnt = g_tx_batch_cnt;
+    uint32_t fbytes = g_tx_batch_bytes;
+    uint32_t blen = g_tx_batch_len;
+    uint16_t flen0 = g_tx_batch_first_len;
+    g_tx_batch_cnt = 0;
+    g_tx_batch_len = 0;
+    g_tx_batch_bytes = 0;
+    g_tx_batch_first_len = 0;
+
+    if (cnt == 1)
+        return dp_tx_single(g_tx_batch + 4, flen0);
+
+    /* Multi-packet WRITE(6) (cdb[5] = 0x80): 4-byte zero terminator */
+    g_tx_batch[blen + 0] = 0;
+    g_tx_batch[blen + 1] = 0;
+    g_tx_batch[blen + 2] = 0;
+    g_tx_batch[blen + 3] = 0;
+    blen += 4U;
+
+    uint8_t cdb[6] = {
+        DP_WRITE6, 0, 0,
+        (uint8_t)(blen >> 8), (uint8_t)blen, 0x80
+    };
+    uint32_t got = 0;
+    int st = dp_cmd(cdb, 6, g_tx_batch, blen, 1, &got);
+    if (st == 0) {
+        g_net_stats.dp_tx_frames += cnt;
+        g_net_stats.dp_tx_bytes += fbytes;
+        return 0;
+    }
+    g_net_stats.dp_tx_errors += cnt;
+    g_net_stats.dp_last_scsi_status = (uint32_t)st;
+    net_dbg_event(NET_EV_DP_TX_ERR, (uint8_t)st, (uint16_t)blen);
+    return -1;
+}
+
+void daynaport_tx_batch_begin(void)
+{
+    if (!g_hw || !g_hw->wifi)
+        return;
+    if (!g_tx_batch)
+        g_tx_batch = (uint8_t *)kmalloc(DP_TX_BATCH_CAP);
+    if (g_tx_batch)
+        g_tx_batch_active = 1;
+}
+
+void daynaport_tx_batch_flush(void)
+{
+    if (!g_tx_batch_active)
+        return;
+    g_tx_batch_active = 0;
+    dp_tx_flush_internal();
+}
+
+static int dp_tx(const uint8_t *frame, uint32_t len)
+{
+    if (!frame || len < 14 || len > NETIF_FRAME_MAX)
+        return -1;
+    if (g_tx_batch_active && g_tx_batch) {
+        if (g_tx_batch_cnt >= 4 || g_tx_batch_len + 4U + len + 4U > DP_TX_BATCH_CAP) {
+            if (dp_tx_flush_internal() != 0)
+                return -1;
+        }
+        uint8_t *dst = g_tx_batch + g_tx_batch_len;
+        dst[0] = (uint8_t)(len >> 8);
+        dst[1] = (uint8_t)len;
+        dst[2] = 0;
+        dst[3] = 0;
+        kmemcpy(dst + 4, frame, len);
+        if (g_tx_batch_cnt == 0)
+            g_tx_batch_first_len = (uint16_t)len;
+        g_tx_batch_len += 4U + len;
+        g_tx_batch_bytes += len;
+        g_tx_batch_cnt++;
+        return 0;
+    }
+    return dp_tx_single(frame, len);
 }
 
 static void pq_push(uint16_t off, uint32_t len)

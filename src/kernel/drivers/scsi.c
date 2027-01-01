@@ -152,6 +152,9 @@ static void scsi_release(void)
 }
 
 static uint8_t g_in_scsi_xfer;
+static uint32_t g_scsi_prof_sel_us;
+static uint32_t g_scsi_prof_in_us;
+static uint32_t g_scsi_prof_out_us;
 
 static void scsi_reset(void)
 {
@@ -292,34 +295,38 @@ static int scsi_pdma_sectors(uint8_t *p, uint32_t bytes, bool out)
     if (out) {
         volatile uint8_t *bsr = &S_RD(R_BSR);
         volatile uint8_t *dack = &DACK_WR;
-        while (bytes > 0) {
-            /* Fast register-pinned 68k ASM write loop while DRQ stays high */
-            uint32_t chunk = (bytes > 65536U) ? 65536U : bytes;
-            uint32_t rem_m1 = chunk - 1U;
-            uint32_t left = 0;
+        /* 16-byte unrolled pseudo-DMA: checks DRQ once per 16 bytes instead of
+         * every byte, cutting 7.83 MHz NCR5380 BSR bus reads by 16x. */
+        while (bytes >= 16U) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
             __asm__ __volatile__(
-                "1:\n\t"
-                "btst   #6,(%2)\n\t"
-                "beq.s  2f\n\t"
-                "move.b (%0)+,(%3)\n\t"
-                "dbra   %1,1b\n\t"
-                "moveq  #0,%4\n\t"
-                "bra.s  3f\n"
-                "2:\n\t"
-                "addq.w #1,%1\n\t"
-                "moveq  #0,%4\n\t"
-                "move.w %1,%4\n"
-                "3:\n\t"
-                : "+a"(p), "+d"(rem_m1), "+a"(bsr), "+a"(dack), "=d"(left)
-                :
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                : "+a"(p)
+                : "a"(dack)
                 : "memory", "cc");
-            bytes -= (chunk - left);
-            if (left > 0) {
-                if ((err = pdma_wait()) != 0)
-                    goto stop;
-                *dack = *p++;
-                bytes--;
-            }
+            bytes -= 16U;
+        }
+        while (bytes > 0) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            *dack = *p++;
+            bytes--;
         }
         for (uint32_t k = 0; k < 5000; k++) {
             if ((S_RD(R_BSR) & BSR_DRQ) || !(S_RD(R_CSB) & CSB_BSY) ||
@@ -550,6 +557,214 @@ done:
     return err;
 }
 
+/* Wait for DRQ during DATA_IN PDMA; returns 1=DRQ, 0=phase done, -1=timeout */
+static int pdma_in_wait(volatile uint8_t *bsr_r, volatile uint8_t *csb_r)
+{
+    uint32_t spins = 0;
+    uint32_t t0 = 0;
+    for (;;) {
+        uint8_t bsr = *bsr_r;
+        if (bsr & BSR_DRQ)
+            return 1;
+        uint8_t csb = *csb_r;
+        if (!(csb & CSB_BSY))
+            return 0;
+        if ((csb & CSB_REQ) && !(bsr & (BSR_PM | BSR_DRQ)))
+            return 0;
+        if ((++spins & 0x3FFU) == 0) {
+            if (spins == 0x400U)
+                t0 = via_get_ticks();
+            else if ((via_get_ticks() - t0) >= 180U || spins >= 2000000U)
+                return -1;
+        }
+    }
+}
+
+/* Length-aware 16-byte unrolled PDMA for DaynaPORT READ(6) frames */
+static int scsi_pdma_in_dayna(uint8_t *buf, uint32_t cap, uint32_t *n_io)
+{
+    volatile uint8_t *bsr_r  = &S_RD(R_BSR);
+    volatile uint8_t *csb_r  = &S_RD(R_CSB);
+    volatile uint8_t *dack_r = &DACK_RD;
+    uint32_t n = *n_io;
+    int err = 0;
+
+    uint16_t sr = irq_save();
+    S_WR(W_TCR)  = PH_DATA_IN;
+    S_WR(W_MR)   = MR_DMA;
+    S_WR(W_SDIR) = 0;
+    irq_restore(sr);
+
+    while (n + 6U <= cap) {
+        uint8_t *hdr = buf + n;
+        for (int i = 0; i < 6; i++) {
+            if (!(*bsr_r & BSR_DRQ)) {
+                int w = pdma_in_wait(bsr_r, csb_r);
+                if (w <= 0) {
+                    if (w < 0) err = -1;
+                    goto done;
+                }
+            }
+            hdr[i] = *dack_r;
+            n++;
+        }
+        uint16_t plen = (uint16_t)(((uint16_t)hdr[0] << 8) | hdr[1]);
+        uint8_t flags = hdr[5];
+        if (plen == 0)
+            break;
+        if (n + (uint32_t)plen > cap) {
+            /* Drain overflow safely */
+            while (n < cap) {
+                if (!(*bsr_r & BSR_DRQ)) {
+                    int w = pdma_in_wait(bsr_r, csb_r);
+                    if (w <= 0) {
+                        if (w < 0) err = -1;
+                        goto done;
+                    }
+                }
+                buf[n++] = *dack_r;
+            }
+            break;
+        }
+        uint8_t *dst = buf + n;
+        uint32_t rem = plen;
+        while (rem >= 16U) {
+            if (!(*bsr_r & BSR_DRQ)) {
+                int w = pdma_in_wait(bsr_r, csb_r);
+                if (w <= 0) {
+                    if (w < 0) err = -1;
+                    goto done;
+                }
+            }
+            __asm__ __volatile__(
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                "move.b (%1),(%0)+\n\t"
+                : "+a"(dst)
+                : "a"(dack_r)
+                : "memory", "cc");
+            rem -= 16U;
+            n += 16U;
+        }
+        while (rem > 0) {
+            if (!(*bsr_r & BSR_DRQ)) {
+                int w = pdma_in_wait(bsr_r, csb_r);
+                if (w <= 0) {
+                    if (w < 0) err = -1;
+                    goto done;
+                }
+            }
+            *dst++ = *dack_r;
+            rem--;
+            n++;
+        }
+        if ((flags & 0x10U) == 0)
+            break;
+    }
+
+done:
+    sr = irq_save();
+    S_WR(W_MR)  = 0;
+    S_WR(W_ICR) = 0;
+    irq_restore(sr);
+    *n_io = n;
+    return err;
+}
+
+/* Multi-packet DaynaPORT WRITE(6) PDMA (cdb[5] != 0): respects per-packet
+ * boundaries where BlueSCSI calls platform_network_send() between frames. */
+static int scsi_pdma_out_dayna_multi(const uint8_t *buf, uint32_t len, uint32_t *n_io)
+{
+    volatile uint8_t *bsr = &S_RD(R_BSR);
+    volatile uint8_t *dack = &DACK_WR;
+    int err = 0;
+    uint32_t pos = *n_io;
+
+    uint16_t sr = irq_save();
+    S_WR(W_TCR) = PH_DATA_OUT;
+    S_WR(W_MR)  = MR_DMA;
+    S_WR(W_ICR) = ICR_DBUS;
+    S_WR(W_SDS) = 0;
+    irq_restore(sr);
+
+    while (pos + 4U <= len) {
+        uint16_t flen = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
+        /* Send 4-byte packet length header (or 0-length terminator) */
+        for (int i = 0; i < 4; i++) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            *dack = buf[pos++];
+        }
+        if (flen == 0)
+            break;
+        if (pos + (uint32_t)flen > len) {
+            err = -1;
+            goto stop;
+        }
+        const uint8_t *p = buf + pos;
+        uint32_t rem = flen;
+        while (rem >= 16U) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            __asm__ __volatile__(
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                "move.b (%0)+,(%1)\n\t"
+                : "+a"(p)
+                : "a"(dack)
+                : "memory", "cc");
+            rem -= 16U;
+            pos += 16U;
+        }
+        while (rem > 0) {
+            if (!(*bsr & BSR_DRQ) && (err = pdma_wait()) != 0)
+                goto stop;
+            *dack = *p++;
+            rem--;
+            pos++;
+        }
+    }
+    for (uint32_t k = 0; k < 5000; k++) {
+        if ((S_RD(R_BSR) & BSR_DRQ) || !(S_RD(R_CSB) & CSB_BSY) ||
+            !(S_RD(R_BSR) & BSR_PM))
+            break;
+    }
+
+stop:
+    sr = irq_save();
+    S_WR(W_MR)  = 0;
+    S_WR(W_ICR) = 0;
+    irq_restore(sr);
+    *n_io = pos;
+    return err;
+}
+
 /* Variable-length pseudo-DMA DATA_OUT for DaynaPORT TX frames */
 static int scsi_pdma_out_var(const uint8_t *buf, uint32_t len, uint32_t *n_io)
 {
@@ -565,13 +780,17 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
                        uint8_t *buf, uint32_t len, bool out, bool use_pdma,
                        uint32_t *got)
 {
+    uint16_t t_sel = g_in_scsi_xfer ? via_t1_count() : 0;
     if (scsi_select(id) != 0) {
         if (g_in_scsi_xfer) {
+            g_scsi_prof_sel_us += via_t1_elapsed_us(t_sel);
             g_net_stats.scsi_select_fails++;
             net_dbg_event(NET_EV_SCSI_SEL_FAIL, id, cdb ? cdb[0] : 0);
         }
         return -1;
     }
+    if (g_in_scsi_xfer)
+        g_scsi_prof_sel_us += via_t1_elapsed_us(t_sel);
 
     int ci = 0;
     uint32_t n = 0;
@@ -596,26 +815,38 @@ static int scsi_cmd_ex(uint8_t id, const uint8_t *cdb, int clen,
         case PH_COMMAND:
             r = scsi_byte_out(ci < clen ? cdb[ci++] : 0);
             break;
-        case PH_DATA_IN:
+        case PH_DATA_IN: {
+            uint16_t t_in = g_in_scsi_xfer ? via_t1_count() : 0;
             if (use_pdma && !out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, false);
                 n = len;
+            } else if (!out && buf && n == 0 && cdb && cdb[0] == 0x08 && len >= 64) {
+                r = scsi_pdma_in_dayna(buf, len, &n);
             } else if (!out && buf && len >= 32) {
                 r = scsi_pdma_in_var(buf, len, &n);
             } else {
                 r = scsi_pio_in(out ? NULL : buf, out ? 0 : len, &n);
             }
+            if (g_in_scsi_xfer)
+                g_scsi_prof_in_us += via_t1_elapsed_us(t_in);
             break;
-        case PH_DATA_OUT:
+        }
+        case PH_DATA_OUT: {
+            uint16_t t_out = g_in_scsi_xfer ? via_t1_count() : 0;
             if (use_pdma && out && n == 0 && len >= 512 && (len & 511) == 0) {
                 r = scsi_pdma_sectors(buf, len, true);
                 n = len;
+            } else if (out && buf && n == 0 && cdb && cdb[0] == 0x0A && clen >= 6 && cdb[5] != 0) {
+                r = scsi_pdma_out_dayna_multi(buf, len, &n);
             } else if (out && buf && len >= 32) {
                 r = scsi_pdma_out_var(buf, len, &n);
             } else {
                 r = scsi_pio_out(out ? buf : NULL, out ? len : 0, &n);
             }
+            if (g_in_scsi_xfer)
+                g_scsi_prof_out_us += via_t1_elapsed_us(t_out);
             break;
+        }
         case PH_STATUS:
             r = scsi_byte_in(&b);
             status = b;
@@ -655,11 +886,21 @@ int scsi_xfer(uint8_t id, const uint8_t *cdb, int clen,
 {
     uint32_t xgot = 0;
     uint32_t t0 = via_get_ticks();
+    uint16_t t_all = via_t1_count();
+    g_scsi_prof_sel_us = 0;
+    g_scsi_prof_in_us  = 0;
+    g_scsi_prof_out_us = 0;
     g_in_scsi_xfer = 1;
     int st = scsi_cmd_ex(id, cdb, clen, (uint8_t *)buf, len, out ? true : false,
                          false, &xgot);
     g_in_scsi_xfer = 0;
     uint32_t dt = via_get_ticks() - t0;
+    uint32_t tot_us = via_t1_elapsed_us(t_all);
+    uint32_t accounted = g_scsi_prof_sel_us + g_scsi_prof_in_us + g_scsi_prof_out_us;
+    g_net_stats.scsi_sel_us      += g_scsi_prof_sel_us;
+    g_net_stats.scsi_data_in_us  += g_scsi_prof_in_us;
+    g_net_stats.scsi_data_out_us += g_scsi_prof_out_us;
+    g_net_stats.scsi_wait_us     += (tot_us > accounted) ? (tot_us - accounted) : 0;
     g_net_stats.scsi_xfer_calls++;
     g_net_stats.scsi_xfer_ticks_total += dt;
     if (dt > g_net_stats.scsi_xfer_ticks_max)

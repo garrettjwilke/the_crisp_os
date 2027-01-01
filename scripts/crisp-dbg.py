@@ -122,6 +122,16 @@ STATS_HDR_LEN = struct.calcsize(STATS_HDR_FMT)
 EVENT_FMT = ">IBBH"
 EVENT_LEN = struct.calcsize(EVENT_FMT)
 EVENTS_MAX = 32
+PROFILE_FIELDS = [
+    "scsi_sel_us",
+    "scsi_data_in_us",
+    "scsi_data_out_us",
+    "scsi_wait_us",
+    "net_rx_cpu_us",
+    "net_tx_cpu_us",
+]
+PROFILE_FMT = f">{len(PROFILE_FIELDS)}I"
+PROFILE_LEN = struct.calcsize(PROFILE_FMT)
 
 
 def fmt_ip(val: int) -> str:
@@ -191,6 +201,14 @@ def parse_stats(payload: bytes) -> dict:
         })
         off += EVENT_LEN
     d["events"] = events
+    prof_off = STATS_HDR_LEN + EVENTS_MAX * EVENT_LEN
+    if len(payload) >= prof_off + PROFILE_LEN:
+        pvals = struct.unpack(PROFILE_FMT, payload[prof_off : prof_off + PROFILE_LEN])
+        for k, v in zip(PROFILE_FIELDS, pvals):
+            d[k] = v
+    else:
+        for k in PROFILE_FIELDS:
+            d[k] = 0
     return d
 
 
@@ -207,7 +225,7 @@ def diff_stats(before: dict, after: dict) -> dict:
         "event_count",
     }
     out = {}
-    for k in STAT_FIELDS:
+    for k in STAT_FIELDS + PROFILE_FIELDS:
         if k in gauge_fields:
             out[k] = after[k]
         else:
@@ -454,6 +472,23 @@ def print_stats(st: dict, title: str = "Kernel Network & SCSI Telemetry"):
         f"  lwIP Mem  : heap={st['lwip_mem_used']}B (max {st['lwip_mem_max']}B, err={st['lwip_mem_err']})  "
         f"pbuf_pool={st['lwip_pbuf_used']} (max {st['lwip_pbuf_max']}, err={st['lwip_pbuf_err']})"
     )
+    prof_tot = (
+        st.get("scsi_sel_us", 0)
+        + st.get("scsi_data_in_us", 0)
+        + st.get("scsi_data_out_us", 0)
+        + st.get("scsi_wait_us", 0)
+        + st.get("net_rx_cpu_us", 0)
+        + st.get("net_tx_cpu_us", 0)
+    )
+    if prof_tot > 0:
+        print(
+            f"  Timing(ms): scsi_sel={st['scsi_sel_us']/1000.0:.1f}  "
+            f"data_in={st['scsi_data_in_us']/1000.0:.1f}  "
+            f"data_out={st['scsi_data_out_us']/1000.0:.1f}  "
+            f"scsi_wait={st['scsi_wait_us']/1000.0:.1f}  "
+            f"rx_cpu={st['net_rx_cpu_us']/1000.0:.1f}  "
+            f"tx_cpu={st['net_tx_cpu_us']/1000.0:.1f}"
+        )
     events = st.get("events", [])
     if events:
         print(f"  Events    : total={st['event_total']} (showing last {len(events)})")

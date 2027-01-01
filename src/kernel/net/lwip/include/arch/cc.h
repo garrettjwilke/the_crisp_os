@@ -28,7 +28,9 @@ unsigned int crisp_lwip_rand(void);
 uint32_t sys_now(void);
 
 uint16_t crisp_inet_chksum_asm(const void *dataptr, int len);
+uint16_t crisp_chksum_copy_asm(void *dst, const void *src, int len);
 #define LWIP_CHKSUM(dataptr, len) crisp_inet_chksum_asm((dataptr), (len))
+#define LWIP_CHKSUM_COPY(dst, src, len) crisp_chksum_copy_asm((dst), (src), (len))
 
 #define PACK_STRUCT_BEGIN
 #define PACK_STRUCT_STRUCT __attribute__((packed))
