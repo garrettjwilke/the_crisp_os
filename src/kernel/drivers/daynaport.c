@@ -37,8 +37,8 @@ static uint32_t    g_tx_batch_bytes;
 static uint16_t    g_tx_batch_first_len;
 static uint8_t     g_tx_batch_cnt;
 static uint8_t     g_tx_batch_active;
-static uint16_t    g_pq_off[8];
-static uint16_t    g_pq_len[8];
+static uint16_t    g_pq_off[16];
+static uint16_t    g_pq_len[16];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
 static uint8_t     g_dp_more;
 
@@ -187,14 +187,14 @@ static void pq_push(uint16_t off, uint32_t len)
         net_dbg_event(NET_EV_DP_TRUNC, 1, (uint16_t)len);
         return;
     }
-    if (g_pq_n >= 8) {
+    if (g_pq_n >= 16) {
         g_net_stats.dp_rx_queue_drops++;
         net_dbg_event(NET_EV_DP_RX_DROP, g_pq_n, (uint16_t)len);
         return;
     }
     g_pq_off[g_pq_w] = off;
     g_pq_len[g_pq_w] = (uint16_t)len;
-    g_pq_w = (uint8_t)((g_pq_w + 1) & 7);
+    g_pq_w = (uint8_t)((g_pq_w + 1) & 15);
     g_pq_n++;
     g_net_stats.dp_rx_frames++;
     g_net_stats.dp_rx_bytes += len;
@@ -207,7 +207,7 @@ static int pq_pop(const uint8_t **frame_out, uint32_t *out_len)
     *frame_out = g_rx + g_pq_off[g_pq_r];
     if (out_len)
         *out_len = g_pq_len[g_pq_r];
-    g_pq_r = (uint8_t)((g_pq_r + 1) & 7);
+    g_pq_r = (uint8_t)((g_pq_r + 1) & 15);
     g_pq_n--;
     return 1;
 }
@@ -219,7 +219,9 @@ static int dp_fill_queue(void)
         if (!g_rx)
             return -1;
     }
-    uint8_t cdb[6] = { DP_READ6, 0, 0, 0x1F, 0xFF, 0 };
+    /* cdb[2] bit 0 requests BlueSCSI fast READ(6) mode (no legacy Mac OS
+     * 75us/300us bus delays, up to 4 frames per batch); ignored by stock FW. */
+    uint8_t cdb[6] = { DP_READ6, 0, (g_hw && g_hw->wifi) ? 0x01 : 0x00, 0x1F, 0xFF, 0 };
     uint32_t got = 0;
     g_net_stats.dp_read6_calls++;
     int st = dp_cmd(cdb, 6, g_rx, DP_RX_CAP, 0, &got);
