@@ -208,7 +208,6 @@ extern struct browser_state g_br;
 /* storage.c */
 int  strcasecmp(const char *a, const char *b);
 int  strncasecmp(const char *a, const char *b, size_t n);
-void browser_home_dir(char *out, int cap);
 void browser_downloads_dir(char *out, int cap);
 
 /* render.c */

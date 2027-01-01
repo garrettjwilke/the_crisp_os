@@ -55,11 +55,6 @@ static void ensure_cfg_dir(const char *sub)
     }
 }
 
-void browser_home_dir(char *out, int cap)
-{
-    cfg_path("home", out, cap);
-}
-
 void browser_downloads_dir(char *out, int cap)
 {
     const char *home = getenv("HOME");

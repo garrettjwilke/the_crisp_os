@@ -188,7 +188,8 @@ void browser_set_status(const char *msg)
 static void set_addr_text(const char *u)
 {
     size_t len;
-    if (!u) u = "";
+    if (!u || strcasecmp(u, "about:home") == 0 || strcasecmp(u, "about:blank") == 0)
+        u = "";
     len = strlen(u);
     if (len >= sizeof(g_br.addr_buf))
         len = sizeof(g_br.addr_buf) - 1;
@@ -203,7 +204,9 @@ static void set_addr_text(const char *u)
 static void update_window_title(void)
 {
     char title[96];
-    if (g_br.page->title[0] && strcmp(g_br.page->title, "nugsurf") != 0)
+    if (g_br.page->title[0] &&
+        strcmp(g_br.page->title, "nugsurf") != 0 &&
+        strcmp(g_br.page->title, BROWSER_TITLE) != 0)
         snprintf(title, sizeof(title), "%s - %s", g_br.page->title, BROWSER_TITLE);
     else
         snprintf(title, sizeof(title), "%s", BROWSER_TITLE);
@@ -675,6 +678,35 @@ static void set_loading(int on)
         render_draw_toolbar();
 }
 
+static void show_blank_home(int push)
+{
+    static const char home_html[] =
+        "<html><head><title>the crisp browser</title></head><body>"
+        "<h1>the crisp browser</h1>"
+        "</body></html>";
+
+    snprintf(g_br.cur_url, sizeof(g_br.cur_url), "about:home");
+    set_addr_text("");
+    if (push)
+        hist_push(g_br.cur_url);
+
+    store_raw_doc((const unsigned char *)home_html, (int)(sizeof(home_html) - 1), "text/html");
+    html_free(g_br.page);
+    html_parse(g_br.page, home_html, render_page_cols(), g_br.cur_url);
+
+    g_br.top_line = 0;
+    g_br.hover_link = -1;
+    g_br.hover_img = -1;
+    g_br.focus_ctrl = -1;
+    g_br.open_dropdown = -1;
+
+    update_window_title();
+    save_current_tab_meta();
+    sync_tab_labels();
+    browser_set_status("");
+    render_draw_all();
+}
+
 void browser_navigate(const char *raw, int push, int use_cache)
 {
     char url[ADDR_MAX];
@@ -691,13 +723,9 @@ void browser_navigate(const char *raw, int push, int use_cache)
     if (!raw[0])
         return;
 
-    if (strcasecmp(raw, "about:home") == 0) {
-        char hdir[160];
-        browser_home_dir(hdir, sizeof(hdir));
-        if (home_bundle_extract(hdir, 0) == 0)
-            snprintf(url, sizeof(url), "file://%s/index.html", hdir);
-        else
-            snprintf(url, sizeof(url), "home://index.html");
+    if (strcasecmp(raw, "about:home") == 0 || strcasecmp(raw, "about:blank") == 0) {
+        show_blank_home(push);
+        return;
     } else if (strncasecmp(raw, "http://", 7) == 0 ||
                strncasecmp(raw, "https://", 8) == 0 ||
                strncasecmp(raw, "file://", 7) == 0 ||
@@ -917,7 +945,7 @@ static void restore_tab_state(int idx)
     g_br.open_dropdown = -1;
     set_addr_text(g_br.cur_url);
     update_window_title();
-    browser_set_status(g_br.cur_url);
+    browser_set_status(strcasecmp(g_br.cur_url, "about:home") == 0 ? "" : g_br.cur_url);
 
     if (T->layout_cols != render_page_cols() && g_br.raw_doc)
         browser_reflow_page();

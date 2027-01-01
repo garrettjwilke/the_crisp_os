@@ -1694,6 +1694,7 @@ int main(int argc, char **argv)
 
     int force_gui = 0;
     int force_cli = 0;
+    char open_arg[32];
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--gui") == 0)
             force_gui = 1;
@@ -1702,13 +1703,14 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--relaunch") == 0)
             g_relaunch_arg = 1;
     }
+    if (!force_gui && !force_cli) {
+        open_arg[0] = '\0';
+        if (ui_app_open_arg(open_arg, (int)sizeof(open_arg)) > 0 &&
+            strcmp(open_arg, "--gui") == 0)
+            force_gui = 1;
+    }
 
-    if (force_gui)
-        g_cli_mode = 0;
-    else if (force_cli)
-        g_cli_mode = 1;
-    else
-        g_cli_mode = isatty(0) ? 1 : 0;
+    g_cli_mode = (force_gui && !force_cli) ? 0 : 1;
 
     /* Clean up any leftover temp boot image from an interrupted session */
     unlink(OTA_BOOT_TMP);

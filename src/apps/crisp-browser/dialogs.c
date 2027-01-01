@@ -281,8 +281,7 @@ void session_save_dialog(void)
 /* ---- Shared Multi-Page Settings Window (ui_settings_run) ---- */
 
 enum {
-    ST_ACT_RESET_HOME = 1,
-    ST_ACT_CLEAR_BM,
+    ST_ACT_CLEAR_BM = 1,
     ST_ACT_CLEAR_SAVED,
     ST_ACT_SET_PROXY,
     ST_ACT_SET_CRISP_PROXY,
@@ -325,12 +324,7 @@ static void st_on_change(void *ctx)
 static void st_on_action(uint16_t id, void *ctx)
 {
     (void)ctx;
-    if (id == ST_ACT_RESET_HOME) {
-        char hdir[160];
-        browser_home_dir(hdir, sizeof(hdir));
-        home_bundle_extract(hdir, 1);
-        browser_set_status("Home page restored.");
-    } else if (id == ST_ACT_CLEAR_BM) {
+    if (id == ST_ACT_CLEAR_BM) {
         g_br.bms->n = 0;
         bm_save(g_br.bms);
         browser_rebuild_sidebar();
@@ -444,8 +438,7 @@ void settings_open(void)
         { UI_SET_HEADER, 0, 0, "Startup & Window", 0, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Restore open tabs on launch", &g_br.prefs.restore_tabs, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Remember window size & position", &g_br.prefs.remember_win, 0, 0, 0, 0 },
-        { UI_SET_CHECK,  0, 0, "Remember sidebar state", &g_br.prefs.remember_sb, 0, 0, 0, 0 },
-        { UI_SET_ACTION, 0, ST_ACT_RESET_HOME, "Reset Home Page", 0, 0, 0, 0, 0 }
+        { UI_SET_CHECK,  0, 0, "Remember sidebar state", &g_br.prefs.remember_sb, 0, 0, 0, 0 }
     };
 
     const ui_setting_item_t browse_items[] = {

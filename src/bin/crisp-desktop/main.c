@@ -932,6 +932,16 @@ static uint32_t prefs_mtime(void)
     return st.st_mtime;
 }
 
+static void desk_launch_exec(const char *path, const char *name)
+{
+    const char *bn = strrchr(path, '/');
+    bn = bn ? bn + 1 : path;
+    if (strcmp(bn, "crisp-ota") == 0 || (name && strcmp(name, "crisp-ota") == 0))
+        ui_app_launch_arg(path, "--gui");
+    else
+        ui_app_launch(path);
+}
+
 void desk_launch_path(const char *path, const char *name)
 {
     struct stat st;
@@ -941,7 +951,7 @@ void desk_launch_path(const char *path, const char *name)
         return;
     if (stat(path, &st) == 0) {
         dock_hide_now();
-        ui_app_launch(path);
+        desk_launch_exec(path, name);
         if (name && name[0])
             crisp_launch_uses_bump(name);
         return;
@@ -949,7 +959,7 @@ void desk_launch_path(const char *path, const char *name)
     if (crisp_app_find(name, path, &ent) == 0) {
         if (stat(ent.path, &st) == 0) {
             dock_hide_now();
-            ui_app_launch(ent.path);
+            desk_launch_exec(ent.path, ent.name);
             crisp_launch_uses_bump(ent.name);
             return;
         }
@@ -960,7 +970,7 @@ void desk_launch_path(const char *path, const char *name)
         }
     }
     dock_hide_now();
-    ui_app_launch(path);
+    desk_launch_exec(path, name);
     if (name && name[0])
         crisp_launch_uses_bump(name);
 }

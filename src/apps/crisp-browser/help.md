@@ -31,7 +31,7 @@ crisp-browser [url | file]
 
 ## Notes
 
-- Supports plain `http://`, `file://`, and offline `home://` / `about:home`.
+- Supports plain `http://`, `https://` (via Crisp Proxy), and `file://`.
 - When Crisp Proxy is active, `https://` links are forwarded directly to your Crisp Proxy server and address-bar searches use `http://crisp.proxy/search?q=...`.
 - When Protoweb is active, address-bar searches use Protoweb's restored Google and `https://` links are rewritten to `http://`.
 - When Direct mode is active, `https://` URLs can optionally be routed through FrogFind in Settings.
