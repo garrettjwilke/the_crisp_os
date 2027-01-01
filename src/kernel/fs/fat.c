@@ -36,7 +36,7 @@ typedef struct {
  * Large files also keep a FatFs-style cluster fragment map for O(1) seeks. */
 #define FAT_ICACHE_SIZE     48
 #define FAT_FASTSEEK_MIN    (64U * 1024U)
-#define FAT_CLMT_MAX        256U
+#define FAT_CLMT_MAX        1024U
 typedef struct {
     bool      used;
     uint16_t  refs;
@@ -46,12 +46,35 @@ typedef struct {
     uint32_t  entry_lba;   /* directory entry to update when the file grows */
     uint16_t  entry_idx;
     uint32_t *clmt;
+    uint32_t  clmt_step;   /* 0 = exact run-length CLMT, >0 = checkpoint stride */
+    uint32_t  clmt_cnt;    /* number of checkpoint entries when clmt_step > 0 */
 } fat_icache_t;
 
 static fat_state_t  g_fat;
 static fat_icache_t g_icache[FAT_ICACHE_SIZE];
 static uint8_t      g_fat_sec[512];
 static uint8_t      g_dir_sec[512];
+static uint8_t      g_fat_cache[512];
+static blk_dev_t   *g_fat_cache_dev;
+static uint32_t     g_fat_cache_sec;
+
+static void fat_cache_invalidate(void)
+{
+    g_fat_cache_dev = NULL;
+}
+
+static int fat_cache_read(blk_dev_t *dev, uint32_t sec)
+{
+    if (g_fat_cache_dev == dev && g_fat_cache_sec == sec)
+        return 0;
+    if (blk_read(dev, sec, 1, g_fat_cache) != 0) {
+        g_fat_cache_dev = NULL;
+        return -1;
+    }
+    g_fat_cache_dev = dev;
+    g_fat_cache_sec = sec;
+    return 0;
+}
 
 static uint32_t fat_alloc_clus(fat_state_t *f);
 static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val);
@@ -122,17 +145,17 @@ static uint32_t fat_next_clus(const fat_state_t *f, uint32_t clus)
         uint32_t off = clus * 4U;
         uint32_t sec = f->fat_lba + (off >> 9);
         uint32_t boff = off & 511U;
-        if (blk_read(f->dev, sec, 1, g_fat_sec) != 0)
+        if (fat_cache_read(f->dev, sec) != 0)
             return 0x0FFFFFFFU;
-        uint32_t val = le32(g_fat_sec + boff) & 0x0FFFFFFFU;
+        uint32_t val = le32(g_fat_cache + boff) & 0x0FFFFFFFU;
         return (val >= 0x0FFFFFF8U) ? 0x0FFFFFFFU : val;
     } else {
         uint32_t off = clus * 2U;
         uint32_t sec = f->fat_lba + (off >> 9);
         uint32_t boff = off & 511U;
-        if (blk_read(f->dev, sec, 1, g_fat_sec) != 0)
+        if (fat_cache_read(f->dev, sec) != 0)
             return 0x0FFFFFFFU;
-        uint16_t val = le16(g_fat_sec + boff);
+        uint16_t val = le16(g_fat_cache + boff);
         return (val >= 0xFFF8U) ? 0x0FFFFFFFU : (uint32_t)val;
     }
 }
@@ -163,6 +186,8 @@ static void icache_drop_clmt(fat_icache_t *ic)
         kfree(ic->clmt);
         ic->clmt = NULL;
     }
+    ic->clmt_step = 0;
+    ic->clmt_cnt = 0;
 }
 
 static uint32_t icache_put_at(uint32_t first_clus, uint32_t size, uint16_t mode,
@@ -252,7 +277,37 @@ static int fat_build_clmt(fat_state_t *f, fat_icache_t *ic)
     if (ulen <= tlen) {
         *out = 0;
         ic->clmt = tbl;
+        ic->clmt_step = 0;
+        ic->clmt_cnt = 0;
         return 0;
+    }
+
+    /* Fragmented large file (>510 extents): fall back to a 512-entry
+     * checkpoint table in the same buffer so random seeks stay fast. */
+    {
+        uint32_t clus_bytes = (uint32_t)f->sec_per_clus * 512U;
+        uint32_t total_clus = clus_bytes ? ((ic->size + clus_bytes - 1U) / clus_bytes) : 0U;
+        uint32_t max_ck = 512U;
+        uint32_t step = (total_clus / max_ck) + 1U;
+        uint32_t pos = 0, cnt = 0, rem = 0;
+
+        cl = ic->first_clus;
+        while (cl >= 2 && cl < 0x0FFFFFF8U && cnt < max_ck) {
+            if (rem == 0) {
+                tbl[cnt++] = cl;
+                rem = step;
+            }
+            rem--;
+            pos++;
+            cl = fat_next_clus(f, cl);
+        }
+        (void)pos;
+        if (cnt > 0) {
+            ic->clmt = tbl;
+            ic->clmt_step = step;
+            ic->clmt_cnt = cnt;
+            return 0;
+        }
     }
     kfree(tbl);
     return -1;
@@ -280,9 +335,20 @@ static uint32_t fat_file_clus(fat_state_t *f, fat_icache_t *ic, uint32_t skip_cl
 {
     uint32_t clus;
     if (ic->clmt) {
-        clus = fat_clmt_clus(ic, skip_clus);
-        if (clus >= 2)
+        if (ic->clmt_step == 0) {
+            clus = fat_clmt_clus(ic, skip_clus);
+            if (clus >= 2)
+                return clus;
+        } else if (ic->clmt_cnt > 0) {
+            uint32_t ck = skip_clus / ic->clmt_step;
+            if (ck >= ic->clmt_cnt)
+                ck = ic->clmt_cnt - 1U;
+            clus = ic->clmt[ck];
+            skip_clus -= ck * ic->clmt_step;
+            while (skip_clus-- && clus >= 2 && clus < 0x0FFFFFF8U)
+                clus = fat_next_clus(f, clus);
             return clus;
+        }
     }
     clus = ic->first_clus;
     while (skip_clus-- && clus >= 2 && clus < 0x0FFFFFF8U)
@@ -595,6 +661,7 @@ static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
     for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++)
         icache_drop_clmt(&g_icache[i]);
     kmemset(g_icache, 0, sizeof(g_icache));
+    fat_cache_invalidate();
 
     /* Try sector 0 directly (superfloppy / partition) */
     if (try_parse_bpb(dev, 0, &tmp)) {
@@ -866,6 +933,7 @@ static void put_le32(uint8_t *p, uint32_t v)
 
 static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val)
 {
+    fat_cache_invalidate();
     for (uint8_t n = 0; n < f->num_fats; n++) {
         uint32_t fat_lba = f->fat_lba + n * f->fat_secs;
         if (f->is_fat12) {

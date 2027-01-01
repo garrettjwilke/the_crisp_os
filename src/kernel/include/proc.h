@@ -55,6 +55,14 @@ typedef struct {
     int16_t obj;
 } proc_fd_t;
 
+#ifdef __mc68020__
+typedef struct {
+    uint8_t  frame[216];   /* MC68881/68882 fsave state frame (byte 0 == 0 -> NULL) */
+    uint8_t  regs[96];     /* fp0..fp7 (8 x 96-bit extended) */
+    uint32_t ctrl[3];      /* fpcr, fpsr, fpiar */
+} proc_fpu_ctx_t;
+#endif
+
 typedef struct proc {
     uint16_t     pid;
     uint16_t     ppid;
@@ -84,6 +92,9 @@ typedef struct proc {
     uint16_t     sig_pending;
     uint8_t      wake_pending; /* set if proc_wake raced with sleep entry */
     uint8_t      pad_wake;
+#ifdef __mc68020__
+    proc_fpu_ctx_t fpu __attribute__((aligned(4)));
+#endif
 } proc_t;
 
 void    proc_init(void);

@@ -1,0 +1,25 @@
+--- a/wiki.c
++++ b/wiki.c
+@@ -254,14 +254,20 @@
+ 	n = p->meta.n_entries;
+ 	if (n < 64)
+ 		return;
+-	count = (n < (uint32_t)WIKI_SKIP_MAX) ? (int)n : WIKI_SKIP_MAX;
++	/* Cap at 32 skip probes so first search on a 17M-entry corpus does
++	 * 64 random reads instead of 512, while still cutting 5 binary steps. */
++	count = (n < 32U) ? (int)n : 32;
++	if (count > WIKI_SKIP_MAX)
++		count = WIKI_SKIP_MAX;
+ 	p->skip = (struct wiki_skip_entry *)malloc((size_t)count * sizeof(struct wiki_skip_entry));
+ 	if (!p->skip)
+ 		return;
+ 	for (i = 0; i < count; i++) {
+ 		struct wiki_idx e;
+ 		char tbuf[WIKI_SKIP_KEY + 1];
+-		int idx = (int)(((uint32_t)i * n) / (uint32_t)count);
++		uint32_t q = n / (uint32_t)count;
++		uint32_t r = n % (uint32_t)count;
++		int idx = (int)((uint32_t)i * q + ((uint32_t)i * r) / (uint32_t)count);
+ 		int klen;
+ 		if (wiki_read_entry(p, idx, &e) != 0)
+ 			break;

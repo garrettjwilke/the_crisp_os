@@ -88,12 +88,34 @@ static void bench_ui(void)
     ui_shutdown();
 }
 
+static void bench_fpu(void)
+{
+    uint32_t t0 = get_ticks();
+    volatile double a = 1.0001;
+    volatile double b = 0.9999;
+    double acc = 1.0;
+    for (int i = 0; i < 4000; i++) {
+        acc = (acc * a) + 0.25;
+        acc = (acc * b) - 0.25;
+    }
+    /* (acc * 1.0001 + 0.25) * 0.9999 - 0.25 = acc*(1-1e-8) - 2.5e-5;
+     * after 4000 steps starting at 1.0, exact result is ~0.899962. */
+    int ok = (acc > 0.8998 && acc < 0.9001);
+    printf("  FPU 4k loop:     %u ticks (acc=%d.%04d %s)\n",
+           get_ticks() - t0, (int)acc, (int)((acc - (int)acc) * 10000.0),
+           ok ? "OK" : "CORRUPT");
+}
+
 int main(int argc, char **argv)
 {
     printf("the crisp 68k benchmark (pid=%d)...\n", getpid());
 
     if (argc > 1 && strcmp(argv[1], "--ui") == 0) {
         bench_ui();
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "--fpu") == 0) {
+        bench_fpu();
         return 0;
     }
 
@@ -129,6 +151,11 @@ int main(int argc, char **argv)
         for (int i = 0; i < 16; i++)
             memcpy(b, a, 32768U);
         printf("  memcpy 16x32KB:  %u ticks\n", get_ticks() - ts);
+
+        ts = get_ticks();
+        for (int i = 0; i < 16; i++)
+            memcpy(b + 2, a + 2, 32760U);
+        printf("  memcpy+2 16x32K: %u ticks\n", get_ticks() - ts);
 
         ts = get_ticks();
         for (int i = 0; i < 16; i++)

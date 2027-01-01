@@ -462,17 +462,35 @@ fillr_set_row:
 fillr_set_mid:
 	move.l	%a3,%d0
 	beq.s	fillr_set_tail
+#ifdef __mc68020__
+	cmpi.w	#4,%d0
+	bcs.s	fillr_set_rem
+	move.l	%a0,%d1
+	andi.w	#3,%d1
+	beq.s	fillr_set_even
+	neg.w	%d1
+	addq.w	#4,%d1
+	sub.w	%d1,%d0
+	subq.w	#1,%d1
+fillr_set_a4:
+	move.b	%d6,(%a0)+
+	dbra	%d1,fillr_set_a4
+#else
 	move.l	%a0,%d1
 	btst	#0,%d1
 	beq.s	fillr_set_even
 	move.b	%d6,(%a0)+
 	subq.w	#1,%d0
 	beq.s	fillr_set_tail
+#endif
 fillr_set_even:
 	move.w	%d0,%d1
 	lsr.w	#2,%d1
 	beq.s	fillr_set_rem
 	subq.w	#1,%d1
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 fillr_set_l:
 	move.l	%d6,(%a0)+
 	dbra	%d1,fillr_set_l
@@ -504,17 +522,35 @@ fillr_clr_row:
 fillr_clr_mid:
 	move.l	%a3,%d0
 	beq.s	fillr_clr_tail
+#ifdef __mc68020__
+	cmpi.w	#4,%d0
+	bcs.s	fillr_clr_rem
+	move.l	%a0,%d1
+	andi.w	#3,%d1
+	beq.s	fillr_clr_even
+	neg.w	%d1
+	addq.w	#4,%d1
+	sub.w	%d1,%d0
+	subq.w	#1,%d1
+fillr_clr_a4:
+	move.b	%d6,(%a0)+
+	dbra	%d1,fillr_clr_a4
+#else
 	move.l	%a0,%d1
 	btst	#0,%d1
 	beq.s	fillr_clr_even
 	move.b	%d6,(%a0)+
 	subq.w	#1,%d0
 	beq.s	fillr_clr_tail
+#endif
 fillr_clr_even:
 	move.w	%d0,%d1
 	lsr.w	#2,%d1
 	beq.s	fillr_clr_rem
 	subq.w	#1,%d1
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 fillr_clr_l:
 	move.l	%d6,(%a0)+
 	dbra	%d1,fillr_clr_l
@@ -566,6 +602,75 @@ fb_blit_glyph16_asm:
 	lsl.l	%d0,%d2
 	lsr.l	%d4,%d2			| d2 = pixel mask
 
+#ifdef __mc68020__
+	subq.w	#1,%d6
+	tst.l	%d3
+	bne.s	blit16_opaq_prep020
+
+	.balignw	4, 0x4E71
+blit16_trans020:
+	moveq	#0,%d0
+	move.w	(%a1)+,%d0
+	swap	%d0
+	lsr.l	%d4,%d0
+	and.l	%d2,%d0
+	move.l	%d0,%d1
+	swap	%d1
+	or.w	%d1,(%a0)
+	lsr.w	#8,%d0
+	or.b	%d0,2(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit16_trans020
+	bra.s	blit16_done
+
+blit16_opaq_prep020:
+	move.l	%d2,%d5
+	not.l	%d5			| d5 = keep mask (bytes 0..1 in high word, byte 2 in bits 15..8)
+	move.l	%d5,%d0
+	lsr.w	#8,%d0			| d0.b = keep byte 2
+	swap	%d5			| d5.w = keep bytes 0..1
+	cmpi.l	#1,%d3
+	beq.s	blit16_inv_prep020
+	move.b	%d0,%d3			| d3.b = keep byte 2
+
+	.balignw	4, 0x4E71
+blit16_opaq020:
+	moveq	#0,%d0
+	move.w	(%a1)+,%d0
+	swap	%d0
+	lsr.l	%d4,%d0
+	and.l	%d2,%d0
+	move.l	%d0,%d1
+	swap	%d1
+	and.w	%d5,(%a0)
+	or.w	%d1,(%a0)
+	lsr.w	#8,%d0
+	and.b	%d3,2(%a0)
+	or.b	%d0,2(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit16_opaq020
+	bra.s	blit16_done
+
+blit16_inv_prep020:
+	move.b	%d0,%d3			| d3.b = keep byte 2
+	.balignw	4, 0x4E71
+blit16_inv020:
+	moveq	#0,%d0
+	move.w	(%a1)+,%d0
+	swap	%d0
+	lsr.l	%d4,%d0
+	not.l	%d0
+	and.l	%d2,%d0
+	move.l	%d0,%d1
+	swap	%d1
+	and.w	%d5,(%a0)
+	or.w	%d1,(%a0)
+	lsr.w	#8,%d0
+	and.b	%d3,2(%a0)
+	or.b	%d0,2(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit16_inv020
+#else
 blit16_row:
 	moveq	#0,%d0
 	move.w	(%a1)+,%d0
@@ -634,6 +739,7 @@ blit16_next:
 	adda.l	%d7,%a0
 	subq.l	#1,%d6
 	bne	blit16_row
+#endif
 blit16_done:
 	movem.l	(%sp)+,%d2-%d7
 	rts
@@ -696,6 +802,34 @@ g6_two_byte:
 	move.w	#0xFC00,%d2
 	lsr.w	%d4,%d2
 	not.w	%d2
+#ifdef __mc68020__
+	moveq	#11,%d1
+	tst.l	%d5
+	bne.s	g6_2b_inv
+	.balignw	4, 0x4E71
+g6_2b_norm:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,(%a0)
+	or.w	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_norm
+	bra.s	g6_done
+	.balignw	4, 0x4E71
+g6_2b_inv:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	not.b	%d0
+	andi.b	#0xFC,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,(%a0)
+	or.w	%d0,(%a0)
+	adda.l	%d6,%a0
+	dbra	%d1,g6_2b_inv
+#else
 	move.b	%d2,%d3			| d3.b = keep_lo
 	lsr.w	#8,%d2			| d2.b = keep_hi
 	moveq	#11,%d1
@@ -728,6 +862,7 @@ g6_2b_inv:
 	or.b	%d0,(%a0)
 	adda.l	%d6,%a0
 	dbra	%d1,g6_2b_inv
+#endif
 
 g6_done:
 	movem.l	(%sp)+,%d2-%d6
@@ -800,6 +935,54 @@ fb_blit_glyph8_shifted_asm:
 	tst.l	%d3
 	bne.s	bg8s_opaq_prep
 
+#ifdef __mc68020__
+	| Transparent (OR ink bits) — 68020 single unaligned 16-bit RMW
+	.balignw	4, 0x4E71
+bg8s_trans:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,%d0
+	or.w	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_trans
+	bra.s	bg8s_done
+
+bg8s_opaq_prep:
+	move.w	%d2,%d5
+	not.w	%d5			| d5.w = keep mask
+	cmpi.l	#1,%d3
+	beq.s	bg8s_inv
+
+	| Opaque (mode 2)
+	.balignw	4, 0x4E71
+bg8s_opaq:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	and.w	%d2,%d0
+	and.w	%d5,(%a0)
+	or.w	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_opaq
+	bra.s	bg8s_done
+
+	| Inverted opaque (mode 1)
+	.balignw	4, 0x4E71
+bg8s_inv:
+	moveq	#0,%d0
+	move.b	(%a1)+,%d0
+	lsl.w	#8,%d0
+	lsr.w	%d4,%d0
+	not.w	%d0
+	and.w	%d2,%d0
+	and.w	%d5,(%a0)
+	or.w	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,bg8s_inv
+#else
 	| Transparent (OR ink bits)
 bg8s_trans:
 	moveq	#0,%d0
@@ -855,6 +1038,7 @@ bg8s_inv:
 	or.b	%d0,(%a0)
 	adda.l	%d7,%a0
 	dbra	%d6,bg8s_inv
+#endif
 
 bg8s_done:
 	movem.l	(%sp)+,%d2-%d7
@@ -887,6 +1071,49 @@ fb_blit_glyph32_asm:
 	lsl.l	%d0,%d2
 	lsr.l	%d4,%d2			| d2 = pixel mask
 
+#ifdef __mc68020__
+	subq.w	#1,%d6
+	tst.l	%d3
+	bne.s	blit32_opaq_prep020
+
+	.balignw	4, 0x4E71
+blit32_trans020:
+	move.l	(%a1)+,%d0
+	lsr.l	%d4,%d0
+	and.l	%d2,%d0
+	or.l	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit32_trans020
+	bra.s	blit32_done
+
+blit32_opaq_prep020:
+	move.l	%d2,%d5
+	not.l	%d5			| d5 = keep mask
+	cmpi.l	#1,%d3
+	beq.s	blit32_inv020
+
+	.balignw	4, 0x4E71
+blit32_opaq020:
+	move.l	(%a1)+,%d0
+	lsr.l	%d4,%d0
+	and.l	%d2,%d0
+	and.l	%d5,(%a0)
+	or.l	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit32_opaq020
+	bra.s	blit32_done
+
+	.balignw	4, 0x4E71
+blit32_inv020:
+	move.l	(%a1)+,%d0
+	lsr.l	%d4,%d0
+	not.l	%d0
+	and.l	%d2,%d0
+	and.l	%d5,(%a0)
+	or.l	%d0,(%a0)
+	adda.l	%d7,%a0
+	dbra	%d6,blit32_inv020
+#else
 blit32_row:
 	move.l	(%a1)+,%d0
 	lsr.l	%d4,%d0			| d0 = shifted glyph
@@ -945,6 +1172,7 @@ blit32_next:
 	adda.l	%d7,%a0
 	subq.l	#1,%d6
 	bne	blit32_row
+#endif
 blit32_done:
 	movem.l	(%sp)+,%d2-%d7
 	rts
@@ -1471,12 +1699,27 @@ fcpy_no_head:
 fcpy_mid_go:
 	tst.l	%d2
 	ble.s	fcpy_do_tail
+#ifdef __mc68020__
+	cmpi.l	#4,%d2
+	bcs.s	fcpy_mid_rem
+	move.l	%a0,%d0
+	andi.l	#3,%d0
+	beq.s	fcpy_mid_even
+	neg.l	%d0
+	addq.l	#4,%d0
+	sub.l	%d0,%d2
+	subq.w	#1,%d0
+fcpy_mid_a4:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d0,fcpy_mid_a4
+#else
 	move.l	%a0,%d0
 	btst	#0,%d0
 	beq.s	fcpy_mid_even
 	move.b	(%a1)+,(%a0)+
 	subq.l	#1,%d2
 	beq.s	fcpy_do_tail
+#endif
 fcpy_mid_even:
 	move.l	%d2,%d0
 	lsr.l	#2,%d0			| total aligned longwords
@@ -1485,6 +1728,9 @@ fcpy_mid_even:
 	lsr.l	#2,%d1			| groups of four longwords (16 bytes)
 	beq.s	fcpy_mid_rem_longs
 	subq.w	#1,%d1
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 fcpy_mid_16:
 	move.l	(%a1)+,(%a0)+
 	move.l	(%a1)+,(%a0)+

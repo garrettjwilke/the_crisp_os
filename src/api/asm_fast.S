@@ -20,6 +20,17 @@ crisp_crc32_ieee:
 	swap	%d4			| high 16 bits of count
 	subq.w	#1,%d1
 	bcs.s	crc_hi_dec
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+crc_loop:
+	move.b	(%a1)+,%d3
+	eor.b	%d0,%d3
+	lsr.l	#8,%d0
+	move.l	(%a0,%d3.w*4),%d2
+	eor.l	%d2,%d0
+	moveq	#0,%d3
+	dbra	%d1,crc_loop
+#else
 crc_loop:
 	move.b	(%a1)+,%d3
 	eor.b	%d0,%d3
@@ -30,6 +41,7 @@ crc_loop:
 	eor.l	%d2,%d0
 	moveq	#0,%d3
 	dbra	%d1,crc_loop
+#endif
 crc_hi_dec:
 	subq.w	#1,%d4
 	bcc.s	crc_loop

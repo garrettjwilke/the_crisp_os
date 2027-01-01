@@ -92,7 +92,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('elf')
     ap.add_argument('out')
-    ap.add_argument('--stack', type=int, default=8192)
+    ap.add_argument('--stack', type=int, default=16384)
     ap.add_argument('--flags', type=int, default=0)
     a = ap.parse_args()
     convert(a.elf, a.out, stack_size=a.stack, flags=a.flags)

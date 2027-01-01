@@ -1855,9 +1855,10 @@ int main(int argc, char **argv)
 				int16_t old_sel = g_hits.selected;
 				if (ui_w_list_event(&g_lay.body_r, &g_hits, &ev)) {
 					if (ev.type == UI_EV_DOUBLE_CLICK &&
-					    g_hits.selected >= 0 && g_hits.selected < g_nhits)
+					    g_hits.selected >= 0 && g_hits.selected < g_nhits) {
 						load_entry(g_hit_entry[g_hits.selected], 1);
-					else if (g_hits.selected != old_sel)
+						request_redraw();
+					} else if (g_hits.selected != old_sel)
 						request_redraw();
 				} else if (ev.type == UI_EV_KEY &&
 					   (ev.key == UI_KEY_UP || ev.key == UI_KEY_DOWN)) {

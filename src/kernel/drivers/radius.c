@@ -169,6 +169,12 @@ void radius_init(void)
     }
 
     g_has_fpu = probe_fpu();
+    if (g_has_fpu) {
+        /* Reset FPU to clean NULL state frame after probe_fpu() touched fp0. */
+        static const uint32_t fpu_null_frame = 0;
+        register const uint32_t *fp __asm__("a0") = &fpu_null_frame;
+        __asm__ __volatile__(".short 0xF350" : : "a"(fp) : "memory");
+    }
 
     /* Enable 32 KB external SRAM cache (if Radius board present) + 68020 I-cache */
     if (g_radius_present)
@@ -216,7 +222,7 @@ void radius_cache_resume(uint32_t state)
     if (!(state & 0x200U))
         return;
     if (state & 0x100U)
-        MMIO8(RADIUS_CACHE_REG) = 0xFF;
+        radius_sram_enable_prime();
     cacr_write((state & 0xFFU) | M68020_CACR_C);
 }
 

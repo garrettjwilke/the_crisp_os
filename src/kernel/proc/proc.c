@@ -83,6 +83,35 @@ static proc_t *pick_next(void)
     return NULL;
 }
 
+#ifdef __mc68020__
+/* Lazy MC68881 FPU context switch: integer-only processes only pay a 4-byte
+ * NULL fsave/frestore; processes that actually use FP get full register +
+ * internal pipeline state preservation across preemptive switches. */
+static void proc_fpu_switch(proc_t *prev, proc_t *next)
+{
+    if (!radius_has_fpu() || prev == next)
+        return;
+
+    __asm__ __volatile__("fsave (%0)" : : "a"(prev->fpu.frame) : "memory");
+    if (prev->fpu.frame[0] != 0) {
+        __asm__ __volatile__(
+            "fmovem.x %%fp0-%%fp7,(%0)\n\t"
+            "fmovem.l %%fpcr/%%fpsr/%%fpiar,(%1)"
+            : : "a"(prev->fpu.regs), "a"(prev->fpu.ctrl) : "memory"
+        );
+    }
+
+    if (next->fpu.frame[0] != 0) {
+        __asm__ __volatile__(
+            "fmovem.l (%0),%%fpcr/%%fpsr/%%fpiar\n\t"
+            "fmovem.x (%1),%%fp0-%%fp7"
+            : : "a"(next->fpu.ctrl), "a"(next->fpu.regs) : "memory"
+        );
+    }
+    __asm__ __volatile__("frestore (%0)" : : "a"(next->fpu.frame) : "memory");
+}
+#endif
+
 /* Called from vectors.S (TRAP #2) with full d0-d7/a0-a6 + CPU exception frame on cur_sp */
 uint32_t *proc_yield_sched(uint32_t *cur_sp)
 {
@@ -102,6 +131,9 @@ uint32_t *proc_yield_sched(uint32_t *cur_sp)
     next->state = PROC_RUNNING;
     next->quantum = PROC_QUANTUM;
     g_current = next;
+#ifdef __mc68020__
+    proc_fpu_switch(prev, next);
+#endif
     /* Detached exits stay zombies until reaped. Do that here so their
      * image/stack/heap return immediately, without waiting for the next spawn. */
     proc_reap_zombies();
@@ -375,8 +407,9 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
     }
 
     uint32_t img_size = hdr.text_size + hdr.data_size + hdr.bss_size;
-    uint32_t stack_sz = (hdr.stack_size >= 2048U && hdr.stack_size <= 65536U)
-                      ? hdr.stack_size : 8192U;
+    uint32_t stack_sz = (hdr.stack_size >= 2048U && hdr.stack_size <= 131072U)
+                      ? hdr.stack_size : 16384U;
+    stack_sz = (stack_sz + 3U) & ~3U;
 
     proc_t *slot = NULL;
     for (int i = 1; i < PROC_MAX; i++) {

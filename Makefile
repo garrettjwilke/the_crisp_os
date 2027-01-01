@@ -515,7 +515,7 @@ $(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/bin/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota crisp-settings,$*),32768,$(if $(filter crisp-desktop crisp-files crisp-setup crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),16384,8192))
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota crisp-settings crisp-desktop crisp-files crisp-setup crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),32768,16384)
 
 # ---- Optional / Apps Disk binaries (src/apps/<name>/ -> HD10:/apps/bin) ----
 
@@ -544,7 +544,7 @@ $(OBJROOT)/apps_bin/crisp-book: src/apps/crisp-book/main.c src/apps/crisp-book/h
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-book/crisp-book.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-book/crisp-book.elf $@ --flags 1 --stack 16384
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-book/crisp-book.elf $@ --flags 1 --stack 32768
 
 NUGWIKI_CORE := \
 	ports/nugwiki/src/wiki.c \
@@ -579,7 +579,7 @@ $(OBJROOT)/apps_bin/crisp-wiki: src/apps/crisp-wiki/main.c src/apps/crisp-wiki/h
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf $@ --flags 1 --stack 16384
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-wiki/crisp-wiki.elf $@ --flags 1 --stack 32768
 
 nugwiki-data:
 	@test -f ports/nugwiki/scripts/setup-data.sh || { echo "ports/nugwiki submodule missing"; exit 1; }
@@ -627,7 +627,7 @@ $(OBJROOT)/apps_bin/crisp-browser: $(wildcard src/apps/crisp-browser/*.c) $(wild
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 16384
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/crisp-browser/crisp-browser.elf $@ --flags 1 --stack 32768
 
 $(OBJROOT)/apps_bin/crisp-ssh: $(wildcard src/apps/crisp-ssh/*.c) $(wildcard src/apps/crisp-ssh/*.h) $(wildcard src/api/include/*.h) $(GEN_HEADERS) $(OBJROOT)/src/api/crt0.o $(LIBCRISP) src/api/app.ld scripts/elf2crisp.py
 	@mkdir -p $(OBJROOT)/apps_bin $(OBJROOT)/src/apps/crisp-ssh
@@ -661,7 +661,7 @@ $(OBJROOT)/apps_bin/%: src/apps/%/main.c $$(wildcard src/apps/$$*/*.c) $$(wildca
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/apps/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-share crisp-disk make,$*),16384,8192)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/apps/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_APPS)),1,0) --stack $(if $(filter crisp-share crisp-disk make,$*),32768,16384)
 
 # ---- Third-party ports (ports/<name>/ -> HD10:/apps/bin) ----
 
@@ -725,7 +725,7 @@ $(OBJROOT)/apps_bin/%: ports/%/port.mk ports/%/help.md $(OBJROOT)/src/api/crt0.o
 	$(LD) -q --gc-sections --no-warn-rwx-segments -T src/api/app.ld \
 		$(OBJROOT)/src/api/crt0.o $$objs $(LIBCRISP) $(LIBGCC) \
 		-o $(OBJROOT)/ports/$*/$*.elf
-	python3 scripts/elf2crisp.py $(OBJROOT)/ports/$*/$*.elf $@ --flags 0 --stack 16384
+	python3 scripts/elf2crisp.py $(OBJROOT)/ports/$*/$*.elf $@ --flags 0 --stack 32768
 
 # ---- Unified Base OS Disk Images (HD00: 4 MB rootfs, 68000 + 68020) ----
 

@@ -27,10 +27,23 @@ kmemcpy:
 	bne	kmc_bytes		| 68000 mixed alignment: byte copy
 #endif
 
+#ifdef __mc68020__
+	move.l	%a0,%d1
+	andi.l	#3,%d1
+	beq.s	kmc_even
+	neg.l	%d1
+	addq.l	#4,%d1			| 1..3 bytes to reach 4-byte SRAM boundary
+	sub.l	%d1,%d0
+	subq.w	#1,%d1
+kmc_align4:
+	move.b	(%a1)+,(%a0)+
+	dbra	%d1,kmc_align4
+#else
 	btst	#0,3(%sp)		| dst odd? (low byte of big-endian dst)
 	beq.s	kmc_even
 	move.b	(%a1)+,(%a0)+
 	subq.l	#1,%d0
+#endif
 
 kmc_even:
 	cmpi.l	#32,%d0
@@ -39,6 +52,9 @@ kmc_even:
 	movem.l	%d2-%d7/%a2-%a3,-(%sp)
 	move.l	%d0,%d1
 	lsr.l	#5,%d1			| 32-byte chunks
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 kmc_32:
 	movem.l	(%a1)+,%d2-%d7/%a2-%a3
 	movem.l	%d2-%d7/%a2-%a3,(%a0)
@@ -86,10 +102,22 @@ kmemset:
 	move.l	%d2,-(%sp)
 	andi.l	#0xFF,%d1
 	move.l	%a0,%d2
+#ifdef __mc68020__
+	andi.l	#3,%d2
+	beq.s	kms_even
+	neg.l	%d2
+	addq.l	#4,%d2
+	sub.l	%d2,%d0
+	subq.w	#1,%d2
+kms_align4:
+	move.b	%d1,(%a0)+
+	dbra	%d2,kms_align4
+#else
 	btst	#0,%d2
 	beq.s	kms_even
 	move.b	%d1,(%a0)+
 	subq.l	#1,%d0
+#endif
 
 kms_even:
 	move.l	%d1,%d2
@@ -114,6 +142,9 @@ kms_even:
 
 	move.l	%d0,%d1
 	lsr.l	#5,%d1
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 kms_32:
 	movem.l	%d2-%d7/%a2-%a3,(%a0)
 	lea	32(%a0),%a0
@@ -179,16 +210,30 @@ kmemmove:
 	bne.s	kmm_back_bytes
 #endif
 
+#ifdef __mc68020__
+	move.l	%a0,%d1
+	andi.l	#3,%d1
+	beq.s	kmm_back_even
+	sub.l	%d1,%d0
+	subq.w	#1,%d1
+kmm_back_align4:
+	move.b	-(%a1),-(%a0)
+	dbra	%d1,kmm_back_align4
+#else
 	move.l	%a0,%d1
 	btst	#0,%d1
 	beq.s	kmm_back_even
 	move.b	-(%a1),-(%a0)
 	subq.l	#1,%d0
+#endif
 
 kmm_back_even:
 	move.l	%d0,%d1
 	lsr.l	#2,%d1
 	beq.s	kmm_back_tail
+#ifdef __mc68020__
+	.balignw	4, 0x4E71
+#endif
 kmm_back_4:
 	move.l	-(%a1),-(%a0)
 	subq.l	#1,%d1
