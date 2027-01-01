@@ -12,6 +12,7 @@ mkdir -p "${STAGE}/crisp-proxy"
 echo "Building crisp-proxy for linux/${ARCH}..."
 (cd "${ROOT}/src" && CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="-s -w" -o "${STAGE}/crisp-proxy/crisp-proxy" .)
 cp "${ROOT}/src/install.sh" "${ROOT}/src/uninstall.sh" "${STAGE}/crisp-proxy/"
+cp "${ROOT}/src/SERVER-README.md" "${STAGE}/crisp-proxy/readme.md"
 chmod +x "${STAGE}/crisp-proxy/crisp-proxy" "${STAGE}/crisp-proxy/install.sh" "${STAGE}/crisp-proxy/uninstall.sh"
 
 tar -czf "${TARBALL}" -C "${STAGE}" crisp-proxy

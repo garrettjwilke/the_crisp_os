@@ -26,11 +26,14 @@ type Config struct {
 	MaxUpstreamMB  int
 	Timeout        time.Duration
 	AllowCIDRs     []*net.IPNet
-	APIKey         string
-	BraveAPIKey    string
-	InsecureNoAuth bool
-	AllowPrivate   bool
-	Discover       bool
+	APIKey           string
+	BraveAPIKey      string
+	GoogleAPIKey     string
+	GoogleCX         string
+	GoogleDailyLimit int
+	InsecureNoAuth   bool
+	AllowPrivate     bool
+	Discover         bool
 }
 
 type ClientPref struct {
@@ -44,6 +47,10 @@ type ProxyServer struct {
 
 	prefMu sync.RWMutex
 	prefs  map[string]ClientPref
+
+	googleMu    sync.Mutex
+	googleDay   string
+	googleCount int
 }
 
 func NewProxyServer(cfg Config) *ProxyServer {
@@ -493,6 +500,9 @@ func main() {
 	flag.StringVar(&allowIPRaw, "allow-ip", "", "Comma-separated allowed client IPs/CIDRs (e.g. 127.0.0.1/32,192.168.0.0/16)")
 	flag.StringVar(&cfg.APIKey, "key", "", "Shared secret required in X-Crisp-Key header (or CRISP_PROXY_KEY env)")
 	flag.StringVar(&cfg.BraveAPIKey, "brave-api-key", "", "Optional Brave Search API key (or BRAVE_API_KEY env) for full modern web search")
+	flag.StringVar(&cfg.GoogleAPIKey, "google-api-key", "", "Optional Google Custom Search API key (or GOOGLE_SEARCH_KEY env)")
+	flag.StringVar(&cfg.GoogleCX, "google-cx", "", "Optional Google Programmable Search Engine ID (or GOOGLE_SEARCH_CX env)")
+	flag.IntVar(&cfg.GoogleDailyLimit, "google-daily-limit", 95, "Max Google Custom Search API calls per UTC day (0 = unlimited)")
 	flag.BoolVar(&cfg.InsecureNoAuth, "insecure-no-auth", false, "Disable access control (local testing only)")
 	flag.BoolVar(&cfg.AllowPrivate, "allow-private", false, "Allow proxying private/LAN upstream URLs")
 	flag.BoolVar(&cfg.Discover, "discover", false, "Respond to LAN UDP discovery pings (used by run-local.sh)")
@@ -503,6 +513,12 @@ func main() {
 	}
 	if cfg.BraveAPIKey == "" {
 		cfg.BraveAPIKey = strings.TrimSpace(os.Getenv("BRAVE_API_KEY"))
+	}
+	if cfg.GoogleAPIKey == "" {
+		cfg.GoogleAPIKey = strings.TrimSpace(os.Getenv("GOOGLE_SEARCH_KEY"))
+	}
+	if cfg.GoogleCX == "" {
+		cfg.GoogleCX = strings.TrimSpace(os.Getenv("GOOGLE_SEARCH_CX"))
 	}
 	if allowIPRaw == "" {
 		allowIPRaw = strings.TrimSpace(os.Getenv("CRISP_PROXY_ALLOW_IP"))

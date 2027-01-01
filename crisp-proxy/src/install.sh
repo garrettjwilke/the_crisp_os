@@ -12,7 +12,7 @@ RUN_GROUP="$(id -gn "${RUN_USER}")"
 
 BIN_FILE="${DIR}/crisp-proxy"
 ENV_FILE="${DIR}/crisp-proxy.env"
-INFO_FILE="${DIR}/info.txt"
+INFO_FILE="${DIR}/proxy-login-info.txt"
 SERVICE_FILE="/etc/systemd/system/crisp-proxy.service"
 
 if [ ! -f "${BIN_FILE}" ]; then
@@ -43,15 +43,33 @@ else
         KEY="$(LC_ALL=C tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' < /dev/urandom | head -c 8)"
         set -o pipefail
     fi
-    echo "==> Writing key to ${ENV_FILE}..."
+
+    GOOGLE_KEY=""
+    GOOGLE_CX=""
+    echo ""
+    read -r -p "Set up Google Custom Search API? [y/N]: " WANT_GOOGLE || WANT_GOOGLE="n"
+    if [ "${WANT_GOOGLE}" = "y" ] || [ "${WANT_GOOGLE}" = "Y" ]; then
+        read -r -p "Google API Key (GOOGLE_SEARCH_KEY): " GOOGLE_KEY || GOOGLE_KEY=""
+        read -r -p "Search Engine ID (GOOGLE_SEARCH_CX): " GOOGLE_CX || GOOGLE_CX=""
+    fi
+
+    echo "==> Writing config to ${ENV_FILE}..."
     umask 077
-    cat > "${ENV_FILE}" <<EOF
-CRISP_PROXY_KEY=${KEY}
-# Optional: restrict to your home IP/CIDR:
-# CRISP_PROXY_ALLOW_IP=1.2.3.4/32
-# Optional: enable full modern web search via Brave Search API:
-# BRAVE_API_KEY=
-EOF
+    {
+        echo "CRISP_PROXY_KEY=${KEY}"
+        echo "# Optional: restrict to your home IP/CIDR:"
+        echo "# CRISP_PROXY_ALLOW_IP=1.2.3.4/32"
+        echo "# Optional: Google Custom Search API:"
+        if [ -n "${GOOGLE_KEY}" ] && [ -n "${GOOGLE_CX}" ]; then
+            echo "GOOGLE_SEARCH_KEY=${GOOGLE_KEY}"
+            echo "GOOGLE_SEARCH_CX=${GOOGLE_CX}"
+        else
+            echo "# GOOGLE_SEARCH_KEY="
+            echo "# GOOGLE_SEARCH_CX="
+        fi
+        echo "# Optional: enable full modern web search via Brave Search API:"
+        echo "# BRAVE_API_KEY="
+    } > "${ENV_FILE}"
     chown "${RUN_USER}:${RUN_GROUP}" "${ENV_FILE}"
     chmod 600 "${ENV_FILE}"
 fi
@@ -93,24 +111,21 @@ fi
 
 CUR_KEY="$(grep -E '^CRISP_PROXY_KEY=' "${ENV_FILE}" | head -n 1 | cut -d= -f2-)"
 PUB_IP="$(curl -s -m 2 -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip 2>/dev/null || true)"
-SERVER_ADDR="${PUB_IP:-<your-vm-ip-or-domain>}:8088"
+SERVER_HOST="${PUB_IP:-<your-server-ip-or-domain>}"
 
 cat > "${INFO_FILE}" <<EOF
-Crisp Proxy Connection Info
-===========================
-Server : ${SERVER_ADDR}
-Key    : ${CUR_KEY}
+the crisp proxy - login info
+============================
+Address : ${SERVER_HOST}
+Port    : 8088
+Key     : ${CUR_KEY}
 
-Setup on any Mac running the crisp browser:
-  1. Settings -> Proxy -> Set Crisp Proxy...     -> ${SERVER_ADDR}
-  2. Settings -> Proxy -> Set Crisp Proxy Key... -> ${CUR_KEY}
-  3. Click the Crisp Proxy cloud button in the tab bar.
-
-Useful commands:
-  Status    : sudo systemctl status crisp-proxy
-  Live logs : sudo journalctl -u crisp-proxy -f
-  Restart   : sudo systemctl restart crisp-proxy
-  Uninstall : sudo ${DIR}/uninstall.sh
+Setup in the crisp browser:
+  1. Settings -> Proxy -> Crisp Proxy -> Server
+    - Address: ${SERVER_HOST}
+    - Port: 8088
+    - Key: ${CUR_KEY}
+  2. Click the Crisp Proxy cloud button in the tab bar.
 EOF
 chown "${RUN_USER}:${RUN_GROUP}" "${INFO_FILE}"
 chmod 600 "${INFO_FILE}"
@@ -119,4 +134,4 @@ echo ""
 cat "${INFO_FILE}"
 echo ""
 echo "Saved to ${INFO_FILE}"
-echo "First-time GCE note: open TCP port 8088 in Google Cloud Console -> VPC network -> Firewall."
+echo "Note: make sure incoming TCP port 8088 is open in your server firewall."
