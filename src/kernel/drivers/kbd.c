@@ -1029,6 +1029,7 @@ static int adb_runtime_begin(void)
      * being silently discarded by adb_sr_irq(). */
     sr = irq_save();
     VIA_IER = VIA_INT_SR;
+    g_rep_active = false;
     adb_polled_reset_state();
     adb_paused = 1;
     irq_restore(sr);
