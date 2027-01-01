@@ -127,6 +127,9 @@ void prefs_load(struct nugsurf_prefs *p)
     snprintf(g_br.crisp_proxy_host, sizeof(g_br.crisp_proxy_host), "127.0.0.1");
     g_br.crisp_proxy_port = 8088;
     g_br.crisp_proxy_key[0] = '\0';
+    g_br.crisp_proxy_local = 0;
+    g_br.crisp_proxy_local_host[0] = '\0';
+    g_br.crisp_proxy_local_port = 8088;
     cfg_path("prefs", path, sizeof(path));
     fp = fopen(path, "r");
     if (!fp)
@@ -191,6 +194,8 @@ void prefs_load(struct nugsurf_prefs *p)
                 g_br.crisp_proxy_port = v;
         } else if (strcmp(line, "crisp_proxy_key") == 0) {
             snprintf(g_br.crisp_proxy_key, sizeof(g_br.crisp_proxy_key), "%s", eq);
+        } else if (strcmp(line, "crisp_proxy_local") == 0) {
+            g_br.crisp_proxy_local = v ? 1 : 0;
         }
     }
     fclose(fp);
@@ -231,7 +236,8 @@ int prefs_save(const struct nugsurf_prefs *p)
              "proxy_bypass_local=%d\n"
              "crisp_proxy_host=%s\n"
              "crisp_proxy_port=%d\n"
-             "crisp_proxy_key=%s\n",
+             "crisp_proxy_key=%s\n"
+             "crisp_proxy_local=%d\n",
              p->scroll_lines, p->https_frogfind, p->underline_links,
              p->open_tabs_bg, p->simple_render, p->inline_imgs,
              p->img_placeholders, p->img_max_h, p->restore_tabs,
@@ -243,7 +249,8 @@ int prefs_save(const struct nugsurf_prefs *p)
              g_br.proxy_host, g_br.proxy_port,
              g_br.proxy_bypass_local ? 1 : 0,
              g_br.crisp_proxy_host, g_br.crisp_proxy_port,
-             g_br.crisp_proxy_key);
+             g_br.crisp_proxy_key,
+             g_br.crisp_proxy_local ? 1 : 0);
     return crisp_config_write(path, buf);
 }
 

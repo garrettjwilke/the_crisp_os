@@ -447,6 +447,7 @@ int  ui_choice_picker(const char *title, const char *const *items, int count,
 #define UI_SET_FONT    3
 #define UI_SET_ACTION  4
 #define UI_SET_INFO    5
+#define UI_SET_TEXT    6
 
 typedef struct {
     uint8_t     kind;        /* UI_SET_* */

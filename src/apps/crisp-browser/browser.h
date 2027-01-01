@@ -198,6 +198,9 @@ struct browser_state {
     char crisp_proxy_host[128];
     int  crisp_proxy_port;
     char crisp_proxy_key[64];
+    int  crisp_proxy_local;          /* 0 = Server, 1 = Local auto-discover */
+    char crisp_proxy_local_host[64]; /* runtime discovered LAN/local IP */
+    int  crisp_proxy_local_port;
 
     /* Computed layout */
     struct browser_layout lay;
@@ -253,6 +256,7 @@ void session_save_dialog(void);
 void browser_set_status(const char *msg);
 void browser_apply_proxy(void);
 void browser_toggle_crisp_proxy(void);
+int  browser_discover_crisp_proxy(char *host_out, int host_cap, int *port_out);
 int  browser_is_protoweb(void);
 int  browser_is_crisp_proxy(void);
 void browser_navigate(const char *raw, int push, int use_cache);

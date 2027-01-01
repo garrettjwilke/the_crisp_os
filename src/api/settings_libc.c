@@ -409,7 +409,36 @@ typedef struct {
     ui_sidebar_item_t sb_items[SET_SIDEBAR_MAX];
     ui_scrollbar_t page_sb;
     int page_h;
+    int focus_item;
+    ui_textfield_t focus_tf;
 } set_win_t;
+
+static void set_unfocus_text(set_win_t *sw)
+{
+    sw->focus_item = -1;
+    memset(&sw->focus_tf, 0, sizeof(sw->focus_tf));
+}
+
+static void set_focus_text(set_win_t *sw, int item_idx, const ui_setting_item_t *it)
+{
+    size_t len;
+    if (!it || !it->str_val || it->str_cap <= 1) {
+        set_unfocus_text(sw);
+        return;
+    }
+    sw->focus_item = item_idx;
+    memset(&sw->focus_tf, 0, sizeof(sw->focus_tf));
+    sw->focus_tf.buf = it->str_val;
+    sw->focus_tf.cap = (uint16_t)it->str_cap;
+    len = strlen(it->str_val);
+    if (len >= (size_t)it->str_cap)
+        len = (size_t)it->str_cap - 1;
+    sw->focus_tf.len = (uint16_t)len;
+    sw->focus_tf.cursor = (uint16_t)len;
+    sw->focus_tf.sel = (uint16_t)len;
+    sw->focus_tf.flags = UI_W_FOCUSED;
+    sw->focus_tf.caret_on = 1;
+}
 
 static int set_measure_page_h(const ui_metrics_t *m, const ui_setting_page_t *pg)
 {
@@ -433,6 +462,8 @@ static int set_measure_page_h(const ui_metrics_t *m, const ui_setting_page_t *pg
             y += 22;
         } else if (it->kind == UI_SET_INFO) {
             y += m->font_h + 5;
+        } else if (it->kind == UI_SET_TEXT) {
+            y += 22;
         }
     }
     return y + 4;
@@ -547,6 +578,25 @@ static void set_draw_page(set_win_t *sw, const gfx_rect_t *page)
                      it->str_val ? it->str_val : "");
             gfx_draw_text(page->x, page->y + y, line);
             y += sw->m.font_h + 5;
+        } else if (it->kind == UI_SET_TEXT) {
+            gfx_draw_text(page->x, page->y + y + 3, it->label ? it->label : "");
+            r.x = (int16_t)(page->x + 68);
+            r.y = (int16_t)(page->y + y);
+            r.w = (int16_t)(page->w - 70);
+            r.h = 18;
+            if (sw->focus_item == i && sw->focus_tf.buf == it->str_val) {
+                sw->focus_tf.flags = UI_W_FOCUSED;
+                sw->focus_tf.caret_on = 1;
+                ui_w_textfield_draw(&r, &sw->focus_tf);
+            } else {
+                ui_textfield_t tf;
+                memset(&tf, 0, sizeof(tf));
+                tf.buf = it->str_val;
+                tf.cap = (uint16_t)(it->str_cap > 0 ? it->str_cap : 1);
+                tf.len = (uint16_t)(it->str_val ? strlen(it->str_val) : 0);
+                ui_w_textfield_draw(&r, &tf);
+            }
+            y += 22;
         }
     }
     gfx_pop_clip();
@@ -604,6 +654,47 @@ static void set_redraw_cb(void *ctx)
     if (sw->desc->redraw_parent)
         sw->desc->redraw_parent(sw->desc->ctx);
     set_draw(sw);
+}
+
+static int set_text_item_rect(const set_win_t *sw, const gfx_rect_t *page,
+                              int target_idx, gfx_rect_t *out)
+{
+    const ui_setting_page_t *pg;
+    int i, cur_y = 2 - (int)sw->page_sb.pos;
+
+    if (sw->sb.selected < 0 || sw->sb.selected >= sw->desc->npages)
+        return 0;
+    pg = &sw->desc->pages[sw->sb.selected];
+    if (target_idx < 0 || target_idx >= pg->nitems)
+        return 0;
+
+    for (i = 0; i < pg->nitems; i++) {
+        const ui_setting_item_t *it = &pg->items[i];
+        if (i == target_idx) {
+            if (it->kind != UI_SET_TEXT)
+                return 0;
+            out->x = (int16_t)(page->x + 68);
+            out->y = (int16_t)(page->y + cur_y);
+            out->w = (int16_t)(page->w - 70);
+            out->h = 18;
+            return 1;
+        }
+        if (it->kind == UI_SET_HEADER) {
+            if (i > 0) cur_y += 6;
+            cur_y += sw->m.header_font_h + 5;
+        } else if (it->kind == UI_SET_CHECK) {
+            cur_y += 18;
+        } else if (it->kind == UI_SET_RADIO) {
+            if (it->label && it->label[0])
+                cur_y += sw->m.font_h + 4;
+            cur_y += (int)it->nopts * 16 + 4;
+        } else if (it->kind == UI_SET_FONT || it->kind == UI_SET_ACTION || it->kind == UI_SET_TEXT) {
+            cur_y += 22;
+        } else if (it->kind == UI_SET_INFO) {
+            cur_y += sw->m.font_h + 5;
+        }
+    }
+    return 0;
 }
 
 static int set_hit_page(set_win_t *sw, const gfx_rect_t *page, int x, int y)
@@ -686,7 +777,25 @@ static int set_hit_page(set_win_t *sw, const gfx_rect_t *page, int x, int y)
             cur_y += 22;
         } else if (it->kind == UI_SET_INFO) {
             cur_y += sw->m.font_h + 5;
+        } else if (it->kind == UI_SET_TEXT) {
+            r.x = (int16_t)(page->x + 68);
+            r.y = (int16_t)(page->y + cur_y);
+            r.w = (int16_t)(page->w - 70);
+            r.h = 18;
+            if (gfx_rect_contains(&r, x, y) && it->str_val && it->str_cap > 1) {
+                if (sw->focus_item >= 0 && sw->focus_item != i && sw->desc->on_change)
+                    sw->desc->on_change(sw->desc->ctx);
+                set_focus_text(sw, i, it);
+                return 1;
+            }
+            cur_y += 22;
         }
+    }
+    if (sw->focus_item >= 0) {
+        set_unfocus_text(sw);
+        if (sw->desc->on_change)
+            sw->desc->on_change(sw->desc->ctx);
+        return 1;
     }
     return 0;
 }
@@ -704,6 +813,7 @@ int ui_settings_run(const ui_settings_desc_t *desc)
 
     memset(&sw, 0, sizeof(sw));
     sw.desc = desc;
+    sw.focus_item = -1;
     ui_get_metrics(&sw.m);
 
     n = desc->npages > SET_SIDEBAR_MAX ? SET_SIDEBAR_MAX : desc->npages;
@@ -744,8 +854,11 @@ int ui_settings_run(const ui_settings_desc_t *desc)
     for (;;) {
         if (ui_wait_event_for(sw.win, &ev) <= 0)
             continue;
-        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)sw.win)
+        if (ev.type == UI_EV_CLOSE && ev.win == (uint16_t)sw.win) {
+            if (sw.focus_item >= 0 && desc->on_change)
+                desc->on_change(desc->ctx);
             break;
+        }
         if (ev.type == UI_EV_REDRAW) {
             if (desc->redraw_parent)
                 desc->redraw_parent(desc->ctx);
@@ -759,15 +872,66 @@ int ui_settings_run(const ui_settings_desc_t *desc)
         set_sync_scroll(&sw, &c, &sb_r, &page_r, &psb_r, &done_r);
 
         if (ev.type == UI_EV_KEY) {
+            if (sw.focus_item >= 0 && sw.sb.selected >= 0 &&
+                sw.sb.selected < sw.desc->npages &&
+                sw.focus_item < sw.desc->pages[sw.sb.selected].nitems &&
+                sw.desc->pages[sw.sb.selected].items[sw.focus_item].kind == UI_SET_TEXT) {
+                if (ev.key == UI_KEY_ESC) {
+                    set_unfocus_text(&sw);
+                    ui_win_invalidate(sw.win, &page_r);
+                    continue;
+                }
+                if (ev.key == UI_KEY_ENTER) {
+                    set_unfocus_text(&sw);
+                    if (desc->on_change)
+                        desc->on_change(desc->ctx);
+                    ui_win_invalidate(sw.win, &page_r);
+                    continue;
+                }
+                if (ev.key == UI_KEY_TAB) {
+                    const ui_setting_page_t *pg = &sw.desc->pages[sw.sb.selected];
+                    int next = -1, k;
+                    if (desc->on_change)
+                        desc->on_change(desc->ctx);
+                    for (k = 1; k <= pg->nitems; k++) {
+                        int idx = (sw.focus_item + k) % pg->nitems;
+                        if (pg->items[idx].kind == UI_SET_TEXT) {
+                            next = idx;
+                            break;
+                        }
+                    }
+                    if (next >= 0)
+                        set_focus_text(&sw, next, &pg->items[next]);
+                    else
+                        set_unfocus_text(&sw);
+                    ui_win_invalidate(sw.win, &page_r);
+                    continue;
+                }
+                {
+                    gfx_rect_t tf_r;
+                    if (set_text_item_rect(&sw, &page_r, sw.focus_item, &tf_r)) {
+                        if (ui_win_begin_scroll(sw.win) == 0) {
+                            ui_w_textfield_event(&tf_r, &sw.focus_tf, &ev);
+                            ui_win_end_draw();
+                        } else {
+                            ui_w_textfield_event(&tf_r, &sw.focus_tf, &ev);
+                            ui_win_invalidate(sw.win, &tf_r);
+                        }
+                    }
+                }
+                continue;
+            }
             if (ev.key == UI_KEY_ESC || ev.key == UI_KEY_ENTER)
                 break;
             if (ev.key == UI_KEY_UP && sw.sb.selected > 0) {
                 sw.sb.selected--;
                 sw.page_sb.pos = 0;
+                set_unfocus_text(&sw);
                 ui_win_invalidate(sw.win, 0);
             } else if (ev.key == UI_KEY_DOWN && sw.sb.selected + 1 < sw.sb.count) {
                 sw.sb.selected++;
                 sw.page_sb.pos = 0;
+                set_unfocus_text(&sw);
                 ui_win_invalidate(sw.win, 0);
             }
             continue;
@@ -785,14 +949,27 @@ int ui_settings_run(const ui_settings_desc_t *desc)
             continue;
         }
         if (ui_w_sidebar_event(&sb_r, &sw.sb, &ev)) {
+            if (sw.focus_item >= 0 && desc->on_change)
+                desc->on_change(desc->ctx);
             sw.page_sb.pos = 0;
+            set_unfocus_text(&sw);
             ui_win_invalidate(sw.win, 0);
             continue;
         }
         if (ev.type == UI_EV_MOUSE_UP) {
-            if (gfx_rect_contains(&done_r, ev.x, ev.y))
+            if (gfx_rect_contains(&done_r, ev.x, ev.y)) {
+                if (sw.focus_item >= 0 && desc->on_change)
+                    desc->on_change(desc->ctx);
                 break;
+            }
             if (set_hit_page(&sw, &page_r, ev.x, ev.y)) {
+                /* If on_change altered the page item list, unfocus invalid index */
+                if (sw.focus_item >= 0 &&
+                    (sw.focus_item >= sw.desc->pages[sw.sb.selected].nitems ||
+                     sw.desc->pages[sw.sb.selected].items[sw.focus_item].kind != UI_SET_TEXT)) {
+                    set_unfocus_text(&sw);
+                }
+                set_sync_scroll(&sw, &c, &sb_r, &page_r, &psb_r, &done_r);
                 if (ui_win_begin_scroll(sw.win) == 0) {
                     gfx_fill_rect(&page_r, GFX_PAT_WHITE);
                     set_draw_page(&sw, &page_r);

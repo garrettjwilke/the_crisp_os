@@ -283,25 +283,139 @@ void session_save_dialog(void)
 enum {
     ST_ACT_CLEAR_BM = 1,
     ST_ACT_CLEAR_SAVED,
-    ST_ACT_SET_PROXY,
-    ST_ACT_SET_CRISP_PROXY,
-    ST_ACT_SET_CRISP_KEY
+    ST_ACT_FIND_LOCAL_PROXY
 };
 
 static const int g_sc_opts[5] = { 1, 2, 4, 6, 8 };
 static const int g_mh_opts[3] = { 160, 260, 360 };
 static int g_st_scroll_idx;
 static int g_st_maxh_idx;
-static char g_st_proxy_info[96];
 
-static void st_refresh_proxy_info(void)
+/* Dynamic Proxy settings state */
+static int g_st_proxy_kind;     /* 0=Direct, 1=Crisp Proxy, 2=Protoweb, 3=Custom */
+static int g_st_proto_srv;      /* 0=Dallas T1, 1=Raleigh T1 */
+static char g_st_crisp_port[8];
+static char g_st_custom_port[8];
+static char g_st_local_info[96];
+
+static ui_setting_item_t g_st_proxy_items[10];
+static ui_setting_page_t g_st_pages[5];
+
+static const char *const g_proxy_kind_opts[] = {
+    "Direct (No Proxy)",
+    "Crisp Proxy",
+    "Protoweb",
+    "Custom HTTP Proxy"
+};
+
+static const char *const g_crisp_loc_opts[] = {
+    "Server",
+    "Local (Auto-find)"
+};
+
+static const char *const g_proto_srv_opts[] = {
+    "Dallas T1 (wayback.protoweb.org)",
+    "Raleigh T1 (wayback2.protoweb.org)"
+};
+
+static void st_refresh_local_info(void)
 {
-    char host[128];
-    int port = 0;
-    if (http_get_proxy(host, sizeof(host), &port))
-        snprintf(g_st_proxy_info, sizeof(g_st_proxy_info), "%s:%d", host, port);
+    if (g_br.crisp_proxy_local_host[0] && g_br.crisp_proxy_local_port > 0)
+        snprintf(g_st_local_info, sizeof(g_st_local_info), "%s:%d",
+                 g_br.crisp_proxy_local_host, g_br.crisp_proxy_local_port);
     else
-        snprintf(g_st_proxy_info, sizeof(g_st_proxy_info), "Direct (No Proxy)");
+        snprintf(g_st_local_info, sizeof(g_st_local_info), "Not found on LAN (127.0.0.1:8088)");
+}
+
+static void st_rebuild_proxy_page(void)
+{
+    int n = 0;
+
+    g_st_proxy_items[n++] = (ui_setting_item_t){
+        UI_SET_HEADER, 0, 0, "Proxy", 0, 0, 0, 0, 0
+    };
+    g_st_proxy_items[n++] = (ui_setting_item_t){
+        UI_SET_RADIO, 4, 0, 0, &g_st_proxy_kind, g_proxy_kind_opts, 0, 0, 0
+    };
+
+    if (g_st_proxy_kind == 1) {
+        /* Crisp Proxy */
+        g_st_proxy_items[n++] = (ui_setting_item_t){
+            UI_SET_RADIO, 2, 0, "Crisp Proxy mode:", &g_br.crisp_proxy_local,
+            g_crisp_loc_opts, 0, 0, 0
+        };
+        if (g_br.crisp_proxy_local) {
+            st_refresh_local_info();
+            g_st_proxy_items[n++] = (ui_setting_item_t){
+                UI_SET_INFO, 0, 0, "Detected:", 0, 0, g_st_local_info, 0, 0
+            };
+            g_st_proxy_items[n++] = (ui_setting_item_t){
+                UI_SET_ACTION, 0, ST_ACT_FIND_LOCAL_PROXY, "Find Local Proxy", 0, 0, 0, 0, 0
+            };
+        } else {
+            g_st_proxy_items[n++] = (ui_setting_item_t){
+                UI_SET_TEXT, 0, 0, "Address:", 0, 0, g_br.crisp_proxy_host,
+                (int)sizeof(g_br.crisp_proxy_host), 0
+            };
+            g_st_proxy_items[n++] = (ui_setting_item_t){
+                UI_SET_TEXT, 0, 0, "Port:", 0, 0, g_st_crisp_port,
+                (int)sizeof(g_st_crisp_port), 0
+            };
+            g_st_proxy_items[n++] = (ui_setting_item_t){
+                UI_SET_TEXT, 0, 0, "Key:", 0, 0, g_br.crisp_proxy_key,
+                (int)sizeof(g_br.crisp_proxy_key), 0
+            };
+        }
+    } else if (g_st_proxy_kind == 2) {
+        /* Protoweb */
+        g_st_proxy_items[n++] = (ui_setting_item_t){
+            UI_SET_RADIO, 2, 0, "Protoweb server:", &g_st_proto_srv,
+            g_proto_srv_opts, 0, 0, 0
+        };
+    } else if (g_st_proxy_kind == 3) {
+        /* Custom HTTP Proxy */
+        g_st_proxy_items[n++] = (ui_setting_item_t){
+            UI_SET_TEXT, 0, 0, "Host:", 0, 0, g_br.proxy_host,
+            (int)sizeof(g_br.proxy_host), 0
+        };
+        g_st_proxy_items[n++] = (ui_setting_item_t){
+            UI_SET_TEXT, 0, 0, "Port:", 0, 0, g_st_custom_port,
+            (int)sizeof(g_st_custom_port), 0
+        };
+    }
+
+    if (g_st_proxy_kind != 0) {
+        g_st_proxy_items[n++] = (ui_setting_item_t){
+            UI_SET_CHECK, 0, 0, "Bypass proxy for local addresses",
+            &g_br.proxy_bypass_local, 0, 0, 0, 0
+        };
+    }
+
+    g_st_pages[2].items = g_st_proxy_items;
+    g_st_pages[2].nitems = n;
+}
+
+static void st_sync_proxy_from_ui(void)
+{
+    int p;
+    p = atoi(g_st_crisp_port);
+    if (p > 0 && p <= 65535)
+        g_br.crisp_proxy_port = p;
+    p = atoi(g_st_custom_port);
+    if (p > 0 && p <= 65535)
+        g_br.proxy_port = p;
+
+    if (g_st_proxy_kind == 0) {
+        g_br.proxy_mode = PROXY_NONE;
+    } else if (g_st_proxy_kind == 1) {
+        g_br.proxy_mode = PROXY_CRISP;
+    } else if (g_st_proxy_kind == 2) {
+        g_br.proxy_mode = (g_st_proto_srv == 1) ? PROXY_PROTOWEB_US2 : PROXY_PROTOWEB_US1;
+        g_br.proxy_last_mode = g_br.proxy_mode;
+    } else {
+        g_br.proxy_mode = PROXY_CUSTOM;
+        g_br.proxy_last_mode = PROXY_CUSTOM;
+    }
 }
 
 static void st_on_change(void *ctx)
@@ -311,10 +425,10 @@ static void st_on_change(void *ctx)
         g_br.prefs.scroll_lines = g_sc_opts[g_st_scroll_idx];
     if (g_st_maxh_idx >= 0 && g_st_maxh_idx < 3)
         g_br.prefs.img_max_h = g_mh_opts[g_st_maxh_idx];
-    if (g_br.proxy_mode >= PROXY_PROTOWEB_US1 && g_br.proxy_mode <= PROXY_CUSTOM)
-        g_br.proxy_last_mode = g_br.proxy_mode;
+
+    st_sync_proxy_from_ui();
     browser_apply_proxy();
-    st_refresh_proxy_info();
+    st_rebuild_proxy_page();
     if (!g_br.show_alt_text)
         ui_tooltip_hide(&g_br.tip);
     prefs_save(&g_br.prefs);
@@ -335,66 +449,14 @@ static void st_on_action(uint16_t id, void *ctx)
         browser_rebuild_sidebar();
         render_draw_sidebar();
         browser_set_status("Saved sites cleared.");
-    } else if (id == ST_ACT_SET_PROXY) {
-        char val[160];
-        snprintf(val, sizeof(val), "%s:%d",
-                 g_br.proxy_host[0] ? g_br.proxy_host : "wayback.protoweb.org",
-                 g_br.proxy_port > 0 ? g_br.proxy_port : 7851);
-        if (ui_prompt("Custom HTTP Proxy", "host:port (e.g. wayback.protoweb.org:7814):",
-                      val, sizeof(val)) == 0 && val[0]) {
-            char *colon = strrchr(val, ':');
-            int port = 7851;
-            if (colon) {
-                *colon = '\0';
-                port = atoi(colon + 1);
-                if (port <= 0 || port > 65535)
-                    port = 7851;
-            }
-            if (val[0]) {
-                snprintf(g_br.proxy_host, sizeof(g_br.proxy_host), "%s", val);
-                g_br.proxy_port = port;
-                g_br.proxy_mode = PROXY_CUSTOM;
-                g_br.proxy_last_mode = PROXY_CUSTOM;
-                browser_apply_proxy();
-                st_refresh_proxy_info();
-                prefs_save(&g_br.prefs);
-                render_draw_all();
-            }
-        }
-    } else if (id == ST_ACT_SET_CRISP_PROXY) {
-        char val[160];
-        snprintf(val, sizeof(val), "%s:%d",
-                 g_br.crisp_proxy_host[0] ? g_br.crisp_proxy_host : "127.0.0.1",
-                 g_br.crisp_proxy_port > 0 ? g_br.crisp_proxy_port : 8088);
-        if (ui_prompt("Crisp Proxy Server", "host:port (e.g. 192.168.1.10:8088):",
-                      val, sizeof(val)) == 0 && val[0]) {
-            char *colon = strrchr(val, ':');
-            int port = 8088;
-            if (colon) {
-                *colon = '\0';
-                port = atoi(colon + 1);
-                if (port <= 0 || port > 65535)
-                    port = 8088;
-            }
-            if (val[0]) {
-                snprintf(g_br.crisp_proxy_host, sizeof(g_br.crisp_proxy_host), "%s", val);
-                g_br.crisp_proxy_port = port;
-                g_br.proxy_mode = PROXY_CRISP;
-                browser_apply_proxy();
-                st_refresh_proxy_info();
-                prefs_save(&g_br.prefs);
-                render_draw_all();
-            }
-        }
-    } else if (id == ST_ACT_SET_CRISP_KEY) {
-        char val[64];
-        snprintf(val, sizeof(val), "%s", g_br.crisp_proxy_key);
-        if (ui_prompt("Crisp Proxy Key", "X-Crisp-Key secret (blank for none):",
-                      val, sizeof(val)) == 0) {
-            snprintf(g_br.crisp_proxy_key, sizeof(g_br.crisp_proxy_key), "%s", val);
-            browser_apply_proxy();
-            prefs_save(&g_br.prefs);
-        }
+    } else if (id == ST_ACT_FIND_LOCAL_PROXY) {
+        g_br.crisp_proxy_local_host[0] = '\0';
+        browser_discover_crisp_proxy(g_br.crisp_proxy_local_host,
+                                     sizeof(g_br.crisp_proxy_local_host),
+                                     &g_br.crisp_proxy_local_port);
+        browser_apply_proxy();
+        st_rebuild_proxy_page();
+        render_draw_all();
     }
 }
 
@@ -408,16 +470,22 @@ void settings_open(void)
 {
     static const char *const speed_opts[] = { "1 line", "2 lines", "4 lines", "6 lines", "8 lines" };
     static const char *const maxh_opts[]  = { "160 px", "260 px", "360 px" };
-    static const char *const proxy_opts[] = {
-        "Direct (No Proxy)",
-        "Protoweb (Dallas T1)",
-        "Protoweb (Raleigh T1)",
-        "Custom HTTP Proxy",
-        "Crisp Proxy (Reader)"
-    };
     int i;
 
-    st_refresh_proxy_info();
+    if (g_br.proxy_mode == PROXY_CRISP)
+        g_st_proxy_kind = 1;
+    else if (g_br.proxy_mode == PROXY_PROTOWEB_US1 || g_br.proxy_mode == PROXY_PROTOWEB_US2)
+        g_st_proxy_kind = 2;
+    else if (g_br.proxy_mode == PROXY_CUSTOM)
+        g_st_proxy_kind = 3;
+    else
+        g_st_proxy_kind = 0;
+
+    g_st_proto_srv = (g_br.proxy_mode == PROXY_PROTOWEB_US2) ? 1 : 0;
+    snprintf(g_st_crisp_port, sizeof(g_st_crisp_port), "%d",
+             g_br.crisp_proxy_port > 0 ? g_br.crisp_proxy_port : 8088);
+    snprintf(g_st_custom_port, sizeof(g_st_custom_port), "%d",
+             g_br.proxy_port > 0 ? g_br.proxy_port : 7851);
 
     g_st_scroll_idx = 3; /* default 6 lines */
     for (i = 0; i < 5; i++) {
@@ -451,16 +519,6 @@ void settings_open(void)
         { UI_SET_RADIO,  5, 0, "Scroll speed:", &g_st_scroll_idx, speed_opts, 0, 0, 0 }
     };
 
-    const ui_setting_item_t proxy_items[] = {
-        { UI_SET_HEADER, 0, 0, "HTTP Proxy / Protoweb", 0, 0, 0, 0, 0 },
-        { UI_SET_RADIO,  5, 0, 0, &g_br.proxy_mode, proxy_opts, 0, 0, 0 },
-        { UI_SET_INFO,   0, 0, "Active:", 0, 0, g_st_proxy_info, 0, 0 },
-        { UI_SET_ACTION, 0, ST_ACT_SET_CRISP_PROXY, "Set Crisp Proxy...", 0, 0, 0, 0, 0 },
-        { UI_SET_ACTION, 0, ST_ACT_SET_CRISP_KEY,   "Set Crisp Proxy Key...", 0, 0, 0, 0, 0 },
-        { UI_SET_ACTION, 0, ST_ACT_SET_PROXY,       "Set Custom Proxy...", 0, 0, 0, 0, 0 },
-        { UI_SET_CHECK,  0, 0, "Bypass proxy for local addresses", &g_br.proxy_bypass_local, 0, 0, 0, 0 }
-    };
-
     const ui_setting_item_t img_items[] = {
         { UI_SET_HEADER, 0, 0, "Inline Images", 0, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Auto-load inline images", &g_br.prefs.inline_imgs, 0, 0, 0, 0 },
@@ -477,19 +535,18 @@ void settings_open(void)
         { UI_SET_ACTION, 0, ST_ACT_CLEAR_SAVED, "Clear Saved Sites", 0, 0, 0, 0, 0 }
     };
 
-    const ui_setting_page_t pages[] = {
-        { "Startup",  startup_items, (int)(sizeof(startup_items) / sizeof(startup_items[0])) },
-        { "Browsing", browse_items,  (int)(sizeof(browse_items) / sizeof(browse_items[0])) },
-        { "Proxy",    proxy_items,   (int)(sizeof(proxy_items) / sizeof(proxy_items[0])) },
-        { "Images",   img_items,     (int)(sizeof(img_items) / sizeof(img_items[0])) },
-        { "Sessions", sess_items,    (int)(sizeof(sess_items) / sizeof(sess_items[0])) }
-    };
+    g_st_pages[0] = (ui_setting_page_t){ "Startup",  startup_items, (int)(sizeof(startup_items) / sizeof(startup_items[0])) };
+    g_st_pages[1] = (ui_setting_page_t){ "Browsing", browse_items,  (int)(sizeof(browse_items) / sizeof(browse_items[0])) };
+    g_st_pages[2] = (ui_setting_page_t){ "Proxy",    g_st_proxy_items, 0 };
+    g_st_pages[3] = (ui_setting_page_t){ "Images",   img_items,     (int)(sizeof(img_items) / sizeof(img_items[0])) };
+    g_st_pages[4] = (ui_setting_page_t){ "Sessions", sess_items,    (int)(sizeof(sess_items) / sizeof(sess_items[0])) };
+    st_rebuild_proxy_page();
 
     ui_settings_desc_t desc;
     memset(&desc, 0, sizeof(desc));
     desc.title = "the crisp browser settings";
     desc.parent_win = g_br.win;
-    desc.pages = pages;
+    desc.pages = g_st_pages;
     desc.npages = 5;
     desc.on_change = st_on_change;
     desc.on_action = st_on_action;

@@ -17,9 +17,11 @@ if [ -f "${SERVICE_FILE}" ]; then
     rm -f "${SERVICE_FILE}"
 fi
 
+rm -f "${DIR}/crisp-proxy.env" "${DIR}/info.txt"
+
 systemctl daemon-reload
 systemctl reset-failed crisp-proxy 2>/dev/null || true
 
 echo ""
-echo "crisp-proxy systemd service removed."
-echo "Your folder (${DIR}) was left untouched — run 'sudo ./install.sh' to reinstall or delete the folder whenever you like."
+echo "crisp-proxy uninstalled (removed systemd service, crisp-proxy.env, and info.txt)."
+echo "Run 'sudo ./install.sh' to set it up fresh, or delete ${DIR} whenever you like."

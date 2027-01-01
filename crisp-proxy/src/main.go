@@ -30,6 +30,7 @@ type Config struct {
 	BraveAPIKey    string
 	InsecureNoAuth bool
 	AllowPrivate   bool
+	Discover       bool
 }
 
 type ClientPref struct {
@@ -427,6 +428,31 @@ func writeHTMLError(w http.ResponseWriter, status int, title, msg string) {
 		escapeHTML(title), escapeHTML(title), escapeHTML(msg))
 }
 
+func runUDPDiscovery(listenAddr string) {
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil || port == "" {
+		port = "8088"
+	}
+	pc, err := net.ListenPacket("udp4", ":"+port)
+	if err != nil {
+		log.Printf("UDP discovery disabled (bind :%s failed: %v)", port, err)
+		return
+	}
+	defer pc.Close()
+	log.Printf("  LAN Discovery:    UDP :%s active (for Crisp Proxy Local mode)", port)
+	buf := make([]byte, 128)
+	reply := []byte("CRISP_PROXY! " + port)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		if strings.HasPrefix(strings.TrimSpace(string(buf[:n])), "CRISP_PROXY?") {
+			_, _ = pc.WriteTo(reply, addr)
+		}
+	}
+}
+
 func printStartupBanner(cfg Config) {
 	_, port, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
@@ -469,6 +495,7 @@ func main() {
 	flag.StringVar(&cfg.BraveAPIKey, "brave-api-key", "", "Optional Brave Search API key (or BRAVE_API_KEY env) for full modern web search")
 	flag.BoolVar(&cfg.InsecureNoAuth, "insecure-no-auth", false, "Disable access control (local testing only)")
 	flag.BoolVar(&cfg.AllowPrivate, "allow-private", false, "Allow proxying private/LAN upstream URLs")
+	flag.BoolVar(&cfg.Discover, "discover", false, "Respond to LAN UDP discovery pings (used by run-local.sh)")
 	flag.Parse()
 
 	if cfg.APIKey == "" {
@@ -512,6 +539,9 @@ func main() {
 
 	srv := NewProxyServer(cfg)
 	printStartupBanner(cfg)
+	if cfg.Discover {
+		go runUDPDiscovery(cfg.Listen)
+	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,

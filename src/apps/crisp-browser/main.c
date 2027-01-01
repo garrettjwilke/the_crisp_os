@@ -12,6 +12,10 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 struct browser_state g_br;
 
@@ -114,6 +118,82 @@ int browser_is_crisp_proxy(void)
     return g_br.proxy_mode == PROXY_CRISP;
 }
 
+int browser_discover_crisp_proxy(char *host_out, int host_cap, int *port_out)
+{
+    int s, tries;
+    struct sockaddr_in dst, from;
+    socklen_t flen;
+    char buf[64];
+    const char *probe = "CRISP_PROXY?";
+
+    if (host_out && host_cap > 0)
+        host_out[0] = '\0';
+    if (port_out)
+        *port_out = 8088;
+
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0)
+        return -1;
+#ifdef SO_BROADCAST
+    {
+        int on = 1;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+    }
+#endif
+
+    for (tries = 0; tries < 2; tries++) {
+        int wait_i;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(8088);
+        dst.sin_addr.s_addr = htonl(0xFFFFFFFFUL);
+        sendto(s, probe, strlen(probe), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+        dst.sin_addr.s_addr = htonl(0x7F000001UL);
+        sendto(s, probe, strlen(probe), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+        for (wait_i = 0; wait_i < 6; wait_i++) {
+            fd_set rd;
+            struct timeval tv;
+            int r;
+            FD_ZERO(&rd);
+            FD_SET(s, &rd);
+            tv.tv_sec = 0;
+            tv.tv_usec = 60000;
+            r = select(s + 1, &rd, NULL, NULL, &tv);
+            if (r > 0) {
+                int n;
+                flen = sizeof(from);
+                memset(&from, 0, sizeof(from));
+                n = recvfrom(s, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &flen);
+                if (n > 0) {
+                    buf[n] = '\0';
+                    if (strncmp(buf, "CRISP_PROXY!", 12) == 0) {
+                        uint32_t ip = ntohl(from.sin_addr.s_addr);
+                        int port = atoi(buf + 12);
+                        if (port <= 0 || port > 65535)
+                            port = 8088;
+                        if (host_out && host_cap > 0) {
+                            snprintf(host_out, (size_t)host_cap, "%u.%u.%u.%u",
+                                     (unsigned)((ip >> 24) & 255U),
+                                     (unsigned)((ip >> 16) & 255U),
+                                     (unsigned)((ip >> 8) & 255U),
+                                     (unsigned)(ip & 255U));
+                        }
+                        if (port_out)
+                            *port_out = port;
+                        close(s);
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+
+    close(s);
+    return -1;
+}
+
 void browser_apply_proxy(void)
 {
     if (g_br.proxy_mode == PROXY_PROTOWEB_US1) {
@@ -128,10 +208,30 @@ void browser_apply_proxy(void)
         http_set_proxy(g_br.proxy_host, g_br.proxy_port, g_br.proxy_bypass_local);
         http_set_proxy_https(0);
         http_set_proxy_key(NULL);
-    } else if (g_br.proxy_mode == PROXY_CRISP && g_br.crisp_proxy_host[0] && g_br.crisp_proxy_port > 0) {
-        http_set_proxy(g_br.crisp_proxy_host, g_br.crisp_proxy_port, g_br.proxy_bypass_local);
-        http_set_proxy_https(1);
-        http_set_proxy_key(g_br.crisp_proxy_key);
+    } else if (g_br.proxy_mode == PROXY_CRISP) {
+        if (g_br.crisp_proxy_local) {
+            if (!g_br.crisp_proxy_local_host[0]) {
+                browser_discover_crisp_proxy(g_br.crisp_proxy_local_host,
+                                             sizeof(g_br.crisp_proxy_local_host),
+                                             &g_br.crisp_proxy_local_port);
+            }
+            if (g_br.crisp_proxy_local_host[0] && g_br.crisp_proxy_local_port > 0) {
+                http_set_proxy(g_br.crisp_proxy_local_host, g_br.crisp_proxy_local_port,
+                               g_br.proxy_bypass_local);
+            } else {
+                http_set_proxy("127.0.0.1", 8088, g_br.proxy_bypass_local);
+            }
+            http_set_proxy_https(1);
+            http_set_proxy_key(NULL);
+        } else if (g_br.crisp_proxy_host[0] && g_br.crisp_proxy_port > 0) {
+            http_set_proxy(g_br.crisp_proxy_host, g_br.crisp_proxy_port, g_br.proxy_bypass_local);
+            http_set_proxy_https(1);
+            http_set_proxy_key(g_br.crisp_proxy_key);
+        } else {
+            http_set_proxy(NULL, 0, g_br.proxy_bypass_local);
+            http_set_proxy_https(0);
+            http_set_proxy_key(NULL);
+        }
     } else {
         http_set_proxy(NULL, 0, g_br.proxy_bypass_local);
         http_set_proxy_https(0);
@@ -156,6 +256,10 @@ void browser_toggle_crisp_proxy(void)
         if (g_br.proxy_mode >= PROXY_PROTOWEB_US1 && g_br.proxy_mode <= PROXY_CUSTOM)
             g_br.proxy_last_mode = g_br.proxy_mode;
         g_br.proxy_mode = PROXY_CRISP;
+        if (g_br.crisp_proxy_local) {
+            g_br.crisp_proxy_local_host[0] = '\0';
+            browser_set_status("Finding local Crisp Proxy...");
+        }
     }
 
     browser_apply_proxy();
@@ -164,8 +268,16 @@ void browser_toggle_crisp_proxy(void)
     render_draw_addr();
 
     if (g_br.proxy_mode == PROXY_CRISP) {
-        snprintf(msg, sizeof(msg), "[Crisp Proxy] enabled (%s:%d)",
-                 g_br.crisp_proxy_host, g_br.crisp_proxy_port);
+        if (g_br.crisp_proxy_local) {
+            if (g_br.crisp_proxy_local_host[0])
+                snprintf(msg, sizeof(msg), "[Crisp Proxy Local] %s:%d",
+                         g_br.crisp_proxy_local_host, g_br.crisp_proxy_local_port);
+            else
+                snprintf(msg, sizeof(msg), "[Crisp Proxy Local] not found (using 127.0.0.1:8088)");
+        } else {
+            snprintf(msg, sizeof(msg), "[Crisp Proxy] enabled (%s:%d)",
+                     g_br.crisp_proxy_host, g_br.crisp_proxy_port);
+        }
     } else {
         snprintf(msg, sizeof(msg), "Crisp Proxy disabled (Direct)");
     }
