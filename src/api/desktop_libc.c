@@ -75,6 +75,7 @@ static const struct {
     { "crisp-picross",     "Picross"     },
     { "crisp-gui-lab",     "GUI Lab"     },
     { "crisp-share",       "File Share"  },
+    { "crisp-ota",         "OTA Update"  },
     { "crisp-ssh",         "SSH"         },
 };
 

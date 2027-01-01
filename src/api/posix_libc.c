@@ -398,6 +398,12 @@ int crisp_spawn(const char *path, int argc, char **argv, int wait)
                      (uint32_t)(uintptr_t)argv, wait ? 1U : 0U);
 }
 
+int crisp_spawn_detached(const char *path, int argc, char **argv)
+{
+    return sys_call4(SYS_SPAWN, (uint32_t)(uintptr_t)path, (uint32_t)argc,
+                     (uint32_t)(uintptr_t)argv, 2U);
+}
+
 int crisp_spawn_stdio(const char *path, int argc, char **argv, int wait,
                       int in_fd, int out_fd, int err_fd)
 {

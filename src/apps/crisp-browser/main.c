@@ -35,6 +35,7 @@ enum {
     CMD_STOP,
     CMD_HOME,
     CMD_PROTOWEB,
+    CMD_CRISP_PROXY,
 
     CMD_BM_ADD,
     CMD_BM_TOGGLE,
@@ -72,8 +73,9 @@ static const ui_menu_item_t g_go_items[] = {
     { CMD_RELOAD,   0, "Reload",           'r', UI_MOD_CMD, 0, 0 },
     { CMD_STOP,     0, "Stop",              0,  0,          0, 0 },
     { 0, UI_MI_SEPARATOR, "", 0, 0, 0, 0 },
-    { CMD_HOME,     0, "Home",              0,  0,          0, 0 },
-    { CMD_PROTOWEB, 0, "Protoweb Gateway",  0,  0,          0, 0 }
+    { CMD_HOME,        0, "Home",              0,  0,          0, 0 },
+    { CMD_PROTOWEB,    0, "Protoweb Gateway",  0,  0,          0, 0 },
+    { CMD_CRISP_PROXY, 0, "Crisp Proxy Home",  0,  0,          0, 0 }
 };
 
 static const ui_menu_item_t g_bm_items[] = {
@@ -91,7 +93,7 @@ static const ui_menu_item_t g_view_items[] = {
 static const ui_menu_t g_menus[] = {
     { "File",      g_file_items, 8 },
     { "Edit",      g_edit_items, 2 },
-    { "Go",        g_go_items,   7 },
+    { "Go",        g_go_items,   8 },
     { "Bookmarks", g_bm_items,   2 },
     { "View",      g_view_items, 4 }
 };
@@ -107,50 +109,65 @@ int browser_is_protoweb(void)
     return 0;
 }
 
+int browser_is_crisp_proxy(void)
+{
+    return g_br.proxy_mode == PROXY_CRISP;
+}
+
 void browser_apply_proxy(void)
 {
     if (g_br.proxy_mode == PROXY_PROTOWEB_US1) {
         http_set_proxy("wayback.protoweb.org", 7851, g_br.proxy_bypass_local);
+        http_set_proxy_https(0);
+        http_set_proxy_key(NULL);
     } else if (g_br.proxy_mode == PROXY_PROTOWEB_US2) {
         http_set_proxy("wayback2.protoweb.org", 7851, g_br.proxy_bypass_local);
+        http_set_proxy_https(0);
+        http_set_proxy_key(NULL);
     } else if (g_br.proxy_mode == PROXY_CUSTOM && g_br.proxy_host[0] && g_br.proxy_port > 0) {
         http_set_proxy(g_br.proxy_host, g_br.proxy_port, g_br.proxy_bypass_local);
+        http_set_proxy_https(0);
+        http_set_proxy_key(NULL);
+    } else if (g_br.proxy_mode == PROXY_CRISP && g_br.crisp_proxy_host[0] && g_br.crisp_proxy_port > 0) {
+        http_set_proxy(g_br.crisp_proxy_host, g_br.crisp_proxy_port, g_br.proxy_bypass_local);
+        http_set_proxy_https(1);
+        http_set_proxy_key(g_br.crisp_proxy_key);
     } else {
         http_set_proxy(NULL, 0, g_br.proxy_bypass_local);
+        http_set_proxy_https(0);
+        http_set_proxy_key(NULL);
     }
 
-    if (browser_is_protoweb())
+    if (browser_is_crisp_proxy())
+        g_br.addr_tf.placeholder = "Search or enter URL (Crisp Proxy)...";
+    else if (browser_is_protoweb())
         g_br.addr_tf.placeholder = "Search Protoweb or enter URL...";
     else
         g_br.addr_tf.placeholder = "Enter URL or search...";
 }
 
-void browser_toggle_proxy(void)
+void browser_toggle_crisp_proxy(void)
 {
     char msg[128];
-    char host[128];
-    int port = 0;
 
-    if (g_br.proxy_mode == PROXY_NONE) {
-        int next = g_br.proxy_last_mode;
-        if (next < PROXY_PROTOWEB_US1 || next > PROXY_CUSTOM)
-            next = PROXY_PROTOWEB_US1;
-        g_br.proxy_mode = next;
-    } else {
-        g_br.proxy_last_mode = g_br.proxy_mode;
+    if (g_br.proxy_mode == PROXY_CRISP) {
         g_br.proxy_mode = PROXY_NONE;
+    } else {
+        if (g_br.proxy_mode >= PROXY_PROTOWEB_US1 && g_br.proxy_mode <= PROXY_CUSTOM)
+            g_br.proxy_last_mode = g_br.proxy_mode;
+        g_br.proxy_mode = PROXY_CRISP;
     }
 
     browser_apply_proxy();
     prefs_save(&g_br.prefs);
-    render_draw_proxy_btn();
+    render_draw_crisp_proxy_btn();
     render_draw_addr();
 
-    if (http_get_proxy(host, sizeof(host), &port)) {
-        snprintf(msg, sizeof(msg), "%s Proxy enabled (%s:%d)",
-                 browser_is_protoweb() ? "[Protoweb]" : "[Proxy]", host, port);
+    if (g_br.proxy_mode == PROXY_CRISP) {
+        snprintf(msg, sizeof(msg), "[Crisp Proxy] enabled (%s:%d)",
+                 g_br.crisp_proxy_host, g_br.crisp_proxy_port);
     } else {
-        snprintf(msg, sizeof(msg), "Proxy disabled (Direct)");
+        snprintf(msg, sizeof(msg), "Crisp Proxy disabled (Direct)");
     }
     browser_set_status(msg);
 }
@@ -386,7 +403,9 @@ static void load_inline_images(void)
             break;
 
         if (strncasecmp(I->url, "https://", 8) == 0) {
-            if (browser_is_protoweb())
+            if (browser_is_crisp_proxy())
+                snprintf(fetch, sizeof(fetch), "%s", I->url);
+            else if (browser_is_protoweb())
                 snprintf(fetch, sizeof(fetch), "http://%s", I->url + 8);
             else if (g_br.prefs.https_frogfind)
                 frog_url(fetch, sizeof(fetch), 1, I->url);
@@ -592,8 +611,14 @@ static void display_response(const char *req_url, const char *final_url,
 
     {
         const char *pfx = "";
-        if (g_br.proxy_mode != PROXY_NONE)
-            pfx = browser_is_protoweb() ? "[Protoweb] " : "[Proxy] ";
+        if (g_br.proxy_mode != PROXY_NONE) {
+            if (browser_is_crisp_proxy())
+                pfx = "[Crisp Proxy] ";
+            else if (browser_is_protoweb())
+                pfx = "[Protoweb] ";
+            else
+                pfx = "[Proxy] ";
+        }
         if (from_cache)
             snprintf(status_msg, sizeof(status_msg), "[Saved] %d KB - %s", (blen + 1023) / 1024, furl);
         else
@@ -670,6 +695,10 @@ void browser_navigate(const char *raw, int push, int use_cache)
         snprintf(url, sizeof(url), "file://%s", raw);
     } else if (looks_like_url(raw)) {
         snprintf(url, sizeof(url), "http://%s", raw);
+    } else if (browser_is_crisp_proxy()) {
+        char enc[256];
+        http_url_encode(enc, sizeof(enc), raw, 1);
+        snprintf(url, sizeof(url), "http://crisp.proxy/search?q=%s", enc);
     } else if (browser_is_protoweb()) {
         char enc[256];
         http_url_encode(enc, sizeof(enc), raw, 1);
@@ -679,7 +708,9 @@ void browser_navigate(const char *raw, int push, int use_cache)
     }
 
     if (strncasecmp(url, "https://", 8) == 0) {
-        if (browser_is_protoweb()) {
+        if (browser_is_crisp_proxy()) {
+            /* Forwarded directly to Crisp Proxy via http_set_proxy_https(1) */
+        } else if (browser_is_protoweb()) {
             char h[ADDR_MAX];
             snprintf(h, sizeof(h), "http://%s", url + 8);
             snprintf(url, sizeof(url), "%s", h);
@@ -1081,10 +1112,22 @@ static void handle_cmd(int cmd)
             g_br.proxy_last_mode = PROXY_PROTOWEB_US1;
             browser_apply_proxy();
             prefs_save(&g_br.prefs);
-            render_draw_proxy_btn();
+            render_draw_crisp_proxy_btn();
             render_draw_addr();
         }
         browser_navigate("http://www.inode.com/", 1, 0);
+        break;
+    case CMD_CRISP_PROXY:
+        if (!browser_is_crisp_proxy()) {
+            if (g_br.proxy_mode >= PROXY_PROTOWEB_US1 && g_br.proxy_mode <= PROXY_CUSTOM)
+                g_br.proxy_last_mode = g_br.proxy_mode;
+            g_br.proxy_mode = PROXY_CRISP;
+            browser_apply_proxy();
+            prefs_save(&g_br.prefs);
+            render_draw_crisp_proxy_btn();
+            render_draw_addr();
+        }
+        browser_navigate("http://crisp.proxy/", 1, 0);
         break;
     case CMD_BM_ADD:
         if (bm_add(g_br.bms, g_br.page->title, g_br.cur_url) == 0) {
@@ -1310,7 +1353,7 @@ static void handle_main_event(const ui_event_t *ev)
         g_br.ctx_img_idx = -1;
         g_br.ctx_sb_idx = -1;
 
-        if (lk >= 0) {
+        if (lk >= 0 && g_br.page->links[lk].url) {
             snprintf(g_br.ctx_url, sizeof(g_br.ctx_url), "%s", g_br.page->links[lk].url);
             ui_win_set_context_menu(g_br.win, link_ctx, 3);
         } else if (im >= 0) {
@@ -1362,12 +1405,12 @@ static void handle_main_event(const ui_event_t *ev)
     }
 
     if (ev->type == UI_EV_MOUSE_UP) {
-        if (g_br.proxy_btn_held) {
-            int hit = gfx_rect_contains(&g_br.lay.proxy_btn_r, ev->x, ev->y);
-            g_br.proxy_btn_held = 0;
-            render_draw_proxy_btn();
+        if (g_br.crisp_proxy_btn_held) {
+            int hit = gfx_rect_contains(&g_br.lay.crisp_proxy_btn_r, ev->x, ev->y);
+            g_br.crisp_proxy_btn_held = 0;
+            render_draw_crisp_proxy_btn();
             if (hit)
-                browser_toggle_proxy();
+                browser_toggle_crisp_proxy();
             return;
         }
         if (g_br.prefs.bm_open && g_br.split.dragging) {
@@ -1395,10 +1438,10 @@ static void handle_main_event(const ui_event_t *ev)
         return;
     }
 
-    /* Tabs-bar proxy plug button press */
-    if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.proxy_btn_r, ev->x, ev->y)) {
-        g_br.proxy_btn_held = 1;
-        render_draw_proxy_btn();
+    /* Tabs-bar Crisp Proxy button press */
+    if (ev->type == UI_EV_MOUSE_DOWN && gfx_rect_contains(&g_br.lay.crisp_proxy_btn_r, ev->x, ev->y)) {
+        g_br.crisp_proxy_btn_held = 1;
+        render_draw_crisp_proxy_btn();
         return;
     }
 
@@ -1661,7 +1704,7 @@ static void handle_main_event(const ui_event_t *ev)
 
         g_br.focus_ctrl = -1;
         lk = render_hit_link(ev->x, ev->y);
-        if (lk >= 0) {
+        if (lk >= 0 && g_br.page->links[lk].url) {
             browser_navigate(g_br.page->links[lk].url, 1, 0);
             return;
         }

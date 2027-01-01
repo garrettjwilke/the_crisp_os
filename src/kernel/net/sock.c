@@ -631,6 +631,21 @@ int32_t sys_setsockopt(uint32_t fd, uint32_t level, uint32_t opt, uint32_t val)
     ksock_t *s = sock_get((int)fd);
     if (!s)
         return -1;
+    /* SOL_SOCKET (1), SO_REUSEADDR (2) */
+    if (level == 1U && opt == 2U) {
+        if (s->tcp) {
+            if (val)
+                ip_set_option(s->tcp, SOF_REUSEADDR);
+            else
+                ip_reset_option(s->tcp, SOF_REUSEADDR);
+        }
+        if (s->udp) {
+            if (val)
+                ip_set_option(s->udp, SOF_REUSEADDR);
+            else
+                ip_reset_option(s->udp, SOF_REUSEADDR);
+        }
+    }
     /* IPPROTO_TCP (6), TCP_NODELAY (1) */
     if (level == 6U && opt == 1U && s->tcp) {
         if (val)

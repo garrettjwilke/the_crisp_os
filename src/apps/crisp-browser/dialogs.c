@@ -149,7 +149,9 @@ void pic_open_url(const char *url)
     if (!url || !url[0])
         return;
     if (strncasecmp(url, "https://", 8) == 0) {
-        if (browser_is_protoweb())
+        if (browser_is_crisp_proxy())
+            snprintf(fetch, sizeof(fetch), "%s", url);
+        else if (browser_is_protoweb())
             snprintf(fetch, sizeof(fetch), "http://%s", url + 8);
         else if (g_br.prefs.https_frogfind)
             frog_url(fetch, sizeof(fetch), 1, url);
@@ -282,7 +284,9 @@ enum {
     ST_ACT_RESET_HOME = 1,
     ST_ACT_CLEAR_BM,
     ST_ACT_CLEAR_SAVED,
-    ST_ACT_SET_PROXY
+    ST_ACT_SET_PROXY,
+    ST_ACT_SET_CRISP_PROXY,
+    ST_ACT_SET_CRISP_KEY
 };
 
 static const int g_sc_opts[5] = { 1, 2, 4, 6, 8 };
@@ -308,7 +312,7 @@ static void st_on_change(void *ctx)
         g_br.prefs.scroll_lines = g_sc_opts[g_st_scroll_idx];
     if (g_st_maxh_idx >= 0 && g_st_maxh_idx < 3)
         g_br.prefs.img_max_h = g_mh_opts[g_st_maxh_idx];
-    if (g_br.proxy_mode != PROXY_NONE)
+    if (g_br.proxy_mode >= PROXY_PROTOWEB_US1 && g_br.proxy_mode <= PROXY_CUSTOM)
         g_br.proxy_last_mode = g_br.proxy_mode;
     browser_apply_proxy();
     st_refresh_proxy_info();
@@ -363,6 +367,40 @@ static void st_on_action(uint16_t id, void *ctx)
                 render_draw_all();
             }
         }
+    } else if (id == ST_ACT_SET_CRISP_PROXY) {
+        char val[160];
+        snprintf(val, sizeof(val), "%s:%d",
+                 g_br.crisp_proxy_host[0] ? g_br.crisp_proxy_host : "127.0.0.1",
+                 g_br.crisp_proxy_port > 0 ? g_br.crisp_proxy_port : 8088);
+        if (ui_prompt("Crisp Proxy Server", "host:port (e.g. 192.168.1.10:8088):",
+                      val, sizeof(val)) == 0 && val[0]) {
+            char *colon = strrchr(val, ':');
+            int port = 8088;
+            if (colon) {
+                *colon = '\0';
+                port = atoi(colon + 1);
+                if (port <= 0 || port > 65535)
+                    port = 8088;
+            }
+            if (val[0]) {
+                snprintf(g_br.crisp_proxy_host, sizeof(g_br.crisp_proxy_host), "%s", val);
+                g_br.crisp_proxy_port = port;
+                g_br.proxy_mode = PROXY_CRISP;
+                browser_apply_proxy();
+                st_refresh_proxy_info();
+                prefs_save(&g_br.prefs);
+                render_draw_all();
+            }
+        }
+    } else if (id == ST_ACT_SET_CRISP_KEY) {
+        char val[64];
+        snprintf(val, sizeof(val), "%s", g_br.crisp_proxy_key);
+        if (ui_prompt("Crisp Proxy Key", "X-Crisp-Key secret (blank for none):",
+                      val, sizeof(val)) == 0) {
+            snprintf(g_br.crisp_proxy_key, sizeof(g_br.crisp_proxy_key), "%s", val);
+            browser_apply_proxy();
+            prefs_save(&g_br.prefs);
+        }
     }
 }
 
@@ -380,7 +418,8 @@ void settings_open(void)
         "Direct (No Proxy)",
         "Protoweb (Dallas T1)",
         "Protoweb (Raleigh T1)",
-        "Custom HTTP Proxy"
+        "Custom HTTP Proxy",
+        "Crisp Proxy (Reader)"
     };
     int i;
 
@@ -421,9 +460,11 @@ void settings_open(void)
 
     const ui_setting_item_t proxy_items[] = {
         { UI_SET_HEADER, 0, 0, "HTTP Proxy / Protoweb", 0, 0, 0, 0, 0 },
-        { UI_SET_RADIO,  4, 0, 0, &g_br.proxy_mode, proxy_opts, 0, 0, 0 },
+        { UI_SET_RADIO,  5, 0, 0, &g_br.proxy_mode, proxy_opts, 0, 0, 0 },
         { UI_SET_INFO,   0, 0, "Active:", 0, 0, g_st_proxy_info, 0, 0 },
-        { UI_SET_ACTION, 0, ST_ACT_SET_PROXY, "Set Custom Proxy...", 0, 0, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_SET_CRISP_PROXY, "Set Crisp Proxy...", 0, 0, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_SET_CRISP_KEY,   "Set Crisp Proxy Key...", 0, 0, 0, 0, 0 },
+        { UI_SET_ACTION, 0, ST_ACT_SET_PROXY,       "Set Custom Proxy...", 0, 0, 0, 0, 0 },
         { UI_SET_CHECK,  0, 0, "Bypass proxy for local addresses", &g_br.proxy_bypass_local, 0, 0, 0, 0 }
     };
 

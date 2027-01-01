@@ -76,6 +76,7 @@ static const struct {
     { "crisp-terminal",    "shell console" },
     { "crisp-wiki",        "encyclopedia article" },
     { "crisp-share",       "file transfer http" },
+    { "crisp-ota",         "update upgrade ota flash firmware" },
     { "crisp-monitor",     "system status cpu ram" },
 };
 

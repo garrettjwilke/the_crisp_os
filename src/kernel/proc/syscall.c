@@ -264,6 +264,9 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
     }
 
     case SYS_SPAWN:
+        if (a4 == 2U)
+            return proc_spawn_orphan((const char *)(uintptr_t)a1, (int)a2,
+                                     (char **)(uintptr_t)a3);
         return proc_spawn((const char *)(uintptr_t)a1, (int)a2,
                           (char **)(uintptr_t)a3, a4 != 0);
 

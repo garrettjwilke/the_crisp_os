@@ -38,6 +38,7 @@ CMD_FLASH_BOOT = 0x05
 CMD_REBOOT = 0x06
 CMD_GET_FILE = 0x07
 CMD_DELETE = 0x08
+CMD_RELAUNCH = 0x09
 
 OTA_MANIFEST_PATH = "/etc/ota.manifest"
 OTA_APPS_MANIFEST_PATH = "/apps/etc/ota.manifest"
@@ -457,6 +458,47 @@ class OtaClient:
         if st != ST_OK:
             raise OtaError(st, "CMD_REBOOT")
 
+    def relaunch(self):
+        """Ask target crisp-ota to relaunch into its newly installed binary.
+        Returns True if relaunch was accepted, False if target is an older
+        daemon that does not support CMD_RELAUNCH."""
+        st, _, _ = self._request(CMD_RELAUNCH)
+        if st == ST_BAD_REQ:
+            return False
+        if st != ST_OK:
+            raise OtaError(st, "CMD_RELAUNCH")
+        return True
+
+
+def is_self_ota_path(remote_path):
+    return remote_path in ("/bin/crisp-ota", "/bin020/crisp-ota")
+
+
+def reconnect_after_relaunch(cli, host, port, timeout=15.0, sock_timeout=60.0):
+    """Close current session (so host takes TIME_WAIT) and reconnect once the
+    newly relaunched crisp-ota is listening on port 4712."""
+    cli.close()
+    time.sleep(0.4)
+    deadline = time.monotonic() + timeout
+    last_err = None
+    while time.monotonic() < deadline:
+        new_cli = None
+        try:
+            new_cli = OtaClient(host, port, timeout=min(3.0, sock_timeout))
+            new_cli.sock.settimeout(sock_timeout)
+            inf = new_cli.negotiate()
+            print(
+                f"  Reconnected to relaunched crisp-ota "
+                f"(proto v{inf['proto_ver']}, free RAM {inf['free_ram'] // 1024} KB)."
+            )
+            return new_cli
+        except (OSError, ConnectionError, OtaError) as e:
+            last_err = e
+            if new_cli is not None:
+                new_cli.close()
+            time.sleep(0.3)
+    raise ConnectionError(f"timed out waiting for relaunched crisp-ota: {last_err}")
+
 
 def run_make(target=None):
     cmd = ["make"] + ([target] if target else [])
@@ -594,7 +636,8 @@ def cmd_app(args):
     host = resolve_host(args.host, args.port)
     t_total = time.monotonic()
     print(f"Updating app '{name}' on {host}:{args.port}...")
-    with OtaClient(host, args.port) as cli:
+    cli = OtaClient(host, args.port)
+    try:
         inf = cli.negotiate()
         arch = inf["arch"]
         compress = not args.no_compress
@@ -632,10 +675,35 @@ def cmd_app(args):
         orig_os, orig_apps, manifest = load_manifests(cli, include_apps=is_apps_disk)
         new_manifest = dict(manifest) if manifest is not None else {}
 
-        killed = cli.stop_app(name)
-        if killed:
-            print(f"  Stopped {killed} running instance(s) of '{name}'.")
-        for remote_path, local_path in uploads:
+        self_uploads = [(rp, lp) for rp, lp in uploads if is_self_ota_path(rp)]
+        other_uploads = [(rp, lp) for rp, lp in uploads if not is_self_ota_path(rp)]
+
+        if self_uploads:
+            for remote_path, local_path in self_uploads:
+                data = open(local_path, "rb").read()
+                gui = is_crisp_gui_binary(data)
+                t0 = time.monotonic()
+                crc = cli.put_file(
+                    remote_path, data, gui_app=gui, progress_label=remote_path,
+                    verify_disk=True, compress=compress,
+                )
+                dt = max(time.monotonic() - t0, 1e-3)
+                new_manifest[remote_path] = (len(data), crc)
+                print(
+                    f"  -> {remote_path} ({len(data)} bytes, CRC {crc:08x}, "
+                    f"{(len(data) / 1024.0) / dt:.1f} KB/s){' [GUI]' if gui else ''} [verified]"
+                )
+            print("  Relaunching crisp-ota into updated binary...")
+            if cli.relaunch():
+                cli = reconnect_after_relaunch(cli, host, args.port, sock_timeout=30.0)
+            else:
+                print("  Note: target crisp-ota does not support live relaunch yet; continuing.")
+
+        if other_uploads and not self_uploads and name not in PROTECTED_APPS:
+            killed = cli.stop_app(name)
+            if killed:
+                print(f"  Stopped {killed} running instance(s) of '{name}'.")
+        for remote_path, local_path in other_uploads:
             data = open(local_path, "rb").read()
             gui = is_crisp_gui_binary(data)
             t0 = time.monotonic()
@@ -655,6 +723,8 @@ def cmd_app(args):
             push_canonical_gui_apps(cli, new_manifest, compress=compress, verify_disk=verify_disk)
         if manifest is not None or new_manifest:
             save_manifests(cli, orig_os, orig_apps, new_manifest, include_apps=is_apps_disk)
+    finally:
+        cli.close()
     print(f"Done: '{name}' updated in {time.monotonic() - t_total:.2f}s.")
     return 0
 
@@ -940,6 +1010,9 @@ def diff_files(cli, files, manifest, new_manifest, label, verify_all=False):
     return changed
 
 
+PROTECTED_APPS = {"init", "sh", "crisp-ota", "crisp-desktop", "desktop"}
+
+
 def upload_changed(cli, changed, label, verify_disk=False, compress=True):
     if not changed:
         print(f"  All {label} files are already up to date.")
@@ -947,7 +1020,7 @@ def upload_changed(cli, changed, label, verify_disk=False, compress=True):
     print(f"  Uploading {len(changed)} changed {label} file(s)...")
     stopped_apps = set()
     for remote_path, data, app_name in changed:
-        if app_name and app_name not in stopped_apps:
+        if app_name and app_name not in stopped_apps and app_name not in PROTECTED_APPS:
             killed = cli.stop_app(app_name)
             if killed:
                 print(f"  Stopped {killed} running instance(s) of '{app_name}'.")
@@ -1012,7 +1085,8 @@ def cmd_os(args):
     host = resolve_host(args.host, args.port)
     t_total = time.monotonic()
     print(f"Updating the crisp OS on {host}:{args.port}...")
-    with OtaClient(host, args.port, timeout=60.0) as cli:
+    cli = OtaClient(host, args.port, timeout=60.0)
+    try:
         inf = cli.negotiate()
         print(
             f"  Target: 680{inf['arch'] % 100:02d}, free RAM {inf['free_ram'] // 1024} KB, "
@@ -1026,22 +1100,34 @@ def cmd_os(args):
         compress = not args.no_compress
         verify_disk = args.verify_disk
 
+        os_changed = []
+        if not args.kernel_only:
+            os_files = filter_files_for_arch(
+                collect_os_files(), inf["arch"], all_arch=args.all_arch
+            )
+            os_changed = diff_files(cli, os_files, manifest, new_manifest, "rootfs", verify_all=args.verify_all)
+            self_changed = [item for item in os_changed if is_self_ota_path(item[0])]
+            if self_changed:
+                print("  Updating crisp-ota first (self-update & live relaunch)...")
+                upload_changed(cli, self_changed, "crisp-ota", verify_disk=True, compress=compress)
+                os_changed = [item for item in os_changed if not is_self_ota_path(item[0])]
+                if cli.relaunch():
+                    cli = reconnect_after_relaunch(cli, host, args.port, sock_timeout=60.0)
+                else:
+                    print("  Note: target crisp-ota does not support live relaunch yet; continuing.")
+
         if include_apps:
             apps_files = filter_files_for_arch(
                 collect_apps_files(), inf["arch"], all_arch=args.all_arch
             )
             require_apps_disk(cli, apps_files)
-            print("  Updating apps disk first...")
+            print("  Updating apps disk...")
             changed = diff_files(cli, apps_files, manifest, new_manifest, "apps", verify_all=args.verify_all)
             upload_changed(cli, changed, "apps", verify_disk=verify_disk, compress=compress)
 
         if not args.kernel_only:
-            files = filter_files_for_arch(
-                collect_os_files(), inf["arch"], all_arch=args.all_arch
-            )
             print("  Updating OS rootfs...")
-            changed = diff_files(cli, files, manifest, new_manifest, "rootfs", verify_all=args.verify_all)
-            upload_changed(cli, changed, "rootfs", verify_disk=verify_disk, compress=compress)
+            upload_changed(cli, os_changed, "rootfs", verify_disk=verify_disk, compress=compress)
             if args.clean_shadows or manifest_has_shadows(manifest):
                 cleanup_shadow_apps(cli, new_manifest)
 
@@ -1077,6 +1163,8 @@ def cmd_os(args):
             if not args.no_reboot:
                 cli.reboot()
                 print(f"  Macintosh is rebooting! (total {time.monotonic() - t_total:.1f}s)")
+    finally:
+        cli.close()
     return 0
 
 

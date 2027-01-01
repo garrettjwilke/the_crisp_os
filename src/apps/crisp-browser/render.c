@@ -102,7 +102,7 @@ void render_compute_layout(void)
 
     {
         gfx_rect_t tab_strip = gfx_rect_split_top(&rem, TAB_H, 0);
-        g_br.lay.proxy_btn_r = gfx_rect_split_left(&tab_strip, 24, 0);
+        g_br.lay.crisp_proxy_btn_r = gfx_rect_split_left(&tab_strip, 24, 0);
         g_br.lay.tab_r = tab_strip;
     }
     g_br.lay.toolbar_r = gfx_rect_split_top(&rem, TOOLBAR_H, 0);
@@ -742,29 +742,25 @@ static void draw_sidebar_inner(void)
     ui_w_split_draw(&g_br.lay.body_r, &g_br.split);
 }
 
-static void draw_proxy_btn_inner(void)
+static void draw_crisp_proxy_btn_inner(void)
 {
     gfx_rect_t br;
-    const gfx_icon_t *ic;
+    const gfx_icon_t *ic = &crisp_icon_cloud_server;
     uint32_t flags = UI_BUTTON_TOGGLE;
 
-    gfx_fill_rect(&g_br.lay.proxy_btn_r, GFX_PAT_WHITE);
-    gfx_hline(g_br.lay.proxy_btn_r.x,
-              g_br.lay.proxy_btn_r.y + g_br.lay.proxy_btn_r.h - 1,
-              g_br.lay.proxy_btn_r.w);
+    gfx_fill_rect(&g_br.lay.crisp_proxy_btn_r, GFX_PAT_WHITE);
+    gfx_hline(g_br.lay.crisp_proxy_btn_r.x,
+              g_br.lay.crisp_proxy_btn_r.y + g_br.lay.crisp_proxy_btn_r.h - 1,
+              g_br.lay.crisp_proxy_btn_r.w);
 
-    br.x = (int16_t)(g_br.lay.proxy_btn_r.x + 2);
-    br.y = (int16_t)(g_br.lay.proxy_btn_r.y + 1);
-    br.w = (int16_t)(g_br.lay.proxy_btn_r.w - 4);
-    br.h = (int16_t)(g_br.lay.proxy_btn_r.h - 3);
+    br.x = (int16_t)(g_br.lay.crisp_proxy_btn_r.x + 2);
+    br.y = (int16_t)(g_br.lay.crisp_proxy_btn_r.y + 1);
+    br.w = (int16_t)(g_br.lay.crisp_proxy_btn_r.w - 4);
+    br.h = (int16_t)(g_br.lay.crisp_proxy_btn_r.h - 3);
 
-    if (g_br.proxy_mode != PROXY_NONE) {
-        ic = &crisp_icon_plug_solid;
+    if (g_br.proxy_mode == PROXY_CRISP)
         flags |= UI_BUTTON_ON;
-    } else {
-        ic = &crisp_icon_plug;
-    }
-    if (g_br.proxy_btn_held)
+    if (g_br.crisp_proxy_btn_held)
         flags |= UI_BUTTON_PRESSED;
 
     ui_draw_icon_button(&br, ic, flags);
@@ -772,8 +768,8 @@ static void draw_proxy_btn_inner(void)
 
 static void draw_all_inner(void)
 {
-    /* Tabs bar (left proxy plug button + tabs) */
-    draw_proxy_btn_inner();
+    /* Tabs bar (left Crisp Proxy button + tabs) */
+    draw_crisp_proxy_btn_inner();
     ui_w_tabs_draw(&g_br.lay.tab_r, &g_br.ui_tabs);
 
     /* Toolbar buttons + address bar */
@@ -849,10 +845,10 @@ void render_draw_toolbar(void)
     }
 }
 
-void render_draw_proxy_btn(void)
+void render_draw_crisp_proxy_btn(void)
 {
     if (ui_win_begin_scroll(g_br.win) == 0) {
-        draw_proxy_btn_inner();
+        draw_crisp_proxy_btn_inner();
         ui_win_end_draw();
     } else {
         render_draw_all();
@@ -862,7 +858,7 @@ void render_draw_proxy_btn(void)
 void render_draw_tabs(void)
 {
     if (ui_win_begin_scroll(g_br.win) == 0) {
-        draw_proxy_btn_inner();
+        draw_crisp_proxy_btn_inner();
         ui_w_tabs_draw(&g_br.lay.tab_r, &g_br.ui_tabs);
         ui_win_end_draw();
     } else {
@@ -999,7 +995,14 @@ void render_scroll_to(int new_top)
 
 int render_hit_link(int mx, int my)
 {
-    int row, li, col, l0, l1, idx = -1;
+    int row, li, l0, l1, len;
+    const char *s;
+    const unsigned char *fmt;
+    unsigned char lst;
+    int style_kind, centered;
+    int vx = g_br.lay.view_r.x;
+    int vw = g_br.lay.view_r.w;
+    int tx = vx + 4;
 
     if (!gfx_rect_contains(&g_br.lay.view_r, mx, my))
         return -1;
@@ -1007,9 +1010,141 @@ int render_hit_link(int mx, int my)
     li = g_br.top_line + row;
     if (li < 0 || li >= g_br.page->nlines)
         return -1;
-    col = (mx - (g_br.lay.view_r.x + 4)) / g_br.fw;
+
+    /* Map 2nd row of a 2-row H1 heading back to the H1 line itself */
+    if (li > 0 && g_br.page->lstyle && (g_br.page->lstyle[li] & HTML_LFLAG_CONT))
+        li--;
+
     find_line_links(li, &l0, &l1);
-    return is_link_col_in(l0, l1, col, &idx) ? idx : -1;
+    if (l0 == l1)
+        return -1;
+
+    s = g_br.page->lines[li];
+    if (!s || !s[0])
+        return -1;
+    len = (int)strlen(s);
+
+    /* Fast simple-render mode: left-aligned mono */
+    if (g_br.prefs.simple_render) {
+        int col, idx = -1;
+        if (mx < tx)
+            return -1;
+        col = (mx - tx) / g_br.fw;
+        return is_link_col_in(l0, l1, col, &idx) ? idx : -1;
+    }
+
+    fmt = g_br.page->lfmt ? g_br.page->lfmt[li] : NULL;
+    lst = g_br.page->lstyle ? g_br.page->lstyle[li] : HTML_LSTYLE_NORMAL;
+    style_kind = lst & HTML_LSTYLE_MASK;
+    centered = (lst & HTML_LFLAG_CENTER) != 0;
+
+    /* Headings: match draw_rich_line proportional font + centering */
+    if (style_kind == HTML_LSTYLE_H1 || style_kind == HTML_LSTYLE_H2 ||
+        style_kind == HTML_LSTYLE_H3 || style_kind == HTML_LSTYLE_H4) {
+        int fid = (style_kind <= HTML_LSTYLE_H2) ? UI_FONT_HEADER :
+                  (style_kind == HTML_LSTYLE_H3 ? UI_FONT_BODY : UI_FONT_MONO);
+        uint32_t ts = GFX_TEXT_BOLD;
+        int tw = gfx_measure_text_ex(s, len, fid, ts);
+        int i;
+
+        if (centered && tw < vw - 8)
+            tx = vx + (vw - tw) / 2;
+
+        for (i = l0; i < l1; i++) {
+            const struct html_link *L = &g_br.page->links[i];
+            int x0 = L->x0 < 0 ? 0 : (L->x0 > len ? len : L->x0);
+            int x1 = L->x1 < x0 ? x0 : (L->x1 > len ? len : L->x1);
+            int lx0 = tx + (x0 > 0 ? gfx_measure_text_ex(s, x0, fid, ts) : 0);
+            int lx1 = tx + gfx_measure_text_ex(s, x1, fid, ts);
+            if (mx >= lx0 && mx < lx1)
+                return i;
+        }
+        return -1;
+    }
+
+    /* Blockquote / preformatted left inset */
+    if (style_kind == HTML_LSTYLE_QUOTE)
+        tx = vx + 12;
+    else if (style_kind == HTML_LSTYLE_PRE)
+        tx = vx + 8;
+
+    if (centered) {
+        int tw = len * g_br.fw;
+        if (tw < vw - 8)
+            tx = vx + (vw - tw) / 2;
+    }
+
+    /* Plain mono line with no inline formatting: direct cell lookup */
+    if (!fmt) {
+        int col, idx = -1;
+        if (mx < tx)
+            return -1;
+        col = (mx - tx) / g_br.fw;
+        return is_link_col_in(l0, l1, col, &idx) ? idx : -1;
+    }
+
+    /* Inline rich-text line: mirror draw_rich_line's exact run advancement */
+    {
+        int col = 0;
+        int cur_px = tx;
+        while (col < len) {
+            unsigned char cf = fmt[col];
+            int lidx = -1;
+            int is_lk = is_link_col_in(l0, l1, col, &lidx);
+            int start = col;
+            int end_col, rlen, i;
+            int px = tx + start * g_br.fw;
+            int fid, mw;
+            uint32_t ts = GFX_TEXT_NORMAL;
+
+            if (px < cur_px)
+                px = cur_px;
+
+            end_col = start + crisp_find_fmt_run(fmt + start, len - start, cf);
+
+            if (is_lk) {
+                int lx1 = g_br.page->links[lidx].x1;
+                if (lx1 < end_col)
+                    end_col = lx1;
+            } else {
+                for (i = l0; i < l1; i++) {
+                    int lx0 = g_br.page->links[i].x0;
+                    if (lx0 > start && lx0 < end_col)
+                        end_col = lx0;
+                }
+            }
+            if (end_col <= start)
+                end_col = start + 1;
+            col = end_col;
+            rlen = col - start;
+
+            if (style_kind == HTML_LSTYLE_PRE || (cf & HTML_FMT_CODE))
+                fid = UI_FONT_MONO;
+            else if (cf & HTML_FMT_BIG)
+                fid = UI_FONT_HEADER;
+            else
+                fid = UI_FONT_MONO;
+
+            if (cf & HTML_FMT_BOLD)   ts |= GFX_TEXT_BOLD;
+            if (cf & HTML_FMT_ITALIC) ts |= GFX_TEXT_ITALIC;
+            if (cf & HTML_FMT_UNDER)  ts |= GFX_TEXT_UNDERLINE;
+            if (cf & HTML_FMT_STRIKE) ts |= GFX_TEXT_STRIKE;
+
+            if (fid != UI_FONT_MONO || (ts & (GFX_TEXT_BOLD | GFX_TEXT_ITALIC))) {
+                mw = gfx_measure_text_ex(s + start, rlen, fid, ts);
+                if (mw < rlen * g_br.fw)
+                    mw = rlen * g_br.fw;
+            } else {
+                mw = rlen * g_br.fw;
+            }
+
+            if (is_lk && mx >= px && mx < px + mw)
+                return lidx;
+            cur_px = px + mw;
+        }
+    }
+
+    return -1;
 }
 
 int render_hit_img(int mx, int my)
@@ -1054,7 +1189,8 @@ static void update_page_alt_tooltip(int mx, int my, int lk, int im)
     if (im >= 0 && im < g_br.page->nimgs && g_br.page->imgs[im].alt[0]) {
         id = 1000 + im;
         text = g_br.page->imgs[im].alt;
-    } else if (lk >= 0 && lk < g_br.page->nlinks && g_br.page->links[lk].url[0]) {
+    } else if (lk >= 0 && lk < g_br.page->nlinks &&
+               g_br.page->links[lk].url && g_br.page->links[lk].url[0]) {
         id = 2000 + lk;
         text = g_br.page->links[lk].url;
     }
@@ -1108,17 +1244,23 @@ void render_update_cursor(int mx, int my)
         g_br.hover_link = lk;
         g_br.hover_img = im;
         if (lk >= 0)
-            browser_set_status(g_br.page->links[lk].url);
+            browser_set_status(g_br.page->links[lk].url ? g_br.page->links[lk].url : "");
         else if (im >= 0 && g_br.page->imgs[im].href[0])
             browser_set_status(g_br.page->imgs[im].href);
         else if (!g_br.loading)
             browser_set_status(g_br.cur_url);
 
         /* Redraw ONLY the 1-2 lines whose link hover changed */
-        if (old_line >= 0)
-            render_draw_line_range(old_line, old_line + 1);
-        if (new_line >= 0 && new_line != old_line)
-            render_draw_line_range(new_line, new_line + 1);
+        if (old_line >= 0) {
+            int span = (g_br.page->lstyle &&
+                        (g_br.page->lstyle[old_line] & HTML_LSTYLE_MASK) == HTML_LSTYLE_H1) ? 2 : 1;
+            render_draw_line_range(old_line, old_line + span);
+        }
+        if (new_line >= 0 && new_line != old_line) {
+            int span = (g_br.page->lstyle &&
+                        (g_br.page->lstyle[new_line] & HTML_LSTYLE_MASK) == HTML_LSTYLE_H1) ? 2 : 1;
+            render_draw_line_range(new_line, new_line + span);
+        }
     }
 
     /* Crisp clears per-app cursor override on every UI_EV_MOUSE_MOVE

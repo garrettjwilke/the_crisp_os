@@ -390,13 +390,29 @@ static void proc_trampoline(void)
     proc_exit(rc);
 }
 
+static int proc_spawn_ex(const char *path, int argc, char **argv,
+                         bool wait, bool orphan,
+                         int in_fd, int out_fd, int err_fd);
+
 int proc_spawn(const char *path, int argc, char **argv, bool wait)
 {
-    return proc_spawn_stdio(path, argc, argv, wait, -1, -1, -1);
+    return proc_spawn_ex(path, argc, argv, wait, false, -1, -1, -1);
+}
+
+int proc_spawn_orphan(const char *path, int argc, char **argv)
+{
+    return proc_spawn_ex(path, argc, argv, false, true, -1, -1, -1);
 }
 
 int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
                      int in_fd, int out_fd, int err_fd)
+{
+    return proc_spawn_ex(path, argc, argv, wait, false, in_fd, out_fd, err_fd);
+}
+
+static int proc_spawn_ex(const char *path, int argc, char **argv,
+                         bool wait, bool orphan,
+                         int in_fd, int out_fd, int err_fd)
 {
     proc_reap_zombies();
     preempt_disable();
@@ -536,18 +552,18 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
     slot->fpu        = fpu_buf;
 #endif
     slot->pid        = pid;
-    slot->ppid       = g_current ? g_current->pid : 0;
+    slot->ppid       = orphan ? 0 : (g_current ? g_current->pid : 0);
     slot->state      = PROC_RUNNABLE;
-    /* Foreground waits and children of GUI apps stay interactive.
-     * Console background jobs (`cmd &`) remain PRIO_LOW. */
-    if (wait)
+    /* Foreground waits, detached orphan relaunches, and children of GUI apps
+     * stay interactive. Console background jobs (`cmd &`) remain PRIO_LOW. */
+    if (wait || orphan)
         slot->priority = PRIO_NORMAL;
     else if (g_current && (g_current->flags & 1U))
         slot->priority = PRIO_NORMAL;
     else
         slot->priority = PRIO_LOW;
     slot->quantum    = PROC_QUANTUM;
-    slot->detached   = !wait;
+    slot->detached   = orphan || !wait;
     slot->image_base = base;
     slot->image_size = img_size;
     slot->stack_base = stack;

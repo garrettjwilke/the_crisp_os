@@ -20,7 +20,7 @@
 #include "sessions.h"
 
 #define BROWSER_TITLE    "the crisp browser"
-#define ADDR_MAX         512
+#define ADDR_MAX         1024
 #define HIST_MAX         32
 #define TAB_H            20
 #define TOOLBAR_H        26
@@ -39,7 +39,8 @@ enum {
     PROXY_NONE         = 0, /* Direct HTTP (default) */
     PROXY_PROTOWEB_US1 = 1, /* wayback.protoweb.org:7851 (Dallas T1) */
     PROXY_PROTOWEB_US2 = 2, /* wayback2.protoweb.org:7851 (Raleigh T1) */
-    PROXY_CUSTOM       = 3  /* User-defined host:port */
+    PROXY_CUSTOM       = 3, /* User-defined host:port */
+    PROXY_CRISP        = 4  /* Self-hosted Crisp Proxy (HTTPS + Reader mode) */
 };
 
 enum {
@@ -73,7 +74,7 @@ struct browser_tab {
 
 struct browser_layout {
     gfx_rect_t content;
-    gfx_rect_t proxy_btn_r;
+    gfx_rect_t crisp_proxy_btn_r;
     gfx_rect_t tab_r;
     gfx_rect_t toolbar_r;
     gfx_rect_t tb_btns_r;
@@ -149,7 +150,7 @@ struct browser_state {
 
     /* Chrome widgets */
     int tb_held;    /* pressed toolbar button index, or -1 */
-    int proxy_btn_held; /* 1 while tabs-bar plug button is pressed */
+    int crisp_proxy_btn_held; /* 1 while tabs-bar Crisp Proxy button is pressed */
     char addr_buf[ADDR_MAX];
     ui_textfield_t addr_tf;
     ui_scrollbar_t vscroll;
@@ -187,12 +188,15 @@ struct browser_state {
     int show_alt_text;
     ui_tooltip_t tip;
 
-    /* HTTP proxy / Protoweb state (persisted in prefs) */
+    /* HTTP proxy / Protoweb / Crisp Proxy state (persisted in prefs) */
     int  proxy_mode;
     int  proxy_last_mode;
     char proxy_host[128];
     int  proxy_port;
     int  proxy_bypass_local;
+    char crisp_proxy_host[128];
+    int  crisp_proxy_port;
+    char crisp_proxy_key[64];
 
     /* Computed layout */
     struct browser_layout lay;
@@ -217,7 +221,7 @@ void render_draw_viewport(void);
 void render_draw_rows(int r0, int r1);
 void render_draw_line_range(int l0, int l1);
 void render_draw_toolbar(void);
-void render_draw_proxy_btn(void);
+void render_draw_crisp_proxy_btn(void);
 void render_draw_tabs(void);
 void render_draw_status(void);
 void render_draw_addr(void);
@@ -248,8 +252,9 @@ void session_save_dialog(void);
 /* main.c actions exposed to dialogs/render */
 void browser_set_status(const char *msg);
 void browser_apply_proxy(void);
-void browser_toggle_proxy(void);
+void browser_toggle_crisp_proxy(void);
 int  browser_is_protoweb(void);
+int  browser_is_crisp_proxy(void);
 void browser_navigate(const char *raw, int push, int use_cache);
 void browser_open_tab(const char *url, int switch_to);
 void browser_close_tab(int idx);

@@ -122,6 +122,7 @@ uint32_t *proc_yield_sched(uint32_t *cur_sp);
 
 /* Load and run a CRX1 binary; wait==false spawns a background job */
 int     proc_spawn(const char *path, int argc, char **argv, bool wait);
+int     proc_spawn_orphan(const char *path, int argc, char **argv);
 int     proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
                          int in_fd, int out_fd, int err_fd);
 

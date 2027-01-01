@@ -22,16 +22,17 @@ crisp-browser [url | file]
 - **Ctrl-F** / **F11**: Toggle true fullscreen. The title-bar fullscreen button next to Maximize does the same. Maximize still fills the work area and keeps the title bar.
 - **Up/Down / Space / PgUp / PgDn / Home / End**: Scroll page
 
-## Protoweb & HTTP Proxy
+## Crisp Proxy, Protoweb & HTTP Proxy
 
-- Click the **plug button** on the left side of the tabs bar to toggle the HTTP proxy on or off (solid plug = active, outline plug = direct).
-- Use **Go → Protoweb Gateway** to switch to Protoweb and open `http://www.inode.com/`.
-- Configure **Protoweb (Dallas T1)**, **Protoweb (Raleigh T1)**, or a **Custom HTTP Proxy** (`host:port`, e.g. Protoweb dial-up ports or a local MacProxy/WebOne server) in **Settings → Proxy**.
-- Proxy mode and custom server settings are remembered across launches.
+- Click the **cloud server button** on the left side of the tabs bar to toggle **Crisp Proxy** (your self-hosted HTTPS + Reader-mode proxy) on or off.
+- Use **Go → Crisp Proxy Home** to open `http://crisp.proxy/`, or **Go → Protoweb Gateway** to switch to Protoweb and open `http://www.inode.com/`.
+- Configure **Crisp Proxy (Reader)** (host:port and optional `X-Crisp-Key`), **Protoweb**, or a **Custom HTTP Proxy** in **Settings → Proxy**.
+- Proxy mode and server settings are remembered across launches.
 
 ## Notes
 
 - Supports plain `http://`, `file://`, and offline `home://` / `about:home`.
+- When Crisp Proxy is active, `https://` links are forwarded directly to your Crisp Proxy server and address-bar searches use `http://crisp.proxy/search?q=...`.
 - When Protoweb is active, address-bar searches use Protoweb's restored Google and `https://` links are rewritten to `http://`.
 - When Direct mode is active, `https://` URLs can optionally be routed through FrogFind in Settings.
 - Inline JPEG, PNG, and GIF images are decoded and Atkinson-dithered to 1-bit monochrome.
