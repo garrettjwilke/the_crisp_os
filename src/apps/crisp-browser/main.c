@@ -355,14 +355,21 @@ static void fetch_status_cb(const char *msg, void *ctx)
 {
     ui_event_t ev;
     (void)ctx;
-    browser_set_status(msg);
-    ui_busy_update(msg);
+    if (msg) {
+        browser_set_status(msg);
+        ui_busy_update(msg);
+    }
     while (ui_poll_event(&ev) > 0) {
-        if (ev.type == UI_EV_REDRAW && ev.win == g_br.win)
+        if (ev.type == UI_EV_REDRAW) {
             render_draw_all();
-        else if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ESC)
+        } else if (ev.type == UI_EV_KEY &&
+                   (ev.key == UI_KEY_ESC ||
+                    ((ev.mods & UI_MOD_CMD) && ev.key == '.'))) {
             g_br.stop_flag = 1;
-        else if (ev.type == UI_EV_CLOSE && ev.win == g_br.win) {
+        } else if (ev.type == UI_EV_MOUSE_DOWN && ev.win == g_br.win &&
+                   render_tb_hit(ev.x, ev.y) == TB_STOP) {
+            g_br.stop_flag = 1;
+        } else if (ev.type == UI_EV_CLOSE && ev.win == g_br.win) {
             g_br.stop_flag = 1;
             g_br.running = 0;
         }
@@ -394,9 +401,14 @@ static void load_inline_images(void)
             continue;
 
         while (ui_poll_event(&ev) > 0) {
-            if (ev.type == UI_EV_REDRAW && ev.win == g_br.win)
+            if (ev.type == UI_EV_REDRAW)
                 render_draw_all();
-            else if (ev.type == UI_EV_KEY && ev.key == UI_KEY_ESC)
+            else if (ev.type == UI_EV_KEY &&
+                     (ev.key == UI_KEY_ESC ||
+                      ((ev.mods & UI_MOD_CMD) && ev.key == '.')))
+                g_br.stop_flag = 1;
+            else if (ev.type == UI_EV_MOUSE_DOWN && ev.win == g_br.win &&
+                     render_tb_hit(ev.x, ev.y) == TB_STOP)
                 g_br.stop_flag = 1;
         }
         if (g_br.stop_flag)
@@ -1429,7 +1441,8 @@ static void handle_main_event(const ui_event_t *ev)
                 if (btn == TB_SIDEBAR) handle_cmd(CMD_BM_TOGGLE);
                 else if (btn == TB_BACK) handle_cmd(CMD_BACK);
                 else if (btn == TB_FWD) handle_cmd(CMD_FWD);
-                else if (btn == TB_RELOAD) handle_cmd(g_br.loading ? CMD_STOP : CMD_RELOAD);
+                else if (btn == TB_RELOAD) handle_cmd(CMD_RELOAD);
+                else if (btn == TB_STOP) handle_cmd(CMD_STOP);
                 else if (btn == TB_HOME) handle_cmd(CMD_HOME);
                 else if (btn == TB_SAVE_SITE) handle_cmd(CMD_SAVE_SITE);
             }

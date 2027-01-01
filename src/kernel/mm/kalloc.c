@@ -40,8 +40,42 @@ static uint16_t    g_slab128_pid[SLAB128_COUNT];
 static uint8_t     g_slab128_free[SLAB128_COUNT];
 static int         g_slab128_free_n;
 
+typedef struct free_links {
+    heap_blk_t *fnext;
+    heap_blk_t *fprev;
+} free_links_t;
+
 static heap_blk_t *g_head;
+static heap_blk_t *g_free_head;
 static uint32_t    g_total_bytes;
+
+static inline free_links_t *blk_flinks(heap_blk_t *b)
+{
+    return (free_links_t *)(b + 1);
+}
+
+static void flist_add(heap_blk_t *b)
+{
+    free_links_t *fl = blk_flinks(b);
+    fl->fprev = NULL;
+    fl->fnext = g_free_head;
+    if (g_free_head)
+        blk_flinks(g_free_head)->fprev = b;
+    g_free_head = b;
+}
+
+static void flist_remove(heap_blk_t *b)
+{
+    free_links_t *fl = blk_flinks(b);
+    if (fl->fprev)
+        blk_flinks(fl->fprev)->fnext = fl->fnext;
+    else
+        g_free_head = fl->fnext;
+    if (fl->fnext)
+        blk_flinks(fl->fnext)->fprev = fl->fprev;
+    fl->fprev = NULL;
+    fl->fnext = NULL;
+}
 
 void kalloc_init(void *heap_start, uint32_t heap_size)
 {
@@ -62,6 +96,7 @@ void kalloc_init(void *heap_start, uint32_t heap_size)
     uint32_t adj = (uint32_t)(start - (uintptr_t)heap_start);
     if (heap_size <= adj + sizeof(heap_blk_t) + 16U) {
         g_head = NULL;
+        g_free_head = NULL;
         g_total_bytes = 0;
         return;
     }
@@ -74,6 +109,8 @@ void kalloc_init(void *heap_start, uint32_t heap_size)
     g_head->owner_pid = 0;
     g_head->next      = NULL;
     g_head->prev      = NULL;
+    g_free_head       = NULL;
+    flist_add(g_head);
     g_total_bytes     = heap_size + sizeof(g_slab64_data) + sizeof(g_slab128_data);
 }
 
@@ -107,11 +144,17 @@ void *kmalloc_pid(uint32_t size, uint16_t pid)
         return NULL;
     }
 
-    /* Main coalescing heap: 4-byte align + 4-byte trailing guard cookie */
+    /* Main coalescing heap: 4-byte align + 4-byte trailing guard cookie.
+     * Walk only g_free_head (O(free blocks)) so thousands of allocated blocks
+     * never stall allocations or hold IRQs off. */
     uint32_t req = ((size + 3U) & ~3U) + 4U;
-    heap_blk_t *b = g_head;
+    if (req < (uint32_t)sizeof(free_links_t))
+        req = (uint32_t)sizeof(free_links_t);
+    heap_blk_t *b = g_free_head;
     while (b) {
-        if (!b->used && b->size >= req) {
+        heap_blk_t *fnext = blk_flinks(b)->fnext;
+        if (b->size >= req) {
+            flist_remove(b);
             if (b->size >= req + sizeof(heap_blk_t) + 16U) {
                 heap_blk_t *nb = (heap_blk_t *)((uint8_t *)(b + 1) + req);
                 nb->size      = b->size - req - sizeof(heap_blk_t);
@@ -124,6 +167,7 @@ void *kmalloc_pid(uint32_t size, uint16_t pid)
                     b->next->prev = nb;
                 b->next = nb;
                 b->size = req;
+                flist_add(nb);
             }
             b->used      = 1;
             b->owner_pid = pid;
@@ -132,7 +176,7 @@ void *kmalloc_pid(uint32_t size, uint16_t pid)
             irq_restore(sr);
             return payload;
         }
-        b = b->next;
+        b = fnext;
     }
 
     irq_restore(sr);
@@ -167,6 +211,7 @@ static void free_heap_blk(heap_blk_t *b)
 
     if (b->next && !b->next->used) {
         heap_blk_t *nxt = b->next;
+        flist_remove(nxt);
         b->size += sizeof(heap_blk_t) + nxt->size;
         b->next = nxt->next;
         if (nxt->next)
@@ -178,6 +223,8 @@ static void free_heap_blk(heap_blk_t *b)
         prv->next = b->next;
         if (b->next)
             b->next->prev = prv;
+    } else {
+        flist_add(b);
     }
 }
 

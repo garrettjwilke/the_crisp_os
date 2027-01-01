@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/src"
 
 # Local development helper: allows loopback + private LAN subnets so both
 # Snow emulator (127.0.0.1) and a real 68k Mac on your Wi-Fi/LAN can connect.

@@ -14,7 +14,24 @@ import (
 	"golang.org/x/net/html"
 )
 
-const defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+const (
+	defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+	crispUserAgent   = "CrispProxy/1.0 (https://github.com/the-crisp-os; personal-retro-mac-browser)"
+)
+
+func userAgentForURL(u *url.URL) string {
+	if u == nil {
+		return defaultUserAgent
+	}
+	h := strings.ToLower(u.Hostname())
+	if strings.HasSuffix(h, ".wikipedia.org") || h == "wikipedia.org" ||
+		strings.HasSuffix(h, ".wikimedia.org") || h == "wikimedia.org" ||
+		strings.HasSuffix(h, ".wiktionary.org") || strings.HasSuffix(h, ".wikibooks.org") ||
+		strings.HasSuffix(h, ".wikisource.org") || strings.HasSuffix(h, ".wikiquote.org") {
+		return crispUserAgent
+	}
+	return defaultUserAgent
+}
 
 type ProcessResult struct {
 	Body        []byte
@@ -46,7 +63,7 @@ func (s *ProxyServer) fetchAndProcess(
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", userAgentForURL(req.URL))
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,image/*;q=0.5,*/*;q=0.2")
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -321,6 +338,10 @@ func (c *crispSerializer) walk(n *html.Node, w *bytes.Buffer) {
 			w.WriteString("</form>")
 		case "input":
 			c.emitInput(n, w)
+		case "textarea":
+			c.emitTextarea(n, w)
+		case "button":
+			c.emitButton(n, w)
 		case "select":
 			name := getAttr(n, "name")
 			w.WriteString(`<select name="` + escapeAttr(name) + `">`)
@@ -403,11 +424,11 @@ func (c *crispSerializer) emitImage(n *html.Node, w *bytes.Buffer) {
 
 func (c *crispSerializer) emitInput(n *html.Node, w *bytes.Buffer) {
 	typ := strings.ToLower(getAttr(n, "type"))
-	if typ == "" {
+	if typ == "" || typ == "search" {
 		typ = "text"
 	}
 	switch typ {
-	case "text", "search", "password", "submit", "reset", "checkbox", "radio", "hidden":
+	case "text", "password", "submit", "reset", "checkbox", "radio", "hidden":
 	default:
 		typ = "text"
 	}
@@ -422,6 +443,42 @@ func (c *crispSerializer) emitInput(n *html.Node, w *bytes.Buffer) {
 		w.WriteString(` checked`)
 	}
 	w.WriteString(">")
+}
+
+func (c *crispSerializer) emitTextarea(n *html.Node, w *bytes.Buffer) {
+	name := getAttr(n, "name")
+	if name == "" {
+		return
+	}
+	val := strings.TrimSpace(toCrispASCII(nodeText(n)))
+	w.WriteString(`<input type="text" name="` + escapeAttr(name) + `"`)
+	if val != "" {
+		w.WriteString(` value="` + escapeAttr(val) + `"`)
+	}
+	w.WriteString(">")
+}
+
+func (c *crispSerializer) emitButton(n *html.Node, w *bytes.Buffer) {
+	typ := strings.ToLower(getAttr(n, "type"))
+	if typ == "button" {
+		return
+	}
+	label := strings.TrimSpace(toCrispASCII(nodeText(n)))
+	if label == "" {
+		label = strings.TrimSpace(toCrispASCII(getAttr(n, "aria-label")))
+	}
+	if label == "" {
+		if typ == "reset" {
+			label = "Reset"
+		} else {
+			label = "Submit"
+		}
+	}
+	if typ == "reset" {
+		w.WriteString(`<input type="reset" value="` + escapeAttr(label) + `">`)
+		return
+	}
+	w.WriteString(`<input type="submit" value="` + escapeAttr(label) + `">`)
 }
 
 func (c *crispSerializer) resolveURL(raw string) string {

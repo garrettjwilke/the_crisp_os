@@ -48,6 +48,7 @@ enum {
     TB_BACK,
     TB_FWD,
     TB_RELOAD,
+    TB_STOP,
     TB_HOME,
     TB_SAVE_SITE,
     TB_COUNT

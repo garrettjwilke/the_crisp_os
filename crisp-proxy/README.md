@@ -10,7 +10,7 @@ Lightweight, self-hosted HTTP/HTTPS-to-Simple-HTML proxy for **the crisp browser
 ## Local Quickstart (Mac)
 
 ```bash
-cd proxy/crisp-proxy
+cd crisp-proxy
 ./run-local.sh
 ```
 
@@ -31,28 +31,23 @@ Then set `my-secret` in **Settings → Proxy → Set Crisp Proxy Key...** in `cr
 
 ## Deploying to Google Compute Engine (GCE Free Tier `e2-micro`)
 
-1. **Cross-compile a static Linux binary from your Mac:**
+1. **Build the Linux bundle on your Mac:**
    ```bash
-   cd proxy/crisp-proxy
-   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o crisp-proxy-linux-amd64 .
+   cd crisp-proxy
+   ./build-server-files.sh
    ```
-2. **Copy binary and systemd service to your GCE VM:**
+   *(Pass `./build-server-files.sh arm64` if your VM is ARM.)*
+2. **Copy the bundle from `dist/` to your GCE VM:**
    ```bash
-   scp crisp-proxy-linux-amd64 deploy/crisp-proxy.service YOUR_VM:~/
+   scp dist/crisp-proxy-linux.tar.gz user@YOUR_VM_IP:~/
+   # or: gcloud compute scp dist/crisp-proxy-linux.tar.gz YOUR_VM_NAME:~/
    ```
-3. **Install & configure on the GCE VM:**
+3. **Extract and run the 1-command installer on your GCE VM:**
    ```bash
-   sudo mv ~/crisp-proxy-linux-amd64 /usr/local/bin/crisp-proxy
-   sudo chmod +x /usr/local/bin/crisp-proxy
-   sudo mv ~/crisp-proxy.service /etc/systemd/system/crisp-proxy.service
-
-   # Set your shared secret key (required!):
-   echo "CRISP_PROXY_KEY=$(openssl rand -hex 16)" | sudo tee /etc/crisp-proxy.env
-   sudo chmod 600 /etc/crisp-proxy.env
-
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now crisp-proxy
-   sudo systemctl status crisp-proxy
+   tar xzf crisp-proxy-linux.tar.gz
+   cd crisp-proxy
+   sudo ./install.sh
    ```
-4. **Open TCP port 8088 in GCE Firewall** (VPC Network → Firewall → Create Rule, Ingress, TCP `8088`, target tag matching your VM).
-5. In **the crisp browser**, set Crisp Proxy to `<your-vm-ip-or-domain>:8088` and enter the `CRISP_PROXY_KEY` under **Settings → Proxy → Set Crisp Proxy Key...**.
+   Everything stays inside `~/crisp-proxy/` (`crisp-proxy`, `crisp-proxy.env`, and `info.txt` with your server address & key for setting up other Macs). The only file written outside that folder is `/etc/systemd/system/crisp-proxy.service`.
+4. **Open TCP port 8088 in GCE Firewall** (first time only: VPC Network → Firewall → Create Rule, Ingress, TCP `8088`).
+5. In **the crisp browser**, enter the `<server>:8088` and key saved in `info.txt` under **Settings → Proxy → Set Crisp Proxy...** and **Set Crisp Proxy Key...**.

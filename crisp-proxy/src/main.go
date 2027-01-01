@@ -27,6 +27,7 @@ type Config struct {
 	Timeout        time.Duration
 	AllowCIDRs     []*net.IPNet
 	APIKey         string
+	BraveAPIKey    string
 	InsecureNoAuth bool
 	AllowPrivate   bool
 }
@@ -245,6 +246,23 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Clean Google Search bridge: modern google.com requires JS for search results,
+	// so serve a crisp retro Google search page and route /search?q=... through Crisp Proxy.
+	if reqHost == "google.com" || reqHost == "www.google.com" {
+		if r.URL.Path == "" || r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=ascii")
+			w.Header().Set("Connection", "close")
+			io.WriteString(w, renderGoogleHomePage())
+			return
+		}
+		if r.URL.Path == "/search" {
+			if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+				s.handleSearch(w, r, q, s.getPref(r))
+				return
+			}
+		}
+	}
+
 	targetURL := r.URL.String()
 	if r.URL.Host == "" && r.Host != "" {
 		scheme := "http"
@@ -362,7 +380,7 @@ func (s *ProxyServer) handleImageProxy(w http.ResponseWriter, r *http.Request, t
 		writeHTMLError(w, http.StatusBadRequest, "Invalid Image URL", err.Error())
 		return
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", userAgentForURL(req.URL))
 	req.Header.Set("Accept", "image/jpeg,image/png,image/gif,image/webp,*/*;q=0.8")
 
 	resp, err := s.httpClient.Do(req)
@@ -448,12 +466,16 @@ func main() {
 	flag.DurationVar(&cfg.Timeout, "timeout", 15*time.Second, "Upstream HTTP timeout")
 	flag.StringVar(&allowIPRaw, "allow-ip", "", "Comma-separated allowed client IPs/CIDRs (e.g. 127.0.0.1/32,192.168.0.0/16)")
 	flag.StringVar(&cfg.APIKey, "key", "", "Shared secret required in X-Crisp-Key header (or CRISP_PROXY_KEY env)")
+	flag.StringVar(&cfg.BraveAPIKey, "brave-api-key", "", "Optional Brave Search API key (or BRAVE_API_KEY env) for full modern web search")
 	flag.BoolVar(&cfg.InsecureNoAuth, "insecure-no-auth", false, "Disable access control (local testing only)")
 	flag.BoolVar(&cfg.AllowPrivate, "allow-private", false, "Allow proxying private/LAN upstream URLs")
 	flag.Parse()
 
 	if cfg.APIKey == "" {
 		cfg.APIKey = strings.TrimSpace(os.Getenv("CRISP_PROXY_KEY"))
+	}
+	if cfg.BraveAPIKey == "" {
+		cfg.BraveAPIKey = strings.TrimSpace(os.Getenv("BRAVE_API_KEY"))
 	}
 	if allowIPRaw == "" {
 		allowIPRaw = strings.TrimSpace(os.Getenv("CRISP_PROXY_ALLOW_IP"))

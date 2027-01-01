@@ -651,6 +651,10 @@ int render_tb_enabled(int idx)
         return (T->hist_i > 0);
     if (idx == TB_FWD)
         return (T->hist_i >= 0 && T->hist_i + 1 < T->hist_n);
+    if (idx == TB_RELOAD)
+        return (!g_br.loading && g_br.cur_url[0] != '\0');
+    if (idx == TB_STOP)
+        return (g_br.loading != 0);
     if (idx == TB_SAVE_SITE)
         return (g_br.raw_doc && g_br.raw_doc_len > 0 && g_br.cur_url[0] != '\0');
     return 1;
@@ -697,7 +701,9 @@ static void draw_toolbar_inner(void)
         } else if (i == TB_FWD) {
             ic = &crisp_icon_arrow_right;
         } else if (i == TB_RELOAD) {
-            ic = g_br.loading ? &crisp_icon_close : &crisp_icon_reload;
+            ic = &crisp_icon_reload;
+        } else if (i == TB_STOP) {
+            ic = &crisp_icon_close;
         } else if (i == TB_HOME) {
             ic = &crisp_icon_home;
         } else if (i == TB_SAVE_SITE) {

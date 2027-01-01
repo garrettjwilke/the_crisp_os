@@ -35,7 +35,7 @@
 #define MEM_SIZE                    (32 * 1024)
 #define MEMP_NUM_PBUF               32
 #define MEMP_NUM_UDP_PCB            6
-#define MEMP_NUM_TCP_PCB            6
+#define MEMP_NUM_TCP_PCB            12
 #define MEMP_NUM_TCP_PCB_LISTEN     2
 #define MEMP_NUM_TCP_SEG            40
 #define MEMP_NUM_REASSDATA          2

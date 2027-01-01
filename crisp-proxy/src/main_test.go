@@ -147,3 +147,35 @@ func TestTranscodeImage(t *testing.T) {
 		t.Fatalf("expected 400x200 resized image, got %dx%d", dec.Bounds().Dx(), dec.Bounds().Dy())
 	}
 }
+
+func TestGoogleAndTextareaForms(t *testing.T) {
+	srv := NewProxyServer(Config{
+		DefaultMode:    "auto",
+		DefaultImages:  "link",
+		MaxHTMLBytes:   128 * 1024,
+		MaxUpstreamMB:  4,
+		Timeout:        5 * time.Second,
+		InsecureNoAuth: true,
+	})
+
+	req := httptest.NewRequest("GET", "https://www.google.com/", nil)
+	req.Host = "www.google.com"
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for google.com, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `<input type="text" name="q"`) {
+		t.Fatalf("expected search input on google.com, got: %s", w.Body.String())
+	}
+
+	raw := `<html><body><form action="/find"><textarea name="q">hello</textarea><button type="submit">Go</button></form></body></html>`
+	out, _ := cleanHTMLDocument([]byte(raw), "https://example.com/", ClientPref{Mode: "lite", Images: "link"}, 64*1024)
+	s := string(out)
+	if !strings.Contains(s, `<input type="text" name="q" value="hello">`) {
+		t.Fatalf("expected textarea converted to input, got: %s", s)
+	}
+	if !strings.Contains(s, `<input type="submit" value="Go">`) {
+		t.Fatalf("expected button converted to submit, got: %s", s)
+	}
+}
