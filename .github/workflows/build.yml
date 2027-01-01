@@ -90,10 +90,9 @@ jobs:
           rm -rf dist
           mkdir -p dist/multidisk dist/unified dist/floppy
 
-          # 1. Multi-disk bundle (HD00 + HD10 + fresh ready-to-go HD20 + 800K boot floppy)
+          # 1. Multi-disk bundle (HD00 + HD10 + fresh ready-to-go HD20)
           cp build/HD00_the_crisp_os.hda \
              build/HD10_the_crisp_apps.hda \
-             build/the_crisp_os.dsk \
              dist/multidisk/
           python3 scripts/mkcrispfs.py \
             --out dist/multidisk/HD20_the_crisp_home.hda \
@@ -109,7 +108,6 @@ jobs:
             HD00_the_crisp_os.hda    Base OS (68000 + 68020 kernels, /bin, fonts, help) — SCSI ID 0
             HD10_the_crisp_apps.hda  Apps, ports, and TCC C SDK (/apps)                 — SCSI ID 1
             HD20_the_crisp_home.hda  Ready-to-go 16 MB home disk (/home)                — SCSI ID 2
-            the_crisp_os.dsk         800K boot floppy (for Macs without SCSI boot ROM)
 
           Quick start (BlueSCSI v2 / Snow):
             1. Copy HD00, HD10, and HD20 onto your BlueSCSI SD card (or attach at SCSI IDs 0, 1, 2 in Snow).
