@@ -1,6 +1,7 @@
 /* Cmd-Space overlay launcher: in-memory substring search, 16x16 icons */
 #include "desktop.h"
 #include <crisp_desktop.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ROW_Y0     30
@@ -27,7 +28,7 @@ typedef struct {
 
 static const crisp_app_ent_t *g_apps;
 static launch_idx_t g_idx[CRISP_APP_MAX];
-static char g_keys[KEY_POOL];
+static char *g_keys;
 static uint8_t g_order[CRISP_APP_MAX];
 static uint8_t g_src[CRISP_APP_MAX]; /* visible index -> catalog index */
 static int g_napps;
@@ -116,6 +117,13 @@ static void index_build(void)
 {
     int total, i, pos = 0;
 
+    if (!g_keys) {
+        g_keys = (char *)malloc(KEY_POOL);
+        if (!g_keys) {
+            g_napps = 0;
+            return;
+        }
+    }
     g_apps = crisp_app_catalog(&total);
     g_cat_gen = crisp_app_catalog_built();
     g_napps = 0;
@@ -175,7 +183,7 @@ void launch_prepare(void)
 
     if (g_launch > 0)
         return;
-    if (g_cat_gen != crisp_app_catalog_gen()) {
+    if (g_cat_gen != crisp_app_catalog_gen() || !g_keys) {
         index_build();
         rebuilt = 1;
     }
@@ -302,7 +310,12 @@ void launch_close(void)
         g_launch = 0;
         g_pend_list = 0;
         g_pend_field = 0;
-        launch_prepare();
+        if (g_keys) {
+            free(g_keys);
+            g_keys = NULL;
+            g_cat_gen = 0;
+            g_napps = 0;
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 #include <crisp_xdg.h>
 #include <gen_icons.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -27,12 +28,12 @@ static int g_nents;
 static char g_pins[CRISP_DOCK_MAX][CRISP_APP_PATH];
 static int g_npins;
 static int g_pins_loaded;
-static char g_edit_pins[CRISP_DOCK_MAX][CRISP_APP_PATH];
+static char (*g_edit_pins)[CRISP_APP_PATH];
 static int g_nedit;
 static int g_edit;
 static int g_sel = -1;
 static int g_add_at = -1;
-static crisp_app_ent_t g_pick[DOCK_PICK_MAX];
+static crisp_app_ent_t *g_pick;
 static int g_pick_n;
 static int g_pick_top;
 static int g_hot = HOT_NONE;
@@ -1176,13 +1177,13 @@ static int hit_slot(int x, int y)
 
 static void pick_build(void)
 {
-    crisp_app_ent_t apps[CRISP_APP_MAX];
-    int n = crisp_app_scan(apps, CRISP_APP_MAX);
+    int n = 0;
+    const crisp_app_ent_t *apps = crisp_app_catalog(&n);
     int i;
 
     g_pick_n = 0;
-    if (n < 0)
-        n = 0;
+    if (!g_pick || !g_edit_pins || !apps || n < 0)
+        return;
     for (i = 0; i < n && g_pick_n < DOCK_PICK_MAX; i++) {
         if (!apps[i].name[0] || crisp_app_is_hidden(apps[i].name))
             continue;
@@ -1205,8 +1206,21 @@ static void edit_enter(void)
     int i;
     apps_popup_close();
     ui_float_label_hide();
-    for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++)
+    if (!g_edit_pins)
+        g_edit_pins = (char (*)[CRISP_APP_PATH])calloc(CRISP_DOCK_MAX, CRISP_APP_PATH);
+    if (!g_pick)
+        g_pick = (crisp_app_ent_t *)malloc(sizeof(crisp_app_ent_t) * DOCK_PICK_MAX);
+    if (!g_edit_pins || !g_pick) {
+        free(g_edit_pins);
+        free(g_pick);
+        g_edit_pins = NULL;
+        g_pick = NULL;
+        return;
+    }
+    for (i = 0; i < g_npins && i < CRISP_DOCK_MAX; i++) {
         strncpy(g_edit_pins[i], g_pins[i], CRISP_APP_PATH - 1);
+        g_edit_pins[i][CRISP_APP_PATH - 1] = '\0';
+    }
     g_nedit = g_npins;
     g_edit = 1;
     g_sel = g_nedit > 0 ? 0 : -1;
@@ -1222,11 +1236,13 @@ static void edit_enter(void)
 
 static void edit_exit(int save)
 {
-    if (save) {
+    if (save && g_edit_pins) {
         int i;
         g_npins = g_nedit;
-        for (i = 0; i < g_npins; i++)
+        for (i = 0; i < g_npins; i++) {
             strncpy(g_pins[i], g_edit_pins[i], CRISP_APP_PATH - 1);
+            g_pins[i][CRISP_APP_PATH - 1] = '\0';
+        }
         refresh_pin_avail();
         crisp_dock_save(g_pins, g_npins);
     }
@@ -1235,6 +1251,14 @@ static void edit_exit(int save)
     g_add_at = -1;
     g_pick_n = 0;
     g_pick_top = 0;
+    if (g_edit_pins) {
+        free(g_edit_pins);
+        g_edit_pins = NULL;
+    }
+    if (g_pick) {
+        free(g_pick);
+        g_pick = NULL;
+    }
     g_hot = HOT_NONE;
     g_held = HOT_NONE;
     g_drag = -1;

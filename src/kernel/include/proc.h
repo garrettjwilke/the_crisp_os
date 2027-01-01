@@ -87,13 +87,13 @@ typedef struct proc {
     uint32_t     flags;       /* CRX1 flags: 0 = console, 1 = GUI */
     char         cwd[PROC_CWD_MAX];
     proc_fd_t    fds[PROC_FD_MAX];
-    env_var_t    env[ENV_MAX_VARS];
+    env_var_t   *env;
     void       (*sig_handler[PROC_SIG_MAX])(int);
     uint16_t     sig_pending;
     uint8_t      wake_pending; /* set if proc_wake raced with sleep entry */
     uint8_t      pad_wake;
 #ifdef __mc68020__
-    proc_fpu_ctx_t fpu __attribute__((aligned(4)));
+    proc_fpu_ctx_t *fpu;
 #endif
 } proc_t;
 

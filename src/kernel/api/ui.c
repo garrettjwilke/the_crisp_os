@@ -183,7 +183,7 @@ typedef struct {
 
 static ui_client_t g_cli[PROC_MAX];
 #define UI_OPEN_ARG_MAX 512
-static char       g_open_arg[PROC_MAX][UI_OPEN_ARG_MAX];
+static char      *g_open_arg[PROC_MAX];
 static bool       g_active;
 static uint16_t   g_owner;
 static uint32_t   g_input_tick;
@@ -191,8 +191,6 @@ static int        g_cursor_blanked;
 static uint16_t   g_gui_lock_pid;
 static int        g_gui_lock_depth;
 static uint8_t    g_in_pump;
-static uint8_t   *g_console_save;
-static uint32_t   g_console_save_bytes;
 
 static int        g_active_win;
 static int        g_capture_win;
@@ -2671,7 +2669,6 @@ void ui_kernel_init(void)
     g_owner = 0;
     g_gui_lock_pid = 0;
     g_gui_lock_depth = 0;
-    g_console_save = NULL;
     g_active_win = 0;
     g_capture_win = 0;
     g_implicit_cap = 0;
@@ -2709,8 +2706,6 @@ bool ui_gui_active(void)
 int ui_init(void)
 {
     proc_t *cur = proc_current();
-    fb_info_t *fb = gfx_fb();
-    uint32_t bytes;
 
     if (!cur)
         return -1;
@@ -2725,15 +2720,6 @@ int ui_init(void)
         c->pid = cur->pid;
         ui_raise_gui_prio(cur->pid);
         return 0;
-    }
-
-    bytes = (uint32_t)fb->stride * fb->height;
-    if (!g_console_save) {
-        g_console_save = (uint8_t *)kmalloc_pid(bytes, cur->pid);
-        if (g_console_save) {
-            kmemcpy(g_console_save, fb->base, bytes);
-            g_console_save_bytes = bytes;
-        }
     }
 
     g_active = true;
@@ -2830,7 +2816,6 @@ int ui_shutdown(void)
 {
     int i;
     proc_t *cur = proc_current();
-    fb_info_t *fb = gfx_fb();
 
     if (!g_active)
         return 0;
@@ -2877,12 +2862,6 @@ int ui_shutdown(void)
     gfx_set_origin(0, 0);
     gfx_reset_clip();
     fb_console_resume();
-    if (g_console_save && fb->base) {
-        kmemcpy(fb->base, g_console_save, g_console_save_bytes);
-        kfree(g_console_save);
-        g_console_save = NULL;
-    }
-    fb_console_sync_back();
     fb_console_set_cursor(true);
     return 0;
 }
@@ -5105,8 +5084,18 @@ int ui_app_launch_arg(const char *path, const char *arg)
                 int slot = ui_slot_of_pid(p->pid);
                 ui_event_t ev;
                 if (slot >= 0) {
-                    kstrncpy(g_open_arg[slot], arg, UI_OPEN_ARG_MAX - 1);
-                    g_open_arg[slot][UI_OPEN_ARG_MAX - 1] = '\0';
+                    size_t alen = kstrlen(arg);
+                    if (alen >= UI_OPEN_ARG_MAX)
+                        alen = UI_OPEN_ARG_MAX - 1U;
+                    if (g_open_arg[slot]) {
+                        kfree(g_open_arg[slot]);
+                        g_open_arg[slot] = NULL;
+                    }
+                    g_open_arg[slot] = (char *)kmalloc((uint32_t)(alen + 1U));
+                    if (g_open_arg[slot]) {
+                        kmemcpy(g_open_arg[slot], arg, alen);
+                        g_open_arg[slot][alen] = '\0';
+                    }
                 }
                 kmemset(&ev, 0, sizeof(ev));
                 ev.type = UI_EV_OPEN;
@@ -5206,11 +5195,12 @@ int ui_app_open_arg(char *out, int cap)
         return -1;
     out[0] = '\0';
     slot = ui_slot_of_pid(cur->pid);
-    if (slot < 0 || !g_open_arg[slot][0])
+    if (slot < 0 || !g_open_arg[slot] || !g_open_arg[slot][0])
         return 0;
     kstrncpy(out, g_open_arg[slot], (size_t)cap - 1U);
     out[cap - 1] = '\0';
-    g_open_arg[slot][0] = '\0';
+    kfree(g_open_arg[slot]);
+    g_open_arg[slot] = NULL;
     return (int)kstrlen(out);
 }
 
@@ -7504,8 +7494,10 @@ void ui_proc_exit(uint16_t pid)
 
     {
         int slot = ui_slot_of_pid(pid);
-        if (slot >= 0)
-            g_open_arg[slot][0] = '\0';
+        if (slot >= 0 && g_open_arg[slot]) {
+            kfree(g_open_arg[slot]);
+            g_open_arg[slot] = NULL;
+        }
     }
 
     if (g_owner != pid) {
@@ -7583,14 +7575,6 @@ void ui_proc_exit(uint16_t pid)
     gfx_set_origin(0, 0);
     gfx_reset_clip();
     fb_console_resume();
-    if (g_console_save) {
-        fb_info_t *fb = gfx_fb();
-        if (fb->base)
-            kmemcpy(fb->base, g_console_save, g_console_save_bytes);
-        kfree(g_console_save);
-        g_console_save = NULL;
-    }
-    fb_console_sync_back();
     fb_console_set_cursor(true);
 }
 

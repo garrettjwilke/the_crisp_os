@@ -289,7 +289,8 @@ int vfs_mount(const char *dev_name, const char *mountpoint, const char *fs_type)
         return -1;
 
     kmemset(slot, 0, sizeof(*slot));
-    kstrcpy(slot->path, mp);
+    kstrncpy(slot->path, mp, sizeof(slot->path) - 1);
+    slot->path[sizeof(slot->path) - 1] = '\0';
     slot->dev = dev;
 
     /* Explicit fs_type or auto-probe the registered filesystem table */

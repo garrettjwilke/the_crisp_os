@@ -7,6 +7,7 @@
  */
 #include "gui.h"
 #include "crisp.h"
+#include "kalloc.h"
 #include "kstring.h"
 
 #define SND_WORDS     370
@@ -16,7 +17,7 @@
 #define SND_MAIN_OFF  0x0300UL
 
 static volatile uint8_t *g_hw;
-static uint8_t  g_pcm[SND_PCM_MAX];
+static uint8_t *g_pcm;
 static uint16_t g_pcm_len;
 static uint16_t g_pcm_pos;
 static uint16_t g_beep_left;
@@ -91,6 +92,11 @@ int snd_play(const uint8_t *pcm, uint16_t len)
         return -1;
     if (!g_ready)
         snd_init();
+    if (!g_pcm) {
+        g_pcm = (uint8_t *)kmalloc(SND_PCM_MAX);
+        if (!g_pcm)
+            return -1;
+    }
     if (len > SND_PCM_MAX)
         len = SND_PCM_MAX;
     kmemcpy(g_pcm, pcm, len);
@@ -127,7 +133,7 @@ void snd_vbl(void)
         }
         return;
     }
-    if (g_pcm_pos < g_pcm_len) {
+    if (g_pcm && g_pcm_pos < g_pcm_len) {
         for (i = 0; i < SND_WORDS; i++) {
             if (g_pcm_pos < g_pcm_len)
                 snd_put(i, g_pcm[g_pcm_pos++]);

@@ -51,6 +51,11 @@ void proc_init(void)
     g_procs[0].quantum  = PROC_QUANTUM;
     kstrcpy(g_procs[0].name, "init");
     kstrcpy(g_procs[0].cwd, "/");
+    g_procs[0].env = (env_var_t *)kzalloc(sizeof(env_var_t) * ENV_MAX_VARS);
+#ifdef __mc68020__
+    if (radius_has_fpu())
+        g_procs[0].fpu = (proc_fpu_ctx_t *)kzalloc(sizeof(proc_fpu_ctx_t));
+#endif
     fd_init_proc(&g_procs[0]);
     g_current = &g_procs[0];
     tty_init();
@@ -89,26 +94,26 @@ static proc_t *pick_next(void)
  * internal pipeline state preservation across preemptive switches. */
 static void proc_fpu_switch(proc_t *prev, proc_t *next)
 {
-    if (!radius_has_fpu() || prev == next)
+    if (!radius_has_fpu() || prev == next || !prev->fpu || !next->fpu)
         return;
 
-    __asm__ __volatile__("fsave (%0)" : : "a"(prev->fpu.frame) : "memory");
-    if (prev->fpu.frame[0] != 0) {
+    __asm__ __volatile__("fsave (%0)" : : "a"(prev->fpu->frame) : "memory");
+    if (prev->fpu->frame[0] != 0) {
         __asm__ __volatile__(
             "fmovem.x %%fp0-%%fp7,(%0)\n\t"
             "fmovem.l %%fpcr/%%fpsr/%%fpiar,(%1)"
-            : : "a"(prev->fpu.regs), "a"(prev->fpu.ctrl) : "memory"
+            : : "a"(prev->fpu->regs), "a"(prev->fpu->ctrl) : "memory"
         );
     }
 
-    if (next->fpu.frame[0] != 0) {
+    if (next->fpu->frame[0] != 0) {
         __asm__ __volatile__(
             "fmovem.l (%0),%%fpcr/%%fpsr/%%fpiar\n\t"
             "fmovem.x (%1),%%fp0-%%fp7"
-            : : "a"(next->fpu.ctrl), "a"(next->fpu.regs) : "memory"
+            : : "a"(next->fpu->ctrl), "a"(next->fpu->regs) : "memory"
         );
     }
-    __asm__ __volatile__("frestore (%0)" : : "a"(next->fpu.frame) : "memory");
+    __asm__ __volatile__("frestore (%0)" : : "a"(next->fpu->frame) : "memory");
 }
 #endif
 
@@ -286,6 +291,10 @@ static void proc_reap(proc_t *p)
     kalloc_free_pid(p->pid);
     p->image_base = NULL;
     p->stack_base = NULL;
+    p->env = NULL;
+#ifdef __mc68020__
+    p->fpu = NULL;
+#endif
     p->state = PROC_UNUSED;
 }
 
@@ -502,7 +511,30 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
         }
     }
 
+    env_var_t *env_buf = (env_var_t *)kmalloc_pid(sizeof(env_var_t) * ENV_MAX_VARS, pid);
+    if (!env_buf) {
+        kalloc_free_pid(pid);
+        preempt_enable();
+        return -4;
+    }
+#ifdef __mc68020__
+    proc_fpu_ctx_t *fpu_buf = NULL;
+    if (radius_has_fpu()) {
+        fpu_buf = (proc_fpu_ctx_t *)kmalloc_pid(sizeof(proc_fpu_ctx_t), pid);
+        if (!fpu_buf) {
+            kalloc_free_pid(pid);
+            preempt_enable();
+            return -4;
+        }
+        kmemset(fpu_buf, 0, sizeof(*fpu_buf));
+    }
+#endif
+
     kmemset(slot, 0, sizeof(*slot));
+    slot->env        = env_buf;
+#ifdef __mc68020__
+    slot->fpu        = fpu_buf;
+#endif
     slot->pid        = pid;
     slot->ppid       = g_current ? g_current->pid : 0;
     slot->state      = PROC_RUNNABLE;
@@ -538,6 +570,7 @@ int proc_spawn_stdio(const char *path, int argc, char **argv, bool wait,
          * rather than inheriting a shell's SIG_IGN or parent code pointers. */
         kmemset(slot->sig_handler, 0, sizeof(slot->sig_handler));
     } else {
+        kmemset(slot->env, 0, sizeof(env_var_t) * ENV_MAX_VARS);
         kstrcpy(slot->cwd, "/");
         fd_init_proc(slot);
     }

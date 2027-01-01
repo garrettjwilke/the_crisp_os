@@ -12,7 +12,7 @@ SECTIONS
     _kernel_start = .;
 
     .text : {
-        *(.text.entry)
+        KEEP(*(.text.entry))
         *(.text .text.*)
     }
 

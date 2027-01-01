@@ -268,6 +268,17 @@ static int cache_has(int d, int dirty_only)
     return 0;
 }
 
+static void bufs_drop_all(void)
+{
+    if (!g_buf)
+        return;
+    cache_drop();
+    while (g_npark)
+        kfree(g_park[--g_npark]);
+    kfree(g_buf);
+    g_buf = NULL;
+}
+
 static void bufs_release(void)
 {
     int i, any = 0;
@@ -278,13 +289,8 @@ static void bufs_release(void)
         if (g_drv[i].media)
             any = 1;
     }
-    if (!any) {
-        cache_drop();
-        while (g_npark)
-            kfree(g_park[--g_npark]);
-        kfree(g_buf);
-        g_buf = NULL;
-    }
+    if (!any)
+        bufs_drop_all();
 }
 
 static void media_set(int d, int in)
@@ -1220,9 +1226,12 @@ void floppy_idle(void)
     if ((via_get_ticks() - g_last_io) < IDLE_TICKS)
         return;
     lock();
-    if (flush() != FD_OK)
+    int rc = flush();
+    if (rc != FD_OK)
         g_lost = 1;
     motor_off();
+    if (rc == FD_OK)
+        bufs_drop_all();
     unlock();
 }
 

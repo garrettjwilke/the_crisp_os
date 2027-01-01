@@ -58,7 +58,8 @@ else
 endif
 
 CFLAGS  := -m$(CPU) $(KERNEL_OPT) -ffreestanding -fno-builtin -fno-stack-protector \
-           -fno-store-merging $(FRAME_FLAGS) --param=min-pagesize=0 \
+           -fno-store-merging $(FRAME_FLAGS) -ffunction-sections -fdata-sections \
+           --param=min-pagesize=0 \
            -Wall -Wextra -Werror -Isrc/kernel/include -I$(GEN_DIR) \
            -Isrc/kernel/net -Isrc/kernel/net/lwip/include
 ASFLAGS := -m$(CPU) -Isrc/boot -Isrc/kernel/include
@@ -380,7 +381,7 @@ $(OBJROOT)/%.o: %.S $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(OBJROOT)/src/kernel/net/lwip/%.o: src/kernel/net/lwip/%.c | $(OBJROOT)
+$(OBJROOT)/src/kernel/net/lwip/%.o: src/kernel/net/lwip/%.c $(KERNEL_HEADERS) | $(OBJROOT)
 	@mkdir -p $(dir $@)
 	$(CC) $(LWIP_CFLAGS) -c $< -o $@
 
@@ -393,7 +394,7 @@ $(OBJROOT)/%.o: %.c $(KERNEL_HEADERS) | $(OBJROOT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_ELF): $(KERNEL_OBJS) src/kernel/kernel.ld
-	$(LD) --no-warn-rwx-segments -T src/kernel/kernel.ld -Map=$(OBJROOT)/the_crisp.map \
+	$(LD) --no-warn-rwx-segments --gc-sections -T src/kernel/kernel.ld -Map=$(OBJROOT)/the_crisp.map \
 		$(KERNEL_OBJS) $(LIBGCC) -o $@
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $@
@@ -515,7 +516,7 @@ $(OBJROOT)/bin/%: src/bin/%/main.c $$(wildcard src/bin/$$*/*.c) $$(wildcard src/
 ifneq ($(DEBUG),1)
 	$(STRIP) --strip-unneeded $(OBJROOT)/src/bin/$*/$*.elf
 endif
-	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota crisp-settings crisp-desktop crisp-files crisp-setup crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),32768,16384)
+	python3 scripts/elf2crisp.py $(OBJROOT)/src/bin/$*/$*.elf $@ --flags $(if $(filter $*,$(GUI_BASE)),1,0) --stack $(if $(filter sh crisp-dbg crisp-ota crisp-settings crisp-files crisp-setup crisp-terminal crisp-text-edit crisp-monitor crisp-network net,$*),32768,16384)
 
 # ---- Optional / Apps Disk binaries (src/apps/<name>/ -> HD10:/apps/bin) ----
 

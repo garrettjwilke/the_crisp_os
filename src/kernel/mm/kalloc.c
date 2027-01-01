@@ -79,7 +79,7 @@ void kalloc_init(void *heap_start, uint32_t heap_size)
 
 void *kmalloc_pid(uint32_t size, uint16_t pid)
 {
-    if (size == 0)
+    if (size == 0 || size > 0x10000000U)
         return NULL;
 
     uint16_t sr = irq_save();

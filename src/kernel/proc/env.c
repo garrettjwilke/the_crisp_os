@@ -25,9 +25,9 @@ void env_copy(env_var_t *dst, const env_var_t *src)
 void env_init(void)
 {
     proc_t *p = proc_get(0);
-    if (!p)
+    if (!p || !p->env)
         return;
-    kmemset(p->env, 0, sizeof(p->env));
+    kmemset(p->env, 0, sizeof(env_var_t) * ENV_MAX_VARS);
     env_set("PATH",         "/bin:/apps/bin:/usr/bin:/mnt/bin");
     env_set("HOME",         "/");
     env_set("SHELL",        "/bin/sh");

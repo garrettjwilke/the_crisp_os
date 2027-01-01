@@ -265,8 +265,6 @@ static int fat_build_clmt(fat_state_t *f, fat_icache_t *ic)
             pcl = cl;
             ncl++;
             cl = fat_next_clus(f, cl);
-            if (cl == 0x0FFFFFFFU && ncl == 0)
-                break;
         } while (cl == pcl + 1U);
         if (ulen <= tlen) {
             *out++ = ncl;
@@ -276,6 +274,14 @@ static int fat_build_clmt(fat_state_t *f, fat_icache_t *ic)
     tbl[0] = ulen;
     if (ulen <= tlen) {
         *out = 0;
+        if (ulen < tlen) {
+            uint32_t *shrunk = (uint32_t *)kmalloc(ulen * sizeof(uint32_t));
+            if (shrunk) {
+                kmemcpy(shrunk, tbl, ulen * sizeof(uint32_t));
+                kfree(tbl);
+                tbl = shrunk;
+            }
+        }
         ic->clmt = tbl;
         ic->clmt_step = 0;
         ic->clmt_cnt = 0;

@@ -49,8 +49,7 @@ static bool      g_wrap_pending = false;
 static uint8_t   g_batch;
 static uint8_t  *g_draw;
 static uint8_t  *g_back;
-static uint8_t   g_cells[CON_MAX_ROWS][CON_MAX_COLS];
-static uint8_t   g_crev[CON_MAX_ROWS][CON_MAX_COLS];
+static uint8_t   g_cells[CON_MAX_ROWS][CON_MAX_COLS]; /* bits 0..6: ASCII, bit 7: reverse */
 static uint8_t   g_dirty_row[CON_MAX_ROWS];
 static bool      g_dirty_all = true;
 static bool      g_cursor_drawn = false;
@@ -147,7 +146,6 @@ static void shadow_fill_row(uint16_t row)
     if (!g_shadow_ok || row >= g_rows)
         return;
     kmemset(g_cells[row], ' ', g_cols);
-    kmemset(g_crev[row], 0, g_cols);
 }
 
 static void shadow_reset(void)
@@ -164,17 +162,17 @@ static void shadow_reset(void)
 static void put_cell(uint16_t col, uint16_t row, uint8_t ch, bool rev)
 {
     uint8_t idx;
+    uint8_t packed;
 
     if (!g_fb.base || col >= g_cols || row >= g_rows)
         return;
     if (ch < 0x20 || ch > 0x7F)
         ch = '?';
-    if (g_shadow_ok && g_cells[row][col] == ch && g_crev[row][col] == (uint8_t)rev)
+    packed = (uint8_t)(ch | (rev ? 0x80U : 0U));
+    if (g_shadow_ok && g_cells[row][col] == packed)
         return;
-    if (g_shadow_ok) {
-        g_cells[row][col] = ch;
-        g_crev[row][col] = (uint8_t)rev;
-    }
+    if (g_shadow_ok)
+        g_cells[row][col] = packed;
     mark_row_dirty(row);
     idx = (uint8_t)(ch - 0x20);
     fb_blit_glyph6x12_asm(row_ptr(row), font_terminus_6x12[idx],
@@ -329,13 +327,39 @@ void fb_console_suspend(void)
 
 void fb_console_resume(void)
 {
+    uint8_t *base;
+    uint32_t total_longs;
+
     if (!g_suspended)
         return;
     g_suspended = false;
     g_cursor_drawn = false;
     fb_console_attach_back();
-    if (g_cursor_on)
-        draw_cursor_cell(true);
+    if (g_fb.base) {
+        base = g_draw ? g_draw : g_fb.base;
+        total_longs = ((uint32_t)g_fb.stride * g_fb.height) >> 2;
+        fb_clear_asm(base, total_longs, g_dark ? 0xFFFFFFFFUL : 0x00000000UL);
+        if (g_shadow_ok) {
+            for (uint16_t r = 0; r < g_rows; r++) {
+                uint8_t *rp = row_ptr(r);
+                for (uint16_t c = 0; c < g_cols; c++) {
+                    uint8_t packed = g_cells[r][c];
+                    uint8_t ch = (uint8_t)(packed & 0x7FU);
+                    bool rev = (packed & 0x80U) != 0;
+                    if (ch == ' ' && !rev)
+                        continue;
+                    if (ch < 0x20 || ch > 0x7F)
+                        ch = '?';
+                    fb_blit_glyph6x12_asm(rp, font_terminus_6x12[ch - 0x20],
+                                          g_fb.stride,
+                                          (uint32_t)g_left_pad + (uint32_t)c * TTY_FONT_W,
+                                          glyph_invert_flag(rev));
+                }
+            }
+        }
+        g_dirty_all = true;
+        present_console();
+    }
 }
 
 void fb_console_init(const fb_info_t *fb)
@@ -371,10 +395,8 @@ static void scroll_up(void)
     fb_clear_asm(last_row, row_bytes >> 2, g_dark ? 0xFFFFFFFFUL : 0x00000000UL);
 
     if (g_shadow_ok) {
-        for (uint16_t r = 0; r + 1U < g_rows; r++) {
+        for (uint16_t r = 0; r + 1U < g_rows; r++)
             kmemcpy(g_cells[r], g_cells[r + 1U], g_cols);
-            kmemcpy(g_crev[r], g_crev[r + 1U], g_cols);
-        }
         shadow_fill_row((uint16_t)(g_rows - 1U));
     }
     g_dirty_all = true;

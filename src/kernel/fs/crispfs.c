@@ -17,6 +17,7 @@
 #include "crisp.h"
 #include "vfs.h"
 #include "proc.h"
+#include "kalloc.h"
 #include "kstring.h"
 
 #define CRISPFS_MAGIC       "CRSPFS02"
@@ -2017,9 +2018,8 @@ static int op_sync(vfs_mount_t *mnt)
     return r;
 }
 
-#define CRISPFS_IO_NEST  2
-
-typedef struct {
+typedef struct crispfs_io_save {
+    struct crispfs_io_save *prev;
     uint8_t     sec[512];
     uint8_t     ind[512];
     uint8_t     dind[512];
@@ -2040,13 +2040,14 @@ typedef struct {
     int         ind_dirty;
 } crispfs_io_save_t;
 
-static crispfs_io_save_t g_io_save[CRISPFS_IO_NEST];
-static int               g_io_depth;
+static crispfs_io_save_t *g_io_stack;
+static int                g_io_depth;
 
 void crispfs_io_enter(void)
 {
-    if (g_io_depth < CRISPFS_IO_NEST) {
-        crispfs_io_save_t *s = &g_io_save[g_io_depth];
+    crispfs_io_save_t *s = (crispfs_io_save_t *)kmalloc(sizeof(*s));
+    if (s) {
+        s->prev = g_io_stack;
         kmemcpy(s->sec, g_sec_buf, 512);
         kmemcpy(s->ind, g_ind_buf, 512);
         kmemcpy(s->dind, g_dind_buf, 512);
@@ -2065,6 +2066,7 @@ void crispfs_io_enter(void)
         s->ind_dev = g_ind_cache_dev;
         s->ind_blk = g_ind_cache_blk;
         s->ind_dirty = g_ind_cache_dirty;
+        g_io_stack = s;
     }
     g_io_depth++;
     g_ino_dev = 0;
@@ -2087,8 +2089,9 @@ void crispfs_io_leave(void)
     if (g_ind_cache_dirty && g_ind_cache_dev && g_ind_cache_blk != 0)
         blk_write(g_ind_cache_dev, g_ind_cache_blk, 1, g_ind_buf);
     g_io_depth--;
-    if (g_io_depth < CRISPFS_IO_NEST) {
-        crispfs_io_save_t *s = &g_io_save[g_io_depth];
+    if (g_io_stack) {
+        crispfs_io_save_t *s = g_io_stack;
+        g_io_stack = s->prev;
         kmemcpy(g_sec_buf, s->sec, 512);
         kmemcpy(g_ind_buf, s->ind, 512);
         kmemcpy(g_dind_buf, s->dind, 512);
@@ -2107,6 +2110,7 @@ void crispfs_io_leave(void)
         g_ind_cache_dev = s->ind_dev;
         g_ind_cache_blk = s->ind_blk;
         g_ind_cache_dirty = s->ind_dirty;
+        kfree(s);
     }
 }
 

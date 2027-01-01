@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "net.h"
 #include "netif.h"
+#include "kalloc.h"
 #include "kstring.h"
 #include "syscall.h"
 #include "pty.h"
@@ -20,7 +21,7 @@ typedef struct {
     uint16_t count;
     uint16_t readers;
     uint16_t writers;
-    uint8_t  buf[PIPE_BUF_SIZE];
+    uint8_t *buf;
 } kpipe_t;
 
 static kpipe_t g_pipes[PIPE_MAX];
@@ -294,8 +295,11 @@ void pipe_unref(int idx, int wr)
         if (g_pipes[idx].readers > 0)
             g_pipes[idx].readers--;
     }
-    if (g_pipes[idx].readers == 0 && g_pipes[idx].writers == 0)
+    if (g_pipes[idx].readers == 0 && g_pipes[idx].writers == 0) {
+        if (g_pipes[idx].buf)
+            kfree(g_pipes[idx].buf);
         kmemset(&g_pipes[idx], 0, sizeof(g_pipes[idx]));
+    }
 }
 
 int pipe_create_fds(int fds[2])
@@ -312,15 +316,21 @@ int pipe_create_fds(int fds[2])
     }
     if (idx < 0)
         return -1;
+    uint8_t *pbuf = (uint8_t *)kmalloc(PIPE_BUF_SIZE);
+    if (!pbuf)
+        return -1;
     kmemset(&g_pipes[idx], 0, sizeof(g_pipes[idx]));
     g_pipes[idx].used = true;
     g_pipes[idx].readers = 1;
     g_pipes[idx].writers = 1;
+    g_pipes[idx].buf = pbuf;
     int r = fd_alloc(p, FD_PIPE, (int16_t)idx, 1, 0, 0);
     int w = fd_alloc(p, FD_PIPE, (int16_t)idx, 0, 1, 1);
     if (r < 0 || w < 0) {
         if (r >= 0) fd_close(p, r);
         if (w >= 0) fd_close(p, w);
+        if (g_pipes[idx].buf)
+            kfree(g_pipes[idx].buf);
         kmemset(&g_pipes[idx], 0, sizeof(g_pipes[idx]));
         return -1;
     }
@@ -331,7 +341,7 @@ int pipe_create_fds(int fds[2])
 
 int pipe_read(int idx, void *buf, uint32_t len)
 {
-    if (idx < 0 || idx >= PIPE_MAX || !g_pipes[idx].used || !buf)
+    if (idx < 0 || idx >= PIPE_MAX || !g_pipes[idx].used || !g_pipes[idx].buf || !buf)
         return -1;
     kpipe_t *p = &g_pipes[idx];
     while (p->count == 0) {
@@ -354,7 +364,7 @@ int pipe_read(int idx, void *buf, uint32_t len)
 
 int pipe_write(int idx, const void *buf, uint32_t len)
 {
-    if (idx < 0 || idx >= PIPE_MAX || !g_pipes[idx].used || !buf)
+    if (idx < 0 || idx >= PIPE_MAX || !g_pipes[idx].used || !g_pipes[idx].buf || !buf)
         return -1;
     kpipe_t *p = &g_pipes[idx];
     const uint8_t *src = (const uint8_t *)buf;

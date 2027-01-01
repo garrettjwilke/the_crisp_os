@@ -34,7 +34,7 @@ typedef struct {
     uint8_t      rom_ok;
     int16_t      rom_id;
     uint16_t     pad;
-    char         filename[VFS_MAX_NAME];
+    char         filename[48];
     crisp_font_t font;
     uint8_t     *alloc_buf;
     uint32_t     alloc_bytes;
@@ -229,8 +229,8 @@ void font_scan_disk(void)
                 kmemset(s, 0, sizeof(*s));
                 s->used = 1;
                 s->src = FONT_SRC_DISK;
-                kstrncpy(s->filename, de->name, VFS_MAX_NAME - 1);
-                s->filename[VFS_MAX_NAME - 1] = '\0';
+                kstrncpy(s->filename, de->name, sizeof(s->filename) - 1);
+                s->filename[sizeof(s->filename) - 1] = '\0';
                 copy_name(s->font.name, hdr.name);
                 s->font.flags = (uint16_t)(hdr.flags | GFX_FONT_F_DISK);
                 s->font.first_char = hdr.first_char;

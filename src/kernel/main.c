@@ -264,7 +264,7 @@ void kmain(void)
     kputs("========================================================\n");
 
     uint32_t kbytes = (uint32_t)(_kernel_end - _kernel_start);
-    uint32_t heap_end = (uint32_t)(uintptr_t)fb.base - 0x4000UL;
+    uint32_t heap_end = (uint32_t)(uintptr_t)fb.base - 0x0400UL;
     uint8_t *ramdisk_base = NULL;
     uint32_t ramdisk_size = 0;
 

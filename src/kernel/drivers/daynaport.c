@@ -10,6 +10,7 @@
 #include "daynaport.h"
 #include "net.h"
 #include "proc.h"
+#include "kalloc.h"
 #include "kstring.h"
 
 #define DP_READ6     0x08
@@ -28,7 +29,7 @@
 #define DP_MORE      0x10
 
 static netif_hw_t *g_hw;
-static uint8_t     g_rx[DP_RX_CAP];
+static uint8_t    *g_rx;
 static uint16_t    g_pq_off[8];
 static uint16_t    g_pq_len[8];
 static uint8_t     g_pq_r, g_pq_w, g_pq_n;
@@ -113,7 +114,7 @@ static void pq_push(uint16_t off, uint32_t len)
 
 static int pq_pop(const uint8_t **frame_out, uint32_t *out_len)
 {
-    if (g_pq_n == 0)
+    if (!g_rx || g_pq_n == 0)
         return 0;
     *frame_out = g_rx + g_pq_off[g_pq_r];
     if (out_len)
@@ -125,10 +126,15 @@ static int pq_pop(const uint8_t **frame_out, uint32_t *out_len)
 
 static int dp_fill_queue(void)
 {
+    if (!g_rx) {
+        g_rx = (uint8_t *)kmalloc(DP_RX_CAP);
+        if (!g_rx)
+            return -1;
+    }
     uint8_t cdb[6] = { DP_READ6, 0, 0, 0x1F, 0xFF, 0 };
     uint32_t got = 0;
     g_net_stats.dp_read6_calls++;
-    int st = dp_cmd(cdb, 6, g_rx, sizeof(g_rx), 0, &got);
+    int st = dp_cmd(cdb, 6, g_rx, DP_RX_CAP, 0, &got);
     if (st != 0) {
         g_net_stats.dp_last_scsi_status = (uint32_t)st;
         return -1;

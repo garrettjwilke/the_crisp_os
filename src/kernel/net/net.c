@@ -421,14 +421,18 @@ int32_t sys_netstats(sys_netstats_t *out, uint32_t reset)
         out->lwip_udp_recv   = lwip_stats.udp.recv;
         out->lwip_udp_drop   = lwip_stats.udp.drop;
         out->lwip_udp_chkerr = lwip_stats.udp.chkerr;
+#if MEM_STATS
         out->lwip_mem_used   = (uint32_t)lwip_stats.mem.used;
         out->lwip_mem_max    = (uint32_t)lwip_stats.mem.max;
         out->lwip_mem_err    = lwip_stats.mem.err;
+#endif
+#if MEMP_STATS
         if (lwip_stats.memp[MEMP_PBUF_POOL]) {
             out->lwip_pbuf_used = (uint32_t)lwip_stats.memp[MEMP_PBUF_POOL]->used;
             out->lwip_pbuf_max  = (uint32_t)lwip_stats.memp[MEMP_PBUF_POOL]->max;
             out->lwip_pbuf_err  = lwip_stats.memp[MEMP_PBUF_POOL]->err;
         }
+#endif
 #endif
 
         uint32_t cnt = (g_net_ev_total < NET_DBG_EVENTS_MAX)
@@ -454,12 +458,16 @@ int32_t sys_netstats(sys_netstats_t *out, uint32_t reset)
         kmemset(&lwip_stats.ip,   0, sizeof(lwip_stats.ip));
         kmemset(&lwip_stats.tcp,  0, sizeof(lwip_stats.tcp));
         kmemset(&lwip_stats.udp,  0, sizeof(lwip_stats.udp));
+#if MEM_STATS
         lwip_stats.mem.err = 0;
         lwip_stats.mem.max = lwip_stats.mem.used;
+#endif
+#if MEMP_STATS
         if (lwip_stats.memp[MEMP_PBUF_POOL]) {
             lwip_stats.memp[MEMP_PBUF_POOL]->err = 0;
             lwip_stats.memp[MEMP_PBUF_POOL]->max = lwip_stats.memp[MEMP_PBUF_POOL]->used;
         }
+#endif
 #endif
     }
     return 0;

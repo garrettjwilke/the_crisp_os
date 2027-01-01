@@ -2,13 +2,14 @@
  * Shared 1-bit drawing helpers for screensaver modules.
  */
 #include "crisp_saver.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define DISC_MAX_R 120
 #define DISC_MAX_D (DISC_MAX_R * 2 + 1)
 #define DISC_STRIDE ((DISC_MAX_D + 7) / 8)
 
-static uint8_t g_disc_bits[DISC_STRIDE * DISC_MAX_D];
+static uint8_t *g_disc_bits;
 static int g_disc_r = -1;
 static int g_disc_black = -1;
 
@@ -107,6 +108,13 @@ static void disc_rebuild(int r, int black)
 void crisp_saver_disc(int cx, int cy, int r, int black)
 {
     gfx_bitblt_req_t req;
+    if (!g_disc_bits) {
+        g_disc_bits = (uint8_t *)malloc(DISC_STRIDE * DISC_MAX_D);
+        if (!g_disc_bits)
+            return;
+        g_disc_r = -1;
+        g_disc_black = -1;
+    }
     if (r < 1)
         r = 1;
     if (r > DISC_MAX_R)

@@ -99,7 +99,7 @@ typedef struct fs_ops {
 
 typedef struct vfs_mount {
     bool            active;
-    char            path[VFS_MAX_PATH];   /* e.g. "/", "/dev", "/mnt" */
+    char            path[64];             /* e.g. "/", "/dev", "/mnt" */
     blk_dev_t      *dev;
     const fs_ops_t *ops;
     void           *fs_data;

@@ -19,7 +19,6 @@
 
 #define SOCK_TCP_RX_MAX   24576
 #define SOCK_DGRAM_RX_MAX 4096
-#define SOCK_DGRAM_TMP    2048
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM  2
@@ -62,7 +61,6 @@ typedef struct {
 } ksock_dgram_hdr_t;
 
 static ksock_t g_socks[SOCK_FD_COUNT];
-static uint8_t g_dgram_tmp[SOCK_DGRAM_TMP];
 
 static ksock_t *sock_get(int fd)
 {
@@ -77,11 +75,12 @@ int sock_is_fd(int fd)
     return fd >= SOCK_FD_BASE && fd < SOCK_FD_BASE + SOCK_FD_COUNT;
 }
 
-static void sock_dgram_push(ksock_t *s, const uint8_t *data, uint16_t len,
-                            uint32_t ip, uint16_t port)
+static void sock_dgram_push_pbuf(ksock_t *s, struct pbuf *p, uint16_t off,
+                                 uint32_t ip, uint16_t port)
 {
-    if (!s || !data || !s->rx)
+    if (!s || !p || !s->rx)
         return;
+    uint16_t len = (p->tot_len > off) ? (uint16_t)(p->tot_len - off) : 0;
     uint32_t need = (uint32_t)sizeof(ksock_dgram_hdr_t) + (uint32_t)len;
     if (need > (uint32_t)(s->rx_cap - s->rx_len)) {
         /* Drop whole datagram cleanly rather than corrupting framing */
@@ -103,7 +102,7 @@ static void sock_dgram_push(ksock_t *s, const uint8_t *data, uint16_t len,
     uint8_t *dst = s->rx + s->rx_off + s->rx_len;
     kmemcpy(dst, &hdr, sizeof(hdr));
     if (len)
-        kmemcpy(dst + sizeof(hdr), data, len);
+        pbuf_copy_partial(p, dst + sizeof(hdr), len, off);
     s->rx_len = (uint16_t)(s->rx_len + need);
 }
 
@@ -116,9 +115,8 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         if (p) pbuf_free(p);
         return;
     }
-    uint16_t n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), 0);
     uint32_t ip = addr ? ip_addr_get_ip4_u32(addr) : 0;
-    sock_dgram_push(s, g_dgram_tmp, n, ip, port);
+    sock_dgram_push_pbuf(s, p, 0, ip, port);
     pbuf_free(p);
 }
 
@@ -136,11 +134,8 @@ static u8_t raw_recv_cb(void *arg, struct raw_pcb *pcb, struct pbuf *p,
         if ((v >> 4) == 4)
             off = (uint16_t)((v & 0x0F) * 4);
     }
-    uint16_t n = 0;
-    if (p->tot_len > off)
-        n = pbuf_copy_partial(p, g_dgram_tmp, sizeof(g_dgram_tmp), off);
     uint32_t ip = addr ? ip_addr_get_ip4_u32(addr) : 0;
-    sock_dgram_push(s, g_dgram_tmp, n, ip, 0);
+    sock_dgram_push_pbuf(s, p, off, ip, 0);
     pbuf_free(p);
     return 1;
 }

@@ -4,6 +4,7 @@
 #include <crisp_xdg.h>
 #include <gen_icons.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -49,7 +50,7 @@ typedef struct {
     uint8_t  icon_kind;
 } popup_item_t;
 
-static popup_item_t g_items[POPUP_MAX];
+static popup_item_t *g_items;
 static int g_nitems;
 static int g_dir_mode;
 static int g_sort_recent; /* 0 = A-Z top-down, 1 = Most Recent bottom-up (max 10) */
@@ -96,6 +97,11 @@ void apps_popup_close(void)
     g_apps_need_sb = 0;
     g_apps_content_h = 0;
     g_dir_mode = 0;
+    g_nitems = 0;
+    if (g_items) {
+        free(g_items);
+        g_items = NULL;
+    }
     g_root_dir[0] = '\0';
     g_cur_dir[0] = '\0';
     g_hot = -1;
@@ -134,12 +140,17 @@ static const gfx_icon_set_t *item_icon(const popup_item_t *it)
 
 static void load_apps_items(void)
 {
-    crisp_app_ent_t all[CRISP_APP_MAX];
-    int n = crisp_app_scan(all, CRISP_APP_MAX);
+    int n = 0;
+    const crisp_app_ent_t *all = crisp_app_catalog(&n);
     int i;
 
     g_nitems = 0;
-    if (n < 0)
+    if (!g_items) {
+        g_items = (popup_item_t *)malloc(sizeof(popup_item_t) * POPUP_MAX);
+        if (!g_items)
+            return;
+    }
+    if (!all || n < 0)
         n = 0;
     for (i = 0; i < n && g_nitems < POPUP_MAX; i++) {
         popup_item_t *it;
@@ -172,6 +183,11 @@ static void load_dir_items(void)
     int start, i, j, count;
 
     g_nitems = 0;
+    if (!g_items) {
+        g_items = (popup_item_t *)malloc(sizeof(popup_item_t) * POPUP_MAX);
+        if (!g_items)
+            return;
+    }
     /* 1. Always put "Open in Files" at the top */
     {
         popup_item_t *it = &g_items[g_nitems++];

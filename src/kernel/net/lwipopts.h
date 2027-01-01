@@ -24,7 +24,14 @@
 #define LWIP_AUTOIP                 0
 #define LWIP_ACD                    0
 
+#include "kalloc.h"
+
 #define MEM_ALIGNMENT               4
+#define MEM_LIBC_MALLOC             1
+#define MEMP_MEM_MALLOC             1
+#define mem_clib_malloc(s)          kmalloc((uint32_t)(s))
+#define mem_clib_free(p)            kfree(p)
+#define mem_clib_calloc(n, s)       kzalloc((uint32_t)(n) * (uint32_t)(s))
 #define MEM_SIZE                    (32 * 1024)
 #define MEMP_NUM_PBUF               24
 #define MEMP_NUM_UDP_PCB            4
@@ -60,8 +67,8 @@
 #define IGMP_STATS                  0
 #define UDP_STATS                   1
 #define TCP_STATS                   1
-#define MEM_STATS                   1
-#define MEMP_STATS                  1
+#define MEM_STATS                   0
+#define MEMP_STATS                  0
 #define SYS_STATS                   0
 #define MIB2_STATS                  0
 #define LWIP_DEBUG                  0
