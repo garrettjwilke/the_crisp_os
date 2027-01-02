@@ -265,7 +265,13 @@ void kmain(void)
     fb.height = MAC_FB_HEIGHT;
     fb.stride = MAC_FB_STRIDE;
 
-    fb_console_init(&fb);
+    bool quiet_boot = !(bi->magic == BOOT_INFO_MAGIC &&
+                        (bi->boot_flags & BOOT_FLAG_VERBOSE));
+
+    if (quiet_boot)
+        fb_console_init_quiet(&fb);
+    else
+        fb_console_init(&fb);
 
     kputs("========================================================\n");
     kprintf("  the crisp OS %s  |  the crisp kernel (m68k)\n", CRISP_VERSION);
@@ -343,6 +349,8 @@ void kmain(void)
             use_adb ? "ADB (Mac SE/Classic)" : "Mac Plus VIA",
             (uint32_t)bi->rom_version);
     gfx_init(&fb);
+    boot_splash_begin(quiet_boot);
+    boot_splash_step(15, "Starting hardware...");
     mouse_init(use_adb);
     cursor_init();
     snd_init();
@@ -350,6 +358,7 @@ void kmain(void)
     ui_kernel_init();
     irq_enable();
 
+    boot_splash_step(30, "Scanning SCSI bus...");
     scsi_init();
     if (ramdisk_base && ramdisk_size >= 512U) {
         if (blk_register_ramdisk("root", ramdisk_base, ramdisk_size / 512U) == 0) {
@@ -357,8 +366,10 @@ void kmain(void)
                     ramdisk_size >> 10, ramdisk_base);
         }
     }
+    boot_splash_step(45, "Initializing devices...");
     floppy_init();
     net_init();
+    boot_splash_step(60, "Mounting root filesystem...");
     vfs_init();
 
     if (vfs_mount("root", "/", "crispfs") == 0)
@@ -380,6 +391,7 @@ void kmain(void)
     }
 
     /* Auto-mount disks listed in /etc/mounts (e.g. HD40_the_crisp_home.hda -> /home) */
+    boot_splash_step(75, "Mounting disks...");
     mount_from_etc_mounts();
     vfs_mkdir("/media");
     disk_automount_fixed();
@@ -391,6 +403,7 @@ void kmain(void)
         int grc = proc_spawn("/bin/crisp-setup", 1, guargv, true);
         if (grc < 0 || init_home_and_xdg()) {
             char *clargv[2] = { "/bin/setup", NULL };
+            boot_splash_end();
             proc_spawn("/bin/setup", 1, clargv, true);
             (void)init_home_and_xdg();
         }
@@ -401,6 +414,7 @@ void kmain(void)
         int rcfd = vfs_open("/etc/rc", O_RDONLY);
         if (rcfd >= 0) {
             vfs_close(rcfd);
+            boot_splash_step(88, "Running startup script...");
             kputs("init:   running /etc/rc\n");
             char *rc_argv[2] = { "/bin/sh", "/etc/rc" };
             proc_spawn("/bin/sh", 2, rc_argv, true);
@@ -412,14 +426,19 @@ void kmain(void)
         char *desk_argv[1];
         int rc;
 
+        boot_splash_step(100, "Starting desktop...");
+        boot_splash_handoff();
         kprintf("init:   starting %s\n", desk);
         desk_argv[0] = (char *)desk;
         rc = proc_spawn(desk, 1, desk_argv, true);
+        if (fb_console_is_suspended())
+            fb_console_resume();
         if (rc < 0)
             kprintf("init: desktop failed (%d); falling back to shell\n", rc);
         else
             kprintf("init: desktop exited (%d); starting shell\n", rc);
     } else {
+        boot_splash_end();
         int fd = vfs_open("/etc/motd", O_RDONLY);
         if (fd >= 0) {
             char buf[256];

@@ -47,6 +47,7 @@ static int g_done = 0;
 static int g_cancelled = 0;
 static int g_countdown = 0;
 static int g_force_mode = 0;
+static int g_boot_card = 0;
 static ui_button_t g_boot_btn = { "Boot", UI_W_DEFAULT, 0, 0 };
 
 static uint16_t be16(const uint8_t *p)
@@ -298,21 +299,31 @@ static void scan_boot_targets(int is_68020)
 
 static void layout(const gfx_rect_t *c, gfx_rect_t *list_r, gfx_rect_t *btn_r)
 {
+    int pad_x = g_boot_card ? 16 : 12;
+    int list_top = g_boot_card ? 94 : 44;
+    int bottom_pad = g_boot_card ? 14 : 10;
     int list_h = g_count * ROW_H + 4;
-    if (list_h < 56)
-        list_h = 56;
-    if (list_h > c->h - 84)
-        list_h = c->h - 84;
+    int max_h = c->h - list_top - bottom_pad - 30;
+    if (list_h < 52)
+        list_h = 52;
+    if (list_h > max_h)
+        list_h = max_h;
 
-    list_r->x = (int16_t)(c->x + 12);
-    list_r->y = (int16_t)(c->y + 44);
-    list_r->w = (int16_t)(c->w - 24);
+    list_r->x = (int16_t)(c->x + pad_x);
+    list_r->y = (int16_t)(c->y + list_top);
+    list_r->w = (int16_t)(c->w - pad_x * 2);
     list_r->h = (int16_t)list_h;
 
-    btn_r->w = 88;
+    btn_r->w = 84;
     btn_r->h = 20;
-    btn_r->x = (int16_t)(c->x + c->w - 12 - btn_r->w);
-    btn_r->y = (int16_t)(c->y + c->h - 10 - btn_r->h);
+    btn_r->x = (int16_t)(c->x + c->w - pad_x - btn_r->w);
+    btn_r->y = (int16_t)(c->y + c->h - bottom_pad - btn_r->h);
+}
+
+static void draw_centered(int cx, int y, int font_id, const char *text)
+{
+    int w = gfx_measure_text_ex(text, -1, font_id, GFX_TEXT_NORMAL);
+    gfx_draw_text_ex(cx - w / 2, y, text, -1, font_id, GFX_TEXT_NORMAL);
 }
 
 static void draw(void)
@@ -332,10 +343,23 @@ static void draw(void)
         gfx_rect_t fill = { 0, 0, c.w, c.h };
         char status[64];
 
-        gfx_fill_rect(&fill, GFX_PAT_WHITE);
-        gfx_draw_header(c.x + 12, c.y + 8, "Select Startup Disk");
-        gfx_draw_text(c.x + 12, c.y + 26,
-                      "Choose an OS (Up/Down, 1-9, Enter, or click):");
+        if (g_boot_card) {
+            const gfx_icon_set_t *ic = ui_app_icon("crisp-desktop");
+            int cx = c.x + c.w / 2;
+
+            gfx_fill_rect(&fill, GFX_PAT_WHITE);
+            gfx_box(&fill, GFX_BOX_DOUBLE, GFX_PAT_WHITE);
+            if (ic)
+                gfx_draw_icon_size(cx - 16, c.y + 16, ic, 32);
+            draw_centered(cx, c.y + 56, UI_FONT_CHROME, "Select Startup Disk");
+            draw_centered(cx, c.y + 76, UI_FONT_BODY,
+                          "Choose an OS (Up/Down, 1-9, Enter, or click)");
+        } else {
+            gfx_fill_rect(&fill, GFX_PAT_WHITE);
+            gfx_draw_header(c.x + 12, c.y + 8, "Select Startup Disk");
+            gfx_draw_text(c.x + 12, c.y + 26,
+                          "Choose an OS (Up/Down, 1-9, Enter, or click):");
+        }
 
         /* Framed OS list box */
         gfx_fill_rect(&list_r, GFX_PAT_WHITE);
@@ -376,11 +400,11 @@ static void draw(void)
         }
 
         if (g_countdown > 0)
-            snprintf(status, sizeof(status), "Booting selection in %ds...", g_countdown);
+            snprintf(status, sizeof(status), "Booting in %ds...", g_countdown);
         else
             snprintf(status, sizeof(status), "Press Enter or click Boot");
 
-        gfx_draw_text(c.x + 12, btn_r.y + 4, status);
+        gfx_draw_text(list_r.x, btn_r.y + 4, status);
         ui_w_button_draw(&btn_r, &g_boot_btn);
     } while (ui_win_more_draw(g_win));
 
@@ -458,25 +482,38 @@ int main(int argc, char **argv)
         return 0;
     ui_get_work_area(&wa);
 
-    win_h = 24 + 44 + (g_count * ROW_H + 4) + 46;
-    if (win_h < 180)
-        win_h = 180;
-    if (win_h > wa.h - 16)
-        win_h = wa.h - 16;
+    g_boot_card = (!g_force_mode && ui_is_owner());
 
     memset(&d, 0, sizeof(d));
-    d.type  = UI_WIN_SETTINGS;
-    d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_MOVABLE |
-              UI_WF_BORDER | UI_WF_SHADOW;
-    if (g_force_mode)
-        d.flags |= UI_WF_CLOSE_BTN;
-    d.w = 376;
-    d.h = (int16_t)win_h;
+    if (g_boot_card) {
+        win_h = 94 + (g_count * ROW_H + 4) + 46;
+        if (win_h < 196)
+            win_h = 196;
+        if (win_h > wa.h - 16)
+            win_h = wa.h - 16;
+        d.type  = UI_WIN_OVERLAY;
+        d.flags = UI_WF_CUSTOM | UI_WF_NO_MARGIN;
+        d.w = 320;
+        d.h = (int16_t)win_h;
+    } else {
+        win_h = 24 + 44 + (g_count * ROW_H + 4) + 46;
+        if (win_h < 180)
+            win_h = 180;
+        if (win_h > wa.h - 16)
+            win_h = wa.h - 16;
+        d.type  = UI_WIN_SETTINGS;
+        d.flags = UI_WF_CUSTOM | UI_WF_TITLEBAR | UI_WF_MOVABLE |
+                  UI_WF_BORDER | UI_WF_SHADOW;
+        if (g_force_mode)
+            d.flags |= UI_WF_CLOSE_BTN;
+        d.w = 376;
+        d.h = (int16_t)win_h;
+        d.title = "the crisp bootloader";
+    }
     if (d.w > wa.w - 16)
         d.w = (int16_t)(wa.w - 16);
     d.x = (int16_t)(wa.x + (wa.w - d.w) / 2);
     d.y = (int16_t)(wa.y + (wa.h - d.h) / 2);
-    d.title = "the crisp bootloader";
 
     g_win = ui_win_create(&d);
     if (g_win < 0) {
@@ -577,7 +614,8 @@ int main(int argc, char **argv)
     }
 
     ui_timer_cancel(g_win, TIMER_COUNTDOWN);
-    ui_win_destroy(g_win);
+    if (!g_boot_card)
+        ui_win_destroy(g_win);
     ui_shutdown();
 
     if (g_cancelled)

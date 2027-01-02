@@ -281,7 +281,7 @@ void fb_console_attach_back(void)
 {
     uint32_t bytes;
 
-    if (!g_fb.base || g_fb.stride != MAC_FB_STRIDE || g_fb.height != MAC_FB_HEIGHT)
+    if (!g_fb.base || g_suspended || g_fb.stride != MAC_FB_STRIDE || g_fb.height != MAC_FB_HEIGHT)
         return;
     if (g_back)
         return;
@@ -362,7 +362,7 @@ void fb_console_resume(void)
     }
 }
 
-void fb_console_init(const fb_info_t *fb)
+static void fb_console_init_common(const fb_info_t *fb)
 {
     g_fb = *fb;
     g_cols = fb->width / TTY_FONT_W;
@@ -380,7 +380,21 @@ void fb_console_init(const fb_info_t *fb)
     g_defer_present = false;
     g_back = NULL;
     g_draw = g_fb.base;
+}
+
+void fb_console_init(const fb_info_t *fb)
+{
+    fb_console_init_common(fb);
+    g_suspended = false;
     fb_console_clear();
+}
+
+void fb_console_init_quiet(const fb_info_t *fb)
+{
+    fb_console_init_common(fb);
+    shadow_reset();
+    g_suspended = true;
+    g_dirty_all = true;
 }
 
 static void scroll_up(void)

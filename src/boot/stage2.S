@@ -48,8 +48,12 @@ stage2_entry:
 	bne.s	1f
 	btst	#2,0x174+7
 	beq.s	2f
-1:	moveq	#BOOT_FLAG_MENU,%d0
-2:	lea	boot_flags(%pc),%a0
+1:	ori.l	#BOOT_FLAG_MENU,%d0
+2:	| Capture 'V' (key 0x09 -> byte 1 bit 1) for verbose TTY boot
+	btst	#1,0x174+1
+	beq.s	3f
+	ori.l	#BOOT_FLAG_VERBOSE,%d0
+3:	lea	boot_flags(%pc),%a0
 	move.l	%d0,(%a0)
 
 	| Check Block 31 bootcfg for one-shot Mac OS chainload (skip on floppy ramdisk)

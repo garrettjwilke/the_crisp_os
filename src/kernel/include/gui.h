@@ -10,6 +10,7 @@
 void     gfx_init(const fb_info_t *fb);
 void     gfx_get_info(gfx_info_t *out);
 int      gfx_backbuffer_enable(uint16_t pid);
+void     gfx_backbuffer_sync_from_fb(void);
 void     gfx_backbuffer_disable(void);
 uint8_t *gfx_back_base(void);
 int      gfx_back_snapshot(uint16_t pid);

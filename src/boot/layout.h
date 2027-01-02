@@ -23,7 +23,8 @@
 #define BOOT_ACT_MACOS  1
 
 /* boot_info_t.boot_flags bits */
-#define BOOT_FLAG_MENU  0x00000001  /* Space or Option held at ROM startup */
+#define BOOT_FLAG_MENU    0x00000001  /* Space or Option held at ROM startup */
+#define BOOT_FLAG_VERBOSE 0x00000002  /* 'V' held at ROM startup for TTY logs */
 
 /* Offsets in stage 2 header at STAGE2_ADDR */
 #define S2_MAGIC        0   /* 16 bytes: "the crisp boot\0\0" */

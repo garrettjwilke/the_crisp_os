@@ -1658,7 +1658,13 @@ static void redraw_all(void)
     int i;
     gfx_set_origin(0, 0);
     gfx_reset_clip();
-    gfx_clear(UI_DESK_PATTERN);
+    if (boot_splash_active()) {
+        fb_info_t *fb = gfx_fb();
+        if (fb && fb->base)
+            gfx_fill_rect(0, 0, fb->width, fb->height, GFX_PAT_GRAY);
+    } else {
+        gfx_clear(UI_DESK_PATTERN);
+    }
     for (i = 0; i < (int)g_order_n; i++) {
         int slot = (int)g_order[i];
         if (g_wins[slot].used && !g_wins[slot].minimized)
@@ -2233,8 +2239,12 @@ static void expose_screen_rect(const gfx_rect_t *r)
     gfx_set_origin(0, 0);
     for (p = 0; p < n; p++) {
         gfx_set_clip(&desk[p]);
-        fill_pat_or_id(desk[p].x, desk[p].y, desk[p].w, desk[p].h,
-                       g_theme_pats.desktop_pat, g_theme_pats.desktop_custom);
+        if (boot_splash_active()) {
+            gfx_fill_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h, GFX_PAT_GRAY);
+        } else {
+            fill_pat_or_id(desk[p].x, desk[p].y, desk[p].w, desk[p].h,
+                           g_theme_pats.desktop_pat, g_theme_pats.desktop_custom);
+        }
         if (top_sys_critical_win())
             gfx_dim_rect(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
         gfx_queue_present(desk[p].x, desk[p].y, desk[p].w, desk[p].h);
@@ -2801,12 +2811,17 @@ int ui_init(void)
     g_auto_busy_ticks = 0;
     g_auto_busy = 0;
 
+    if (boot_splash_active())
+        boot_splash_mark_dirty();
     fb_console_suspend();
     gfx_backbuffer_enable(cur->pid);
     ui_gui_lock();
     gfx_set_origin(0, 0);
     gfx_reset_clip();
-    redraw_all();
+    if (boot_splash_active())
+        gfx_backbuffer_sync_from_fb();
+    else
+        redraw_all();
     cursor_enable(true);
     ui_gui_unlock();
     return 0;
@@ -2861,8 +2876,10 @@ int ui_shutdown(void)
     gfx_backbuffer_disable();
     gfx_set_origin(0, 0);
     gfx_reset_clip();
-    fb_console_resume();
-    fb_console_set_cursor(true);
+    if (!boot_splash_active()) {
+        fb_console_resume();
+        fb_console_set_cursor(true);
+    }
     return 0;
 }
 
@@ -7574,8 +7591,10 @@ void ui_proc_exit(uint16_t pid)
     gfx_backbuffer_disable();
     gfx_set_origin(0, 0);
     gfx_reset_clip();
-    fb_console_resume();
-    fb_console_set_cursor(true);
+    if (!boot_splash_active()) {
+        fb_console_resume();
+        fb_console_set_cursor(true);
+    }
 }
 
 static void win_adjust_for_menu_strip(ui_win_t *w, int had_strip, int now_strip)

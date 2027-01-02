@@ -122,6 +122,10 @@ void kprintf(const char *fmt, ...)
 void panic(const char *msg)
 {
     irq_disable();
+    if (boot_splash_active())
+        boot_splash_end();
+    else if (fb_console_is_suspended())
+        fb_console_resume();
     kprintf("\n*** the crisp kernel panic: %s ***\n", msg);
     for (;;)
         __asm__ __volatile__("stop #0x2700");
@@ -152,7 +156,9 @@ void exception_handler(uint32_t *frame, uint32_t vec)
         pc = *(uint32_t *)((uint16_t *)frame + 1);
     }
 
-    if (fb_console_is_suspended())
+    if (boot_splash_active())
+        boot_splash_end();
+    else if (fb_console_is_suspended())
         fb_console_resume();
 
     kprintf("\n*** the crisp exception (vector %u) ***\n", vec);

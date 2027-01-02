@@ -190,6 +190,13 @@ int gfx_backbuffer_enable(uint16_t pid)
     return 0;
 }
 
+void gfx_backbuffer_sync_from_fb(void)
+{
+    if (!g_back || !g_fb.base || g_back_bytes == 0)
+        return;
+    fb_scroll_asm(g_back, g_fb.base, g_back_bytes >> 2);
+}
+
 void gfx_back_free_snapshot(void)
 {
     if (g_snap) {

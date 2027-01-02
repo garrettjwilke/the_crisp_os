@@ -92,6 +92,7 @@ KERNEL_ASM_SRCS := \
 
 KERNEL_C_SRCS := \
 	src/kernel/main.c \
+	src/kernel/boot_splash.c \
 	src/kernel/kprintf.c \
 	src/kernel/lib/kstring.c \
 	src/kernel/lib/inflate.c \

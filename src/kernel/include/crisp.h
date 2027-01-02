@@ -194,6 +194,7 @@ void fb_cursor_restamp_asm(const fb_cursor_op_t *op);
 
 /* Console (kernel/drivers/fb_console.c) */
 void fb_console_init(const fb_info_t *fb);
+void fb_console_init_quiet(const fb_info_t *fb);
 void fb_console_clear(void);
 void fb_console_putc(char c);
 void fb_console_puts(const char *s);
@@ -208,6 +209,14 @@ void fb_console_attach_back(void);
 void fb_console_sync_back(void);
 void fb_console_get_fb(fb_info_t *out);
 bool fb_console_is_suspended(void);
+
+/* Quiet boot loading screen (kernel/boot_splash.c) */
+void boot_splash_begin(bool quiet);
+void boot_splash_step(int percent, const char *status);
+void boot_splash_mark_dirty(void);
+void boot_splash_handoff(void);
+void boot_splash_end(void);
+bool boot_splash_active(void);
 
 /* Formatted output (kernel/kprintf.c) */
 void kprintf(const char *fmt, ...);
