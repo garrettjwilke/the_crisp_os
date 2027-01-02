@@ -6,6 +6,7 @@
  */
 #include "crisp.h"
 #include "vfs.h"
+#include "proc.h"
 #include "kstring.h"
 #include "kalloc.h"
 #include "floppy.h"
@@ -576,6 +577,8 @@ static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
     int lfn_expect = 0;
     int lfn_ok = 0;
 
+    uint32_t last_lba = 0xFFFFFFFFU;
+
     kmemset(lfn, 0, sizeof(lfn));
 
     for (;;) {
@@ -584,8 +587,11 @@ static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
         const uint8_t *e;
         if (fat_dir_lba(f, dir_clus, slot, &lba, &idx) != 0)
             return -1;
-        if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
-            return -1;
+        if (lba != last_lba) {
+            if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+                return -1;
+            last_lba = lba;
+        }
         e = g_dir_sec + idx * 32;
         slot++;
 
@@ -1013,6 +1019,108 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
     kstrncpy(out->name, name, VFS_MAX_NAME - 1);
     out->name[VFS_MAX_NAME - 1] = '\0';
     return 0;
+}
+
+static int fat_readdir_batch(vfs_mount_t *mnt, const char *rel,
+                             uint32_t start_index, vfs_dirent_t *out,
+                             uint32_t max_entries)
+{
+    fat_state_t *f = (fat_state_t *)mnt->fs_data;
+    fat_entry_t dir;
+    if (!out || max_entries == 0)
+        return 0;
+    if (fat_resolve(f, rel, &dir) != 0 || !(dir.attr & 0x10))
+        return -1;
+
+    uint32_t seen = 0;
+    uint32_t got = 0;
+    uint32_t slot = 0;
+    uint32_t last_lba = 0xFFFFFFFFU;
+    char lfn[VFS_MAX_NAME];
+    uint8_t lfn_sum = 0;
+    int lfn_expect = 0;
+    int lfn_ok = 0;
+    kmemset(lfn, 0, sizeof(lfn));
+
+    while (got < max_entries) {
+        uint32_t lba;
+        int idx;
+        const uint8_t *e;
+        if (fat_dir_lba(f, dir.first_clus, slot, &lba, &idx) != 0)
+            break;
+        if (lba != last_lba) {
+            if (blk_read(f->dev, lba, 1, g_dir_sec) != 0)
+                break;
+            last_lba = lba;
+        }
+        e = g_dir_sec + idx * 32;
+        slot++;
+
+        if (e[0] == 0x00)
+            break;
+        if (e[0] == 0xE5) {
+            lfn_ok = 0;
+            lfn_expect = 0;
+            continue;
+        }
+        if (e[11] == 0x0F) {
+            int seq = e[0] & 0x1F;
+            if (seq < 1 || seq > 20) {
+                lfn_ok = 0;
+                lfn_expect = 0;
+                continue;
+            }
+            if (e[0] & 0x40) {
+                kmemset(lfn, 0, sizeof(lfn));
+                lfn_sum = e[13];
+                lfn_expect = seq;
+                lfn_ok = 1;
+            }
+            if (!lfn_ok || seq != lfn_expect || e[13] != lfn_sum) {
+                lfn_ok = 0;
+                lfn_expect = 0;
+                continue;
+            }
+            fat_lfn_put(lfn, seq, e);
+            lfn_expect = seq - 1;
+            continue;
+        }
+        if (e[11] & 0x08) {
+            lfn_ok = 0;
+            lfn_expect = 0;
+            continue;
+        }
+
+        char name[VFS_MAX_NAME];
+        if (lfn_ok && lfn_expect == 0 && lfn[0] && fat_lfn_checksum(e) == lfn_sum)
+            kstrncpy(name, lfn, VFS_MAX_NAME - 1);
+        else
+            format_83_name(e, name);
+        name[VFS_MAX_NAME - 1] = '\0';
+        lfn_ok = 0;
+        lfn_expect = 0;
+        if (name[0] == '\0')
+            continue;
+
+        if (seen >= start_index) {
+            fat_entry_t ent;
+            entry_loc(f, e, lba, idx, &ent);
+            uint16_t mode = (ent.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0755U);
+            uint32_t ino = icache_put_at(f, ent.first_clus, ent.size, mode,
+                                         ent.lba, (uint16_t)ent.idx);
+            if (ino == 0)
+                break;
+            out[got].ino = ino;
+            out[got].mode = mode;
+            out[got].size = ent.size;
+            out[got].mtime = ent.mtime;
+            kstrncpy(out[got].name, name, VFS_MAX_NAME - 1);
+            out[got].name[VFS_MAX_NAME - 1] = '\0';
+            got++;
+        }
+        seen++;
+    }
+    return (int)got;
 }
 
 static int fat_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
@@ -1865,27 +1973,190 @@ static int fat_chmod(vfs_mount_t *mnt, const char *rel, uint16_t mode)
     return fat_stat(mnt, rel, &st) == 0 ? 0 : -1;
 }
 
+static int op_fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
+{
+    int r;
+    preempt_disable();
+    r = fat_mount(mnt, dev);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
+{
+    int r;
+    preempt_disable();
+    r = fat_stat(mnt, rel, st);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_dirent_t *out)
+{
+    int r;
+    preempt_disable();
+    r = fat_readdir(mnt, rel, index, out);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_readdir_batch(vfs_mount_t *mnt, const char *rel,
+                                uint32_t start_index, vfs_dirent_t *out,
+                                uint32_t max_entries)
+{
+    int r;
+    preempt_disable();
+    r = fat_readdir_batch(mnt, rel, start_index, out, max_entries);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_read(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, void *buf, uint32_t len)
+{
+    int r;
+    preempt_disable();
+    r = fat_read(mnt, ino, offset, buf, len);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_write(vfs_mount_t *mnt, uint32_t ino, uint32_t offset, const void *buf, uint32_t len)
+{
+    int r;
+    preempt_disable();
+    r = fat_write(mnt, ino, offset, buf, len);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t *out_ino)
+{
+    int r;
+    preempt_disable();
+    r = fat_create(mnt, rel, mode, out_ino);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_truncate(vfs_mount_t *mnt, uint32_t ino, uint32_t new_size)
+{
+    int r;
+    preempt_disable();
+    r = fat_truncate(mnt, ino, new_size);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_unlink(vfs_mount_t *mnt, const char *rel)
+{
+    int r;
+    preempt_disable();
+    r = fat_unlink(mnt, rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel)
+{
+    int r;
+    preempt_disable();
+    r = fat_rename(mnt, old_rel, new_rel);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_chmod(vfs_mount_t *mnt, const char *rel, uint16_t mode)
+{
+    int r;
+    preempt_disable();
+    r = fat_chmod(mnt, rel, mode);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
+{
+    int r;
+    preempt_disable();
+    r = fat_statfs(mnt, out);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_sync(vfs_mount_t *mnt)
+{
+    int r;
+    preempt_disable();
+    r = fat_sync(mnt);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_retain(vfs_mount_t *mnt, uint32_t ino)
+{
+    int r;
+    preempt_disable();
+    r = fat_retain(mnt, ino);
+    preempt_enable();
+    return r;
+}
+
+static void op_fat_release(vfs_mount_t *mnt, uint32_t ino)
+{
+    preempt_disable();
+    fat_release(mnt, ino);
+    preempt_enable();
+}
+
+static int op_fat_format(blk_dev_t *dev, const char *label)
+{
+    int r;
+    preempt_disable();
+    r = fat_format(dev, label);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_label(vfs_mount_t *mnt, char *out, uint32_t cap)
+{
+    int r;
+    preempt_disable();
+    r = fat_label(mnt, out, cap);
+    preempt_enable();
+    return r;
+}
+
+static int op_fat_set_label(vfs_mount_t *mnt, const char *label)
+{
+    int r;
+    preempt_disable();
+    r = fat_set_label(mnt, label);
+    preempt_enable();
+    return r;
+}
+
 const fs_ops_t fat_ops = {
     .name     = "fat",
-    .mount    = fat_mount,
+    .mount    = op_fat_mount,
     .umount   = NULL,
-    .stat     = fat_stat,
-    .readdir  = fat_readdir,
-    .read     = fat_read,
-    .write    = fat_write,
-    .create   = fat_create,
-    .truncate = fat_truncate,
-    .unlink   = fat_unlink,
-    .rename   = fat_rename,
-    .rmdir    = fat_unlink,
-    .chmod    = fat_chmod,
+    .stat     = op_fat_stat,
+    .readdir  = op_fat_readdir,
+    .readdir_batch = op_fat_readdir_batch,
+    .read     = op_fat_read,
+    .write    = op_fat_write,
+    .create   = op_fat_create,
+    .truncate = op_fat_truncate,
+    .unlink   = op_fat_unlink,
+    .rename   = op_fat_rename,
+    .rmdir    = op_fat_unlink,
+    .chmod    = op_fat_chmod,
     .symlink  = NULL,
     .readlink = NULL,
-    .statfs   = fat_statfs,
-    .sync     = fat_sync,
-    .retain   = fat_retain,
-    .release  = fat_release,
-    .format   = fat_format,
-    .label    = fat_label,
-    .set_label = fat_set_label,
+    .statfs   = op_fat_statfs,
+    .sync     = op_fat_sync,
+    .retain   = op_fat_retain,
+    .release  = op_fat_release,
+    .format   = op_fat_format,
+    .label    = op_fat_label,
+    .set_label = op_fat_set_label,
 };

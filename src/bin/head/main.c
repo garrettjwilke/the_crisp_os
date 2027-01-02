@@ -1,6 +1,7 @@
 /* /bin/head — the crisp OS coreutil */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <crisp_help.h>
@@ -10,13 +11,22 @@ int main(int argc, char **argv)
     if (crisp_maybe_help(argc, argv, "head")) return 0;
     unsigned max_lines = 10;
     const char *file = NULL;
-    if (argc == 2) {
-        if (argv[1][0] >= '0' && argv[1][0] <= '9') max_lines = (unsigned)atoi(argv[1]);
-        else file = argv[1];
-    } else if (argc >= 3) {
-        max_lines = (unsigned)atoi(argv[1]);
-        file = argv[2];
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+        max_lines = (unsigned)atoi(argv[i + 1]);
+        i += 2;
+    } else if (i < argc && argv[i][0] == '-' && argv[i][1] == 'n' && argv[i][2]) {
+        max_lines = (unsigned)atoi(argv[i] + 2);
+        i++;
+    } else if (i < argc && argv[i][0] == '-' && argv[i][1] >= '0' && argv[i][1] <= '9') {
+        max_lines = (unsigned)atoi(argv[i] + 1);
+        i++;
+    } else if (i < argc && argv[i][0] >= '0' && argv[i][0] <= '9') {
+        max_lines = (unsigned)atoi(argv[i]);
+        i++;
     }
+    if (i < argc)
+        file = argv[i];
     int fd = STDIN_FILENO;
     if (file) {
         fd = open(file, O_RDONLY);

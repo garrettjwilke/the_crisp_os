@@ -1,0 +1,62 @@
+#!/bin/sh
+# Test scripts longer than the old 32-line limit (60+ lines)
+FAIL=0
+N=0
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+N=$((N + 1))
+if [ $N -ne 50 ]; then
+    echo "FAIL: long script stopped early at N=$N (want 50)"
+    FAIL=1
+fi
+if [ $FAIL -eq 0 ]; then
+    echo "PASS: test_long.sh"
+fi
+exit $FAIL
