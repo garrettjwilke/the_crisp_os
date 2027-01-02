@@ -1249,7 +1249,7 @@ void ui_w_dropdown_draw(const gfx_rect_t *r, const ui_dropdown_t *dd)
         gfx_pop_clip();
     }
 
-    if (dd->pressed || dd->open)
+    if ((dd->pressed & 1U) || dd->open)
         gfx_invert_rect(r->x + 1, r->y + 1, r->w - 2, r->h - 2);
 
     if ((dd->flags & UI_W_FOCUSED) && !(dd->flags & UI_W_DISABLED) && !dd->open)
@@ -1294,17 +1294,25 @@ static int dropdown_event_impl(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_
 
     if (dd->open) {
         dd_popup_rect(r, dd, &pop);
-        if (ev->type == UI_EV_MOUSE_DOWN) {
+        if (ev->type == UI_EV_MOUSE_DOWN || ev->type == UI_EV_DOUBLE_CLICK) {
             if (pt_in(&pop, ev->x, ev->y)) {
                 int idx = ((int)ev->y - (pop.y + 2)) / 14;
                 if (idx >= 0 && idx < (int)dd->count && idx < 8)
                     dd->selected = (int16_t)idx;
                 dd->open = 0;
+                dd->pressed |= 2U; /* swallow matching MOUSE_UP */
                 return 1;
             }
             dd->open = 0;
+            dd->pressed |= 2U; /* swallow matching MOUSE_UP */
             return 1;
         }
+        if (ev->type == UI_EV_MOUSE_UP) {
+            dd->pressed &= (uint8_t)~2U;
+            return 1;
+        }
+        if (ev->type == UI_EV_MOUSE_WHEEL)
+            return 1;
         if (ev->type == UI_EV_KEY) {
             if (ev->key == UI_KEY_ESC) {
                 dd->open = 0;
@@ -1326,8 +1334,20 @@ static int dropdown_event_impl(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_
         return 0;
     }
 
+    if (dd->pressed & 2U) {
+        if (ev->type == UI_EV_MOUSE_UP) {
+            dd->pressed &= (uint8_t)~2U;
+            return 1;
+        }
+        if (ev->type == UI_EV_DOUBLE_CLICK)
+            return 1;
+        if (ev->type == UI_EV_MOUSE_DOWN)
+            dd->pressed &= (uint8_t)~2U;
+    }
+
     if (ev->type == UI_EV_MOUSE_DOWN && pt_in(r, ev->x, ev->y)) {
         dd->open = 1;
+        dd->pressed |= 2U;
         return 1;
     }
     if (ev->type == UI_EV_KEY && (dd->flags & UI_W_FOCUSED)) {
@@ -1376,9 +1396,10 @@ static void widget_fast_redraw_dropdown(uint16_t win, const gfx_rect_t *r,
 int ui_w_dropdown_event(const gfx_rect_t *r, ui_dropdown_t *dd, const ui_event_t *ev)
 {
     int was_open = dd ? dd->open : 0;
+    int old_sel = dd ? (int)dd->selected : -1;
     int rc = dropdown_event_impl(r, dd, ev);
 
-    if (rc && ev)
+    if (rc && ev && dd && (was_open != (int)dd->open || old_sel != (int)dd->selected))
         widget_fast_redraw_dropdown(ev->win, r, dd, was_open);
     return rc;
 }

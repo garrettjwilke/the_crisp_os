@@ -3,6 +3,7 @@
  */
 #include "pat_editor.h"
 #include "net_page.h"
+#include "boot_page.h"
 #include "ext_page.h"
 #include "wombat_page.h"
 #include <crisp_user.h>
@@ -29,6 +30,7 @@ enum {
     PG_SAVER,
     PG_SOUND,
     PG_NET,
+    PG_BOOT,
     PG_COUNT
 };
 
@@ -42,7 +44,8 @@ static const ui_sidebar_item_t g_items[] = {
     { "Mouse", 0, 0 },
     { "Screensaver", 0, 0 },
     { "Sound", 0, 0 },
-    { "Network", 0, 0 }
+    { "Network", 0, 0 },
+    { "Boot", 0, 0 }
 };
 
 static ui_sidebar_item_t g_all_items[PG_COUNT + EXT_PAGE_MAX + 1];
@@ -1040,6 +1043,9 @@ static void draw_page(const gfx_rect_t *page)
     case PG_NET:
         settings_net_draw(page);
         break;
+    case PG_BOOT:
+        settings_boot_draw(page);
+        break;
     default:
         if (g_wom_page >= 0 && g_sb.selected == g_wom_page)
             settings_wombat_draw(page);
@@ -1073,6 +1079,8 @@ static void draw(void)
             saver_delay_geom(&page, &dd);
             ui_w_dropdown_draw_popup(&dd, &g_delay_dd);
         }
+        if (g_sb.selected == PG_BOOT)
+            settings_boot_draw_overlay(&page);
     } while (ui_win_more_draw(g_win));
     ui_win_end_draw();
 }
@@ -1104,6 +1112,8 @@ static void settings_fast_page(void)
             saver_delay_geom(&page, &dd);
             ui_w_dropdown_draw_popup(&dd, &g_delay_dd);
         }
+        if (g_sb.selected == PG_BOOT)
+            settings_boot_draw_overlay(&page);
         ui_win_end_draw();
     } else {
         ui_win_invalidate(g_win, &page);
@@ -1527,6 +1537,7 @@ static int click_page(const gfx_rect_t *page, int x, int y)
         return 0;
     }
     case PG_NET:
+    case PG_BOOT:
         (void)x;
         (void)y;
         return 0;
@@ -1563,6 +1574,8 @@ static void select_page_by_name(const char *name)
         g_sb.selected = PG_SAVER;
     else if (strcmp(name, "sound") == 0)
         g_sb.selected = PG_SOUND;
+    else if (strcmp(name, "boot") == 0)
+        g_sb.selected = PG_BOOT;
     else if (strcmp(name, "wombat") == 0 ||
              strcmp(name, "open-wombat") == 0 ||
              strcmp(name, "openwombat") == 0) {
@@ -1596,6 +1609,7 @@ int main(int argc, char **argv)
         g_npanel_pins = 0;
     load_user();
     settings_net_init();
+    settings_boot_init();
     ext_pages_init();
     settings_wombat_init();
     saver_ui_init();
@@ -1832,6 +1846,16 @@ int main(int argc, char **argv)
                               (int16_t)(page.w - 8), 16 };
             if (ui_w_textfield_event(&tf, &g_user_tf, &ev)) {
                 save_user();
+                continue;
+            }
+        }
+        if (g_sb.selected == PG_BOOT && ev.win == (uint16_t)g_win) {
+            int was_open = settings_boot_overlay_open();
+            if (settings_boot_event(&page, &ev)) {
+                if (was_open && !settings_boot_overlay_open())
+                    ui_win_invalidate(g_win, 0);
+                else
+                    settings_fast_page();
                 continue;
             }
         }

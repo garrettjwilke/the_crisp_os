@@ -22,6 +22,10 @@
 #define BOOT_ACT_NONE   0
 #define BOOT_ACT_MACOS  1
 
+/* bootcfg_t.flags bits (offset 11 in Block 31) */
+#define BOOTCFG_FLAG_SKIP_MENU 0x01 /* Skip boot menu unless Space/Option held */
+#define BOOTCFG_FLAG_VERBOSE   0x02 /* Disable quiet boot, show kernel/TTY logs */
+
 /* boot_info_t.boot_flags bits */
 #define BOOT_FLAG_MENU    0x00000001  /* Space or Option held at ROM startup */
 #define BOOT_FLAG_VERBOSE 0x00000002  /* 'V' held at ROM startup for TTY logs */
@@ -64,7 +68,7 @@ typedef struct {
     uint8_t  next_action;   /* BOOT_ACT_NONE / BOOT_ACT_MACOS */
     uint8_t  target_scsi;   /* SCSI ID to chainload (0..6) */
     uint8_t  last_scsi;     /* Remembered default SCSI ID (0xFF = self) */
-    uint8_t  reserved;      /* 0 */
+    uint8_t  flags;         /* BOOTCFG_FLAG_* bits */
     uint32_t last_part_lba; /* Remembered default partition start LBA */
     uint32_t target_part;   /* Target HFS partition start LBA */
     uint32_t drv_start;     /* Target Apple_Driver start LBA */

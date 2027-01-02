@@ -111,7 +111,7 @@ static int load_bootcfg(bootcfg_t *cfg)
     cfg->next_action   = sec[8];
     cfg->target_scsi   = sec[9];
     cfg->last_scsi     = sec[10];
-    cfg->reserved      = sec[11];
+    cfg->flags         = sec[11];
     cfg->last_part_lba = be32(sec + 12);
     cfg->target_part   = be32(sec + 16);
     cfg->drv_start     = be32(sec + 20);
@@ -134,7 +134,7 @@ static int save_bootcfg(const bootcfg_t *cfg)
     sec[8]  = cfg->next_action;
     sec[9]  = cfg->target_scsi;
     sec[10] = cfg->last_scsi;
-    sec[11] = 0;
+    sec[11] = cfg->flags;
     wr_be32(sec + 12, cfg->last_part_lba);
     wr_be32(sec + 16, cfg->target_part);
     wr_be32(sec + 20, cfg->drv_start);
@@ -460,10 +460,6 @@ int main(int argc, char **argv)
     if (g_count == 0)
         return 0;
 
-    /* Fast-boot with zero delay when only 1 OS is present and no hotkey held */
-    if (!g_force_mode && !hw.boot_menu_hotkey && g_count < 2)
-        return 0;
-
     load_bootcfg(&cfg);
 
     /* Pre-select remembered default OS if still present */
@@ -476,6 +472,24 @@ int main(int argc, char **argv)
                 break;
             }
         }
+    }
+
+    /* Fast-boot with zero delay when only 1 OS is present or skip-menu is set
+     * (unless Space/Option hotkey was held or --force was passed). */
+    if (!g_force_mode && !hw.boot_menu_hotkey &&
+        (g_count < 2 || (cfg.flags & BOOTCFG_FLAG_SKIP_MENU))) {
+        const boot_entry_t *chosen = &g_entries[g_sel];
+        if (chosen->os_type == OS_MACOS) {
+            cfg.next_action = BOOT_ACT_MACOS;
+            cfg.target_scsi = chosen->scsi_id;
+            cfg.target_part = chosen->part_start;
+            cfg.drv_start   = chosen->drv_start;
+            cfg.drv_blocks  = chosen->drv_blocks;
+            cfg.drv_entry   = chosen->drv_entry;
+            save_bootcfg(&cfg);
+            sys_call0(SYS_REBOOT);
+        }
+        return 0;
     }
 
     if (ui_init() != 0)

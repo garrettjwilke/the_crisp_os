@@ -331,6 +331,11 @@ void kmain(void)
     proc_init();
     env_init();
 
+    /* Draw the quiet boot loading screen as early as possible (before VIA/ADB) */
+    gfx_init(&fb);
+    boot_splash_begin(quiet_boot);
+    boot_splash_step(15, "Starting hardware...");
+
     bool use_adb = (bi->rom_version != MAC_ROM_VER_PLUS);
 
     kprintf("kernel: %u bytes @ %p | heap: %u KB\n",
@@ -348,9 +353,6 @@ void kmain(void)
     kprintf("kbd:    %s (ROM 0x%04x)\n",
             use_adb ? "ADB (Mac SE/Classic)" : "Mac Plus VIA",
             (uint32_t)bi->rom_version);
-    gfx_init(&fb);
-    boot_splash_begin(quiet_boot);
-    boot_splash_step(15, "Starting hardware...");
     mouse_init(use_adb);
     cursor_init();
     snd_init();

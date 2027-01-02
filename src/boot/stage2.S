@@ -67,6 +67,13 @@ stage2_entry:
 	lea	cfg_buf(%pc),%a4
 	cmpi.l	#BOOTCFG_MAGIC,(%a4)
 	bne.w	no_chainload
+
+	| Honor persistent verbose-boot flag (BOOTCFG_FLAG_VERBOSE = bit 1)
+	btst	#1,11(%a4)
+	beq.s	1f
+	lea	boot_flags(%pc),%a0
+	ori.l	#BOOT_FLAG_VERBOSE,(%a0)
+1:
 	cmpi.b	#BOOT_ACT_MACOS,8(%a4)
 	bne.w	no_chainload
 
