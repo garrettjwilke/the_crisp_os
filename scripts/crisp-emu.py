@@ -29,10 +29,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-DEBUG_HDA = REPO / "build" / "HD00_the_crisp_os_DEBUG.hda"
-HOME_HDA = REPO / "build" / "HD20_the_crisp_home.hda"
-APPS_HDA = REPO / "build" / "HD10_the_crisp_apps_DEBUG.hda"
-APPS_HDA_REL = REPO / "build" / "HD10_the_crisp_apps.hda"
+DEBUG_HDA = REPO / "build" / "HD60_the_crisp_os_DEBUG.hda"
+HOME_HDA = REPO / "build" / "HD40_the_crisp_home.hda"
+APPS_HDA = REPO / "build" / "HD50_the_crisp_apps_DEBUG.hda"
+APPS_HDA_REL = REPO / "build" / "HD50_the_crisp_apps.hda"
 WIKI_HDA = REPO / "build" / "HD30_nugwiki.hda"
 SNOWW_DEBUG = REPO / "emu" / "the_crisp_DEBUG.snoww"
 RUN_DIR = REPO / "build" / "emu-run" / "latest"

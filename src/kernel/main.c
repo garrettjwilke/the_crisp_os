@@ -59,7 +59,7 @@ static void mount_from_etc_mounts(void)
             }
 
             if (dev[0] && mp[0]) {
-                if (blk_find(dev)) {
+                if (!vfs_is_mounted(mp) && blk_find(dev)) {
                     vfs_mkdir(mp); /* ok if already exists */
                     if (vfs_mount(dev, mp, fstype) == 0) {
                         kprintf("mounts: %s -> %s (%s)\n",
@@ -117,7 +117,7 @@ static bool init_home_and_xdg(void)
             env_set("PATH", "/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
         else
             env_set("PATH", "/bin:/apps/bin:/usr/bin:/mnt/bin");
-        kputs("home:   NOT MOUNTED (attach HD20_the_crisp_home.hda on SCSI ID 2)\n");
+        kputs("home:   NOT MOUNTED (attach HD40_the_crisp_home.hda on SCSI ID 4)\n");
         return false;
     }
 
@@ -368,7 +368,17 @@ void kmain(void)
     if (vfs_mount(NULL, "/dev", "devfs") == 0)
         kputs("vfs:    mounted devfs on /dev\n");
 
-    /* Auto-mount disks listed in /etc/mounts (e.g. HD20_the_crisp_home.hda -> /home) */
+    /* Multi-OS graphical boot picker (skipped on floppy ramdisk boots) */
+    if (!ramdisk_base) {
+        int bfd = vfs_open("/bin/crisp-boot", O_RDONLY);
+        if (bfd >= 0) {
+            char *bargv[2] = { "/bin/crisp-boot", NULL };
+            vfs_close(bfd);
+            proc_spawn("/bin/crisp-boot", 1, bargv, true);
+        }
+    }
+
+    /* Auto-mount disks listed in /etc/mounts (e.g. HD40_the_crisp_home.hda -> /home) */
     mount_from_etc_mounts();
     vfs_mkdir("/media");
     disk_automount_fixed();

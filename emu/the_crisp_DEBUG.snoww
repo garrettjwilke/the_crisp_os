@@ -19,31 +19,31 @@
   "devices": [
     {
       "bus": "SCSI",
-      "slot": "0",
+      "slot": "6",
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD00_the_crisp_os_DEBUG.hda"
+          "media": "../build/HD60_the_crisp_os_DEBUG.hda"
         }
       }
     },
     {
       "bus": "SCSI",
-      "slot": "1",
+      "slot": "5",
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD10_the_crisp_apps_DEBUG.hda"
+          "media": "../build/HD50_the_crisp_apps_DEBUG.hda"
         }
       }
     },
     {
       "bus": "SCSI",
-      "slot": "2",
+      "slot": "4",
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD20_the_crisp_home.hda"
+          "media": "../build/HD40_the_crisp_home.hda"
         }
       }
     },
@@ -59,7 +59,7 @@
     },
     {
       "bus": "SCSI",
-      "slot": "4",
+      "slot": "0",
       "model": "DaynaPortScsiLink",
       "function": {
         "Ethernet": {

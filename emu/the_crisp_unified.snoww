@@ -19,17 +19,17 @@
   "devices": [
     {
       "bus": "SCSI",
-      "slot": "0",
+      "slot": "6",
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD00_the_crisp_os_unified.hda"
+          "media": "../build/HD60_the_crisp_os_unified.hda"
         }
       }
     },
     {
       "bus": "SCSI",
-      "slot": "4",
+      "slot": "0",
       "model": "DaynaPortScsiLink",
       "function": {
         "Ethernet": {

@@ -159,7 +159,8 @@ typedef struct {
     char     rom_date[12];
     uint8_t  boot_from_floppy;
     uint8_t  boot_from_ramdisk;
-    uint8_t  pad2[2];
+    uint8_t  boot_menu_hotkey;
+    uint8_t  pad2;
 } sys_hwinfo_t;
 
 typedef struct {

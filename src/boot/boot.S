@@ -2,8 +2,9 @@
 |
 | Loaded by the Mac Plus / SE / Classic ROM from blocks 0-1 of the boot volume.
 | Executed at offset 0x8A via bra.w from byte 2 of the boot block header.
-| Position-independent: uses the ROM's _Read trap to load stage 2 into
-| STAGE2_ADDR, fills in the stage 2 header, and jumps to S2_ENTRY.
+| Position-independent: preserves the Mac ROM entry registers & return stack
+| (for one-shot Mac OS chainloading), loads stage 2 into STAGE2_ADDR, fills in
+| the stage 2 header, and jumps to S2_ENTRY.
 
 #include "layout.h"
 
@@ -16,6 +17,11 @@ payload_off:
 kernel_len:
 	.long	0			| patched by mkimage.py: kernel byte length (512-aligned)
 1:
+	| Save Mac ROM registers right on top of the ROM return address
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
+	movea.l	%sp,%a3			| %a3 = saved regs ptr (60(%a3) = ROM ret PC)
+	lea	_start-0x8A(%pc),%a2	| %a2 = Mac ROM 1024-byte boot-block buffer
+
 	| Verify at least 4 MB RAM (MIN_MEMTOP)
 	cmpi.l	#MIN_MEMTOP,0x108	| MemTop
 	bhs.s	2f
@@ -62,6 +68,8 @@ ok:
 	move.l	kernel_len(%pc),S2_INFO_LEN(%a1)
 	move.w	0x210,S2_INFO_DRIVE(%a1)
 	move.w	0xB34,S2_INFO_REFNUM(%a1)
+	move.l	%a2,S2_ROM_BB_PTR(%a1)
+	move.l	%a3,S2_ROM_REGS(%a1)
 	jmp	S2_ENTRY(%a1)
 
 	.even

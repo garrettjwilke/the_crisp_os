@@ -354,6 +354,8 @@ int32_t syscall_dispatch(uint32_t num, uint32_t a1, uint32_t a2, uint32_t a3, ui
             blk_dev_t *root = blk_find("root");
             hw->boot_from_ramdisk = (root && root->ram_base) ? 1 : 0;
             hw->boot_from_floppy = hw->boot_from_ramdisk ? 1 : 0;
+            hw->boot_menu_hotkey = (bi->magic == BOOT_INFO_MAGIC &&
+                                    (bi->boot_flags & BOOT_FLAG_MENU)) ? 1 : 0;
         }
         return 0;
     }

@@ -205,6 +205,23 @@ def build_hfs_dsk(boot_code, stage2, kernel, kernel020=None, ramdisk=None, volna
         max_key_len=37, tree_depth=1)
     disk[9 * 512:10 * 512] = make_catalog_root_leaf(volname)
 
+    # Block 31 (0x3E00): default persistent bootloader config (CBCF v1, 5s timeout)
+    bootcfg = bytearray(512)
+    struct.pack_into('>IHHBBBBIIIHH', bootcfg, 0,
+                     0x43424346,  # magic = "CBCF"
+                     1,           # version = 1
+                     5,           # timeout_sec = 5
+                     0,           # next_action = BOOT_ACT_NONE
+                     0,           # target_scsi = 0
+                     0xFF,        # last_scsi = 0xFF (default to self)
+                     0,           # reserved
+                     0,           # last_part_lba
+                     0,           # target_part
+                     0,           # drv_start
+                     0,           # drv_blocks
+                     0)           # drv_entry
+    disk[31 * 512:32 * 512] = bootcfg
+
     # Write stage 2 + kernel payload at PAYLOAD_OFFSET (block 32)
     disk[PAYLOAD_OFFSET:PAYLOAD_OFFSET + len(payload)] = payload
     return bytes(disk), k_aligned

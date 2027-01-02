@@ -26,24 +26,24 @@ DEBUG   ?= 0
 BUILD   := build
 
 # Release objects stay in build/obj_*; debug objects live in build/debug/
-# so `make debug` never rewrites HD00_the_crisp_os.hda.
+# so `make debug` never rewrites HD60_the_crisp_os.hda.
 ifeq ($(DEBUG),1)
   VARIANT_DIR := $(BUILD)/debug
   OPT_FLAGS   := -Og -g -DCRISP_DEBUG=1
   FRAME_FLAGS := -fno-omit-frame-pointer
-  HDA_NAME    := HD00_the_crisp_os_DEBUG.hda
+  HDA_NAME    := HD60_the_crisp_os_DEBUG.hda
   DSK_NAME    := the_crisp_os_DEBUG.dsk
-  APPS_HDA    := $(BUILD)/HD10_the_crisp_apps_DEBUG.hda
+  APPS_HDA    := $(BUILD)/HD50_the_crisp_apps_DEBUG.hda
 else
   VARIANT_DIR := $(BUILD)
   OPT_FLAGS   := -O2 -DNDEBUG
   FRAME_FLAGS := -fomit-frame-pointer
-  APPS_HDA    := $(BUILD)/HD10_the_crisp_apps.hda
+  APPS_HDA    := $(BUILD)/HD50_the_crisp_apps.hda
   ifeq ($(CPU),68020)
-    HDA_NAME := HD00_the_crisp_os_020.hda
+    HDA_NAME := HD60_the_crisp_os_020.hda
     DSK_NAME := the_crisp_os_020.dsk
   else
-    HDA_NAME := HD00_the_crisp_os.hda
+    HDA_NAME := HD60_the_crisp_os.hda
     DSK_NAME := the_crisp_os.dsk
   endif
 endif
@@ -72,7 +72,7 @@ KERNEL_ELF   := $(OBJROOT)/the_crisp.elf
 KERNEL_BIN   := $(OBJROOT)/the_crisp.bin
 DISK_DSK     := $(BUILD)/$(DSK_NAME)
 DISK_HDA     := $(BUILD)/$(HDA_NAME)
-HOME_HDA     := $(BUILD)/HD20_the_crisp_home.hda
+HOME_HDA     := $(BUILD)/HD40_the_crisp_home.hda
 WIKI_HDA     := $(BUILD)/HD30_nugwiki.hda
 # Volume names stored in the images and shown by Disk Utility.
 ROOT_LABEL   ?= crisp OS
@@ -222,16 +222,16 @@ LIBCRISP := $(OBJROOT)/libcrisp.a
 	clean distclean check-toolchain size disasm emu smoke audit \
 	nugwiki-data nugwiki-hda nugwiki-fixture-hda
 
-# Default 'make' / 'make release' builds both Base OS (HD00) and persistent Apps (HD10).
+# Default 'make' / 'make release' builds both Base OS (HD60) and persistent Apps (HD50).
 all: release
 
 release: os apps $(HOME_HDA) size
 
-# Build only the lean Base OS (HD00_the_crisp_os.hda + 800K floppy). Never touches HD10/HD20.
+# Build only the lean Base OS (HD60_the_crisp_os.hda + 800K floppy). Never touches HD50/HD40.
 os: check-toolchain
 	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch
 	@$(MAKE) DEBUG=0 CPU=68020 build-os-arch
-	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD00_the_crisp_os.hda
+	@$(MAKE) DEBUG=0 $(BUILD)/the_crisp_os.dsk $(BUILD)/HD60_the_crisp_os.hda
 
 # Build a self-contained single 800K bootable floppy (68000 kernel + RAM disk with desktop & core tools).
 empty :=
@@ -274,16 +274,16 @@ $(FLOPPY_DSK): $(BUILD)/obj_68000/boot.bin $(BUILD)/obj_68000/stage2.bin \
 		--compress-ramdisk \
 		--dsk $(FLOPPY_DSK)
 
-# Build only changed apps/ports + TCC SDK and incrementally upsert into persistent HD10.
-# Never rebuilds the kernel or touches HD00!
+# Build only changed apps/ports + TCC SDK and incrementally upsert into persistent HD50.
+# Never rebuilds the kernel or touches HD60!
 apps: check-toolchain
 	@$(MAKE) DEBUG=0 CPU=68000 build-apps-arch
 	@$(MAKE) DEBUG=0 CPU=68020 build-apps-arch
 	@$(MAKE) DEBUG=0 install-apps-disk
 
-# Format a fresh persistent HD10_the_crisp_apps.hda and install all apps + SDK.
+# Format a fresh persistent HD50_the_crisp_apps.hda and install all apps + SDK.
 apps-reset:
-	rm -f $(BUILD)/HD10_the_crisp_apps.hda
+	rm -f $(BUILD)/HD50_the_crisp_apps.hda
 	@$(MAKE) apps
 
 # Build and incrementally upsert a single app (e.g. make install-app APP=crisp-book).
@@ -294,17 +294,17 @@ install-app: check-toolchain
 	@help_arg=""; \
 	if [ -f "src/apps/$(APP)/help.md" ]; then help_arg="--put src/apps/$(APP)/help.md:/etc/help/$(APP).md"; \
 	elif [ -f "ports/$(APP)/help.md" ]; then help_arg="--put ports/$(APP)/help.md:/etc/help/$(APP).md"; fi; \
-	python3 scripts/crisp-install.py --hda $(BUILD)/HD10_the_crisp_apps.hda --label "$(APPS_LABEL)" \
+	python3 scripts/crisp-install.py --hda $(BUILD)/HD50_the_crisp_apps.hda --label "$(APPS_LABEL)" \
 		--put $(BUILD)/obj_68000/apps_bin/$(APP):/bin/$(APP) \
 		--put $(BUILD)/obj_68020/apps_bin/$(APP):/bin020/$(APP) \
 		$$help_arg \
 		$(if $(filter crisp-ssh,$(APP)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
 
-# Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch release HD00/HD10.
+# Debug image for Snow: unstripped, -Og -g, CRISP_DEBUG. Does not touch release HD60/HD50.
 debug: check-toolchain
 	@$(MAKE) DEBUG=1 CPU=68000 build-os-arch build-apps-arch
 	@$(MAKE) DEBUG=1 CPU=68020 build-os-arch build-apps-arch
-	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD00_the_crisp_os_DEBUG.hda $(HOME_HDA) install-apps-disk size
+	@$(MAKE) DEBUG=1 $(BUILD)/the_crisp_os_DEBUG.dsk $(BUILD)/HD60_the_crisp_os_DEBUG.hda $(HOME_HDA) install-apps-disk size
 
 build-os-arch: $(BOOT_BIN) $(SCSIDRVR_BIN) $(STAGE2_BIN) $(KERNEL_BIN) $(BASE_TARGETS)
 
@@ -822,10 +822,10 @@ install-apps-disk: scripts/crisp-install.py stage-apps-sdk
 		--ota-manifest-prefix /apps \
 		$(if $(filter 0,$(WITH_SSH)),$(addprefix --delete ,$(SSH_DISK_PATHS)),$(addprefix --delete ,$(foreach n,$(SSH_LINK_NAMES),/bin/$(n) /bin020/$(n))) $(addprefix --symlink ,$(SSH_SYMLINKS)))
 
-# ---- Unified Single-Disk Image (HD00: 32 MB OS + Apps + writable /home) ----
+# ---- Unified Single-Disk Image (HD60: 32 MB OS + Apps + writable /home) ----
 
 UNIFIED_ROOTFS := $(BUILD)/unified_rootfs.crispfs
-UNIFIED_HDA    := $(BUILD)/HD00_the_crisp_os_unified.hda
+UNIFIED_HDA    := $(BUILD)/HD60_the_crisp_os_unified.hda
 
 unified: check-toolchain
 	@$(MAKE) DEBUG=0 CPU=68000 build-os-arch build-apps-arch
@@ -909,13 +909,13 @@ emu:
 smoke:
 	python3 scripts/crisp-emu.py smoke
 
-# clean rebuilds the OS while preserving HD20_the_crisp_home.hda!
+# clean rebuilds the OS while preserving HD40_the_crisp_home.hda!
 clean:
 	rm -rf $(BUILD)/obj_68000 $(BUILD)/obj_68020 $(BUILD)/debug $(BUILD)/fonts $(BUILD)/src $(BUILD)/bin \
 		$(BUILD)/*.o $(BUILD)/*.bin $(BUILD)/*.elf $(BUILD)/*.map \
 		$(BUILD)/rootfs.crispfs $(BUILD)/unified_rootfs.crispfs $(BUILD)/floppy_rootfs.crispfs \
-		$(BUILD)/the_crisp_os*.dsk $(BUILD)/the_crisp_floppy.dsk $(BUILD)/HD00_the_crisp_os*.hda
+		$(BUILD)/the_crisp_os*.dsk $(BUILD)/the_crisp_floppy.dsk $(BUILD)/HD60_the_crisp_os*.hda $(BUILD)/HD00_the_crisp_os*.hda
 
-# distclean removes everything including HD20_the_crisp_home.hda
+# distclean removes everything including HD40_the_crisp_home.hda
 distclean:
 	rm -rf $(BUILD)

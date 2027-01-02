@@ -1,15 +1,15 @@
-| the crisp OS — unified 68000 / 68020 stage 2 bootloader
+| the crisp OS — unified 68000 / 68020 stage 2 bootloader + one-shot Mac OS chainloader
 |
 | Loaded at STAGE2_ADDR (0x3C0000) by boot.S.
-| 1. Safely probes MC68020 (via movec %cacr catching Illegal Instruction Vec 4).
-| 2. Selects either the 68020 kernel (if 68020 detected and S2_K020_LEN != 0)
-|    or the 68000 kernel, and reads it into KERNEL_TMP (0x040000) in 16 KB
-|    chunks via ROM _Read while updating a visible progress bar on screen.
-| 3. If S2_RD_LEN != 0, reads the RAM disk image (raw or CRDZ-compressed)
-|    into STAGE2_ADDR - S2_RD_LEN using the same chunked progress reader.
-| 4. Captures MemTop, ScrnBase, ROM version, CPU type, and RAM disk info
-|    into boot_info_t, masks interrupts, copies the kernel to KERNEL_ADDR
-|    (0x1000), and jumps!
+| 1. Captures Space/Option hotkey from Mac ROM KeyMap (0x174) for /bin/crisp-boot.
+| 2. On SCSI disks (rd_len == 0), reads Block 31 (BOOTCFG_OFFSET = 0x3E00):
+|    if next_action == BOOT_ACT_MACOS, clears the one-shot flag, installs the
+|    target SCSI disk's Apple_Driver, mounts its HFS volume, updates Mac ROM
+|    boot globals, loads its boot blocks into the ROM's boot-block buffer, and
+|    returns cleanly to Mac ROM StartBoot (zero PRAM changes!).
+| 3. Otherwise, probes MC68020, reads the selected Crisp kernel (and optional
+|    floppy ramdisk) with a progress bar, populates boot_info_t, masks IRQs,
+|    copies the kernel to KERNEL_ADDR (0x1000), and jumps!
 
 #include "layout.h"
 
@@ -35,9 +35,47 @@ rd_off:
 	.long	0			| S2_RD_OFF (patched by mkimage.py)
 rd_len:
 	.long	0			| S2_RD_LEN (patched by mkimage.py)
+rom_bb_ptr:
+	.long	0			| S2_ROM_BB_PTR (filled by boot.S)
+rom_regs:
+	.long	0			| S2_ROM_REGS (filled by boot.S)
 
-	| S2_ENTRY (offset 44)
+	| S2_ENTRY (offset 52)
 stage2_entry:
+	| Capture Space (key 0x31 -> byte 6 bit 1) or Option (key 0x3A -> byte 7 bit 2)
+	moveq	#0,%d0
+	btst	#1,0x174+6
+	bne.s	1f
+	btst	#2,0x174+7
+	beq.s	2f
+1:	moveq	#BOOT_FLAG_MENU,%d0
+2:	lea	boot_flags(%pc),%a0
+	move.l	%d0,(%a0)
+
+	| Check Block 31 bootcfg for one-shot Mac OS chainload (skip on floppy ramdisk)
+	move.l	rd_len(%pc),%d0
+	bne.w	no_chainload
+
+	bsr.w	read_bootcfg
+	tst.w	%d0
+	bne.w	no_chainload
+
+	lea	cfg_buf(%pc),%a4
+	cmpi.l	#BOOTCFG_MAGIC,(%a4)
+	bne.w	no_chainload
+	cmpi.b	#BOOT_ACT_MACOS,8(%a4)
+	bne.w	no_chainload
+
+	| One-shot Mac OS chainload requested! Clear next_action on disk first so
+	| the next reboot after Mac OS always returns to HD60 / the crisp OS.
+	clr.b	8(%a4)
+	bsr.w	write_bootcfg
+
+	| Perform direct Mac ROM chainload to target SCSI disk; falls through to
+	| Crisp OS boot if anything fails.
+	bsr.w	chainload_macos
+
+no_chainload:
 	| Safe 68020 probe: attempt movec %cacr, %d0 catching Vector 4 (0x10)
 	move.w	%sr,-(%sp)
 	ori.w	#0x0700,%sr
@@ -116,6 +154,7 @@ rd_done:
 	move.w	0x400008,%d6		| ROM version word
 	move.w	info_drive(%pc),%d2
 	move.w	info_refnum(%pc),%d3
+	move.l	boot_flags(%pc),%d1
 
 	| Point of no return: mask all interrupts and take over hardware
 	ori.w	#0x0700,%sr
@@ -152,9 +191,202 @@ no_icache:
 	move.w	%d5,(%a0)+		| cpu_type (0 = 68000, 20 = 68020+)
 	move.l	%a4,(%a0)+		| ramdisk_addr
 	move.l	%a5,(%a0)+		| ramdisk_size
+	move.l	%d1,(%a0)+		| boot_flags
 
 	| Jump to the crisp kernel!
 	jmp	KERNEL_ADDR
+
+| ---------------------------------------------------------------------------
+| read_bootcfg / write_bootcfg: read or write 512 bytes at BOOTCFG_OFFSET
+| Returns %d0.w = 0 on success.
+| ---------------------------------------------------------------------------
+read_bootcfg:
+	moveq	#0,%d1			| 0 = _Read
+	bra.s	rw_bootcfg
+write_bootcfg:
+	moveq	#1,%d1			| 1 = _Write
+rw_bootcfg:
+	lea	pb(%pc),%a0
+	movea.l	%a0,%a1
+	moveq	#24,%d0
+0:	clr.w	(%a1)+
+	dbra	%d0,0b
+	move.w	info_drive(%pc),22(%a0)
+	move.w	info_refnum(%pc),24(%a0)
+	lea	cfg_buf(%pc),%a1
+	move.l	%a1,32(%a0)
+	move.l	#512,36(%a0)
+	move.w	#1,44(%a0)		| fsFromStart
+	move.l	#BOOTCFG_OFFSET,46(%a0)
+	tst.w	%d1
+	bne.s	1f
+	.short	0xA002			| _Read
+	rts
+1:	.short	0xA003			| _Write
+	rts
+
+| ---------------------------------------------------------------------------
+| chainload_macos: %a4 = cfg_buf. Installs target disk's Apple_Driver if not
+| already installed, mounts its HFS volume, updates Mac ROM boot globals,
+| loads its boot blocks into rom_bb_ptr, and returns directly to Mac ROM.
+| Returns only on error.
+| ---------------------------------------------------------------------------
+chainload_macos:
+	moveq	#0,%d5
+	move.b	9(%a4),%d5		| %d5 = target_scsi (0..6)
+	cmpi.w	#6,%d5
+	bhi.w	cl_fail
+
+	| Compute refnum = -(33 + target_scsi) -> %d4
+	moveq	#-33,%d4
+	sub.w	%d5,%d4
+
+	| Check if driver is already installed in UTableBase[32 + target_scsi]
+	movea.l	0x11C,%a0		| UTableBase
+	moveq	#32,%d0
+	add.w	%d5,%d0
+	lsl.w	#2,%d0
+	tst.l	(%a0,%d0.w)
+	bne.s	cl_drv_ready
+
+	| Allocate System Heap buffer for target Apple_Driver
+	moveq	#0,%d0
+	move.w	24(%a4),%d0		| drv_blocks
+	beq.w	cl_fail
+	move.l	%d0,%d6			| %d6 = drv_blocks
+	lsl.l	#8,%d0
+	add.l	%d0,%d0			| %d0 = drv_blocks * 512
+	.short	0xA51E			| _NewPtr,SYS -> %a0
+	tst.w	%d0
+	bne.w	cl_fail
+	movea.l	%a0,%a3			| %a3 = driver base ptr
+
+	| Read target Apple_Driver blocks via ROM _SCSIDispatch
+	move.l	20(%a4),%d3		| %d3 = drv_start LBA
+	movea.l	%a3,%a2			| %a2 = dst buffer
+	bsr.w	scsi_read_blocks	| (%d5=id, %d3=lba, %d6=cnt, %a2=buf)
+	bne.w	cl_fail
+
+	| Invoke target Apple_Driver install entry with %d5 = target_scsi
+	moveq	#0,%d0
+	move.w	26(%a4),%d0		| drv_entry offset
+	lea	(%a3,%d0.l),%a0
+	movem.l	%d4-%d5/%a4,-(%sp)
+	jsr	(%a0)
+	movem.l	(%sp)+,%d4-%d5/%a4
+
+cl_drv_ready:
+	| Walk DrvQHdr.qHead (0x30A) for dQRefNum (8(%a0)) == %d4
+	movea.l	0x30A,%a0
+1:	cmpa.w	#0,%a0
+	beq.w	cl_fail
+	cmp.w	8(%a0),%d4
+	beq.s	2f
+	movea.l	(%a0),%a0
+	bra.s	1b
+2:	move.w	6(%a0),%d6		| %d6 = target_drvNum
+
+	| Update Mac ROM low-memory boot globals (File Manager is not initialized
+	| yet at boot-block time; the ROM itself will mount BootDrive after RTS!)
+	move.w	%d6,0x210		| BootDrive = target_drvNum
+	move.w	%d4,0xB34		| BtDskRfn  = target_refnum
+
+	| Read target HFS blocks 0-1 (1024 bytes) into Mac ROM's boot-block buffer
+	move.l	16(%a4),%d3		| %d3 = target_part LBA
+	moveq	#2,%d6			| 2 blocks (1024 bytes)
+	movea.l	rom_bb_ptr(%pc),%a2
+	bsr.w	scsi_read_blocks
+	bne.s	cl_fail
+
+	| Check bbVersion high byte (bit 6 = 0x40 -> execute custom boot code)
+	movea.l	rom_bb_ptr(%pc),%a2
+	btst	#6,6(%a2)
+	bne.s	cl_exec_bb
+
+	| Standard System 6 boot blocks (e.g. 0x0017): restore ROM regs & RTS!
+	movea.l	rom_regs(%pc),%sp
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
+	rts
+
+cl_exec_bb:
+	| Custom boot blocks (e.g. System 7, 0x44xx): shift saved 60-byte reg frame
+	| down 4 bytes so we can place (rom_bb_ptr + 2) right on top of ROM ret PC,
+	| then restore all 15 registers and RTS into rom_bb_ptr + 2!
+	movea.l	rom_regs(%pc),%a0
+	lea	-4(%a0),%a1
+	movea.l	%a1,%sp
+	moveq	#14,%d0			| 15 longwords = 60 bytes
+5:	move.l	(%a0)+,(%a1)+
+	dbra	%d0,5b
+	addq.l	#2,%a2			| rom_bb_ptr + 2
+	move.l	%a2,(%a1)		| placed just below original ROM ret PC
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
+	rts
+
+cl_fail:
+	rts
+
+| ---------------------------------------------------------------------------
+| scsi_read_blocks: read %d6 blocks (<= 255) from SCSI ID %d5 at LBA %d3
+| into %a2 via ROM _SCSIDispatch (0xA815). Returns %d0.w = 0 on success.
+| Preserves %d4, %d5, %a3, %a4.
+| ---------------------------------------------------------------------------
+scsi_read_blocks:
+	lea	sc_cdb(%pc),%a0
+	move.b	#0x08,(%a0)		| READ(6)
+	move.l	%d3,%d0
+	move.b	%d0,3(%a0)
+	lsr.l	#8,%d0
+	move.b	%d0,2(%a0)
+	lsr.l	#8,%d0
+	andi.b	#0x1F,%d0
+	move.b	%d0,1(%a0)
+	move.b	%d6,4(%a0)
+	clr.b	5(%a0)
+
+	lea	sc_tib_buf(%pc),%a0
+	move.l	%a2,(%a0)
+	lea	sc_tib_cnt(%pc),%a0
+	move.l	%d6,(%a0)
+	lea	sc_fail(%pc),%a0
+	clr.w	(%a0)
+
+	subq.w	#2,%sp
+	move.w	#1,-(%sp)		| SCSIGet
+	.short	0xA815
+	tst.w	(%sp)
+	bne.s	8f
+	move.w	%d5,-(%sp)
+	move.w	#2,-(%sp)		| SCSISelect
+	.short	0xA815
+	tst.w	(%sp)
+	bne.s	8f
+	pea	sc_cdb(%pc)
+	move.w	#6,-(%sp)
+	move.w	#3,-(%sp)		| SCSICmd
+	.short	0xA815
+	tst.w	(%sp)
+	bne.s	6f
+	pea	sc_tib(%pc)
+	move.w	#8,-(%sp)		| SCSIRBlind
+	.short	0xA815
+	tst.w	(%sp)
+	beq.s	7f
+6:	lea	sc_fail(%pc),%a0
+	st	(%a0)
+7:	pea	sc_stat(%pc)
+	pea	sc_msg(%pc)
+	move.l	#300,-(%sp)
+	move.w	#4,-(%sp)		| SCSIComplete
+	.short	0xA815
+	move.w	(%sp)+,%d0
+	bne.s	9f
+	move.w	sc_stat(%pc),%d0
+	andi.w	#0x1E,%d0
+	or.w	sc_fail(%pc),%d0
+9:	rts
+8:	move.w	(%sp)+,%d0
+	rts
 
 | ---------------------------------------------------------------------------
 | read_chunked: read %d7 bytes from file offset %d4 into %a2 in 16 KB chunks,
@@ -275,8 +507,24 @@ dbf_rts:
 	rts
 
 	.even
+boot_flags:
+	.long	0
 prog_total:
 	.word	1
 prog_done:
 	.word	0
+sc_cdb:	.byte	0, 0, 0, 0, 0, 0
+sc_tib:	.short	1			| scInc: 512 bytes per sector
+sc_tib_buf: .long 0
+	.long	512
+	.short	5			| scLoop
+	.long	-10
+sc_tib_cnt: .long 0
+	.short	7			| scStop
+	.long	0, 0
+sc_stat: .short	0
+sc_msg:	.short	0
+sc_fail: .short	0
 pb:	.space	50
+	.even
+cfg_buf: .space	512
