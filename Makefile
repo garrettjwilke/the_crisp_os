@@ -804,14 +804,10 @@ endif
 # Compatibility alias: release is already the unified 64 MB image
 unified: release
 
-# Dedicated home disk: keep user data unless the volume is still CRSPFS01.
-$(HOME_HDA): scripts/mkcrispfs.py | $(BUILD)
-	@magic=""; \
-	if [ -f "$(HOME_HDA)" ]; then magic=$$(dd if="$(HOME_HDA)" bs=8 count=1 2>/dev/null); fi; \
-	if [ ! -f "$(HOME_HDA)" ] || [ "$$magic" != "CRSPFS02" ]; then \
-		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --blocks 32768 --inodes 1024 --empty --label "$(HOME_LABEL)"; \
-	else \
-		python3 scripts/mkcrispfs.py --out "$(HOME_HDA)" --relabel --label "$(HOME_LABEL)"; \
+# Dedicated home disk: keep existing user data (FAT32 or CRSPFS02); create 64 MB FAT32 if absent.
+$(HOME_HDA): scripts/mkfat32.py | $(BUILD)
+	@if [ ! -f "$(HOME_HDA)" ]; then \
+		python3 scripts/mkfat32.py --out "$(HOME_HDA)" --size-mb 64 --label "$(HOME_LABEL)"; \
 	fi
 
 size: $(VARIANT_DIR)/obj_68000/the_crisp.elf $(VARIANT_DIR)/obj_68020/the_crisp.elf

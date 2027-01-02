@@ -90,14 +90,12 @@ jobs:
           rm -rf dist
           mkdir -p dist/scsi dist/floppy
 
-          # 1. Unified SCSI bundle (required 64 MB HD60 + optional fresh 16 MB HD50 home)
+          # 1. Unified SCSI bundle (required 64 MB HD60 + optional fresh 64 MB FAT32 HD50 home)
           cp build/HD60_the_crisp_os.hda dist/scsi/
-          python3 scripts/mkcrispfs.py \
+          python3 scripts/mkfat32.py \
             --out dist/scsi/HD50_the_crisp_home.hda \
-            --blocks 32768 \
-            --inodes 1024 \
-            --empty \
-            --label "crisp Home"
+            --size-mb 64 \
+            --label "CRISP HOME"
           cat > dist/scsi/README.txt <<'EOF'
           the crisp OS — SCSI Bundle (BlueSCSI v2 / Snow)
           ===============================================

@@ -873,7 +873,12 @@ static void adb_try_extended_mouse(void)
     g_ow_last_err = CRISP_WOMBAT_ERR_NOT_PRESENT;
     ow_clear_cache();
 
-    n = adb_boot_talk(3, 3, r3, 2);
+    for (int tries = 0; tries < 3; tries++) {
+        n = adb_boot_talk(3, 3, r3, 2);
+        if (n >= 2)
+            break;
+        via_delay_us(10000);
+    }
     if (n < 2)
         return;
     orig_handler = r3[1] ? r3[1] : 1;
@@ -1758,6 +1763,16 @@ void kbd_init(bool use_adb)
         pk_keypad = false;
         pk_send(KBD_MODEL);
     }
+}
+
+void kbd_late_probe(void)
+{
+    if (!g_use_adb || g_ow_present)
+        return;
+    if (!adb_runtime_begin())
+        return;
+    adb_try_extended_mouse();
+    adb_runtime_end();
 }
 
 void kbd_via_sr_irq(void)

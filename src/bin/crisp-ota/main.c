@@ -23,6 +23,7 @@
 #include <crisp_help.h>
 #include <signal.h>
 #include <stdarg.h>
+#include "../../boot/layout.h"
 
 extern int32_t sys_call1(uint32_t num, uint32_t a1);
 
@@ -1376,6 +1377,17 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
         return send_resp(cfd, ST_IO_ERR, 0, NULL, 0);
     }
 
+    /* Preserve saved boot menu settings in Block 31 (BOOTCFG_OFFSET) across OTA flashes. */
+    uint8_t saved_bootcfg[512];
+    int has_bootcfg = 0;
+    if (pread(bfd, saved_bootcfg, sizeof(saved_bootcfg), BOOTCFG_OFFSET) == (ssize_t)sizeof(saved_bootcfg) &&
+        saved_bootcfg[0] == 'C' && saved_bootcfg[1] == 'B' &&
+        saved_bootcfg[2] == 'C' && saved_bootcfg[3] == 'F') {
+        saved_bootcfg[8] = 0; /* clear any pending one-shot action */
+        has_bootcfg = 1;
+    }
+    lseek(bfd, 0, SEEK_SET);
+
     if (!ram_buf) {
         stage_fd = open(OTA_BOOT_TMP, O_RDONLY);
         if (stage_fd < 0) {
@@ -1416,6 +1428,13 @@ static int handle_cmd_flash_boot(int cfd, uint16_t flags, uint32_t len, uint32_t
             if (g_cli_mode)
                 printf("  flashing %s: %d%%\n", OTA_BOOT_PATH, pct);
             last_pct = pct;
+        }
+    }
+
+    if (!flash_err && has_bootcfg) {
+        if (lseek(bfd, BOOTCFG_OFFSET, SEEK_SET) == BOOTCFG_OFFSET &&
+            write(bfd, saved_bootcfg, sizeof(saved_bootcfg)) == (ssize_t)sizeof(saved_bootcfg)) {
+            ota_log("Preserved boot menu settings (Block 31).");
         }
     }
 

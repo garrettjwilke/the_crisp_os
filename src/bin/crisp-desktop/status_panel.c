@@ -318,7 +318,7 @@ void panel_open(void)
 {
     ui_win_desc_t d;
     int x = 6, y = 6;
-    int corner = g_prefs.panel_corner;
+    int corner;
     int bot_pad;
     int ph;
 
@@ -326,6 +326,10 @@ void panel_open(void)
         return;
     if (launch_is_open())
         launch_close();
+
+    /* Always pick up the latest saved preferences before placing the panel. */
+    crisp_desk_prefs_load(&g_prefs);
+    corner = g_prefs.panel_corner;
 
     if (corner < CRISP_PANEL_TL || corner > CRISP_PANEL_BR)
         corner = CRISP_PANEL_TL;

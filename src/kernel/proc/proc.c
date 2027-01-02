@@ -417,7 +417,27 @@ static int proc_spawn_ex(const char *path, int argc, char **argv,
     proc_reap_zombies();
     preempt_disable();
 
-    int fd = vfs_open(path, O_RDONLY);
+    int fd = -1;
+    if (arch_is_68020() && path) {
+        char alt[VFS_MAX_PATH];
+        const char *prefix = NULL;
+        const char *rest = NULL;
+        if (kstrncmp(path, "/bin/", 5) == 0) {
+            prefix = "/bin020/";
+            rest = path + 5;
+        } else if (kstrncmp(path, "/apps/bin/", 10) == 0) {
+            prefix = "/apps/bin020/";
+            rest = path + 10;
+        }
+        if (prefix && rest[0] &&
+            kstrlen(prefix) + kstrlen(rest) + 1U <= sizeof(alt)) {
+            kstrcpy(alt, prefix);
+            kstrcpy(alt + kstrlen(prefix), rest);
+            fd = vfs_open(alt, O_RDONLY);
+        }
+    }
+    if (fd < 0)
+        fd = vfs_open(path, O_RDONLY);
     if (fd < 0) {
         preempt_enable();
         return -1;

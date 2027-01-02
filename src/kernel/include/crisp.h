@@ -252,6 +252,7 @@ void scc_irq_handler(void);
 
 /* Keyboard (kernel/drivers/kbd.c) */
 void kbd_init(bool use_adb);
+void kbd_late_probe(void);
 void kbd_via_sr_irq(void);
 void kbd_via_t2_irq(void);
 void kbd_poll_tick(void);

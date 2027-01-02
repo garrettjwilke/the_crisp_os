@@ -2649,6 +2649,13 @@ static void term_csi(ui_term_t *t, uint8_t cmd)
     } else if (cmd == 'h' && n == 25) {
         t->cursor_on = 1;
         term_mark_row(t, t->cy);
+    } else if (cmd == 'q') {
+        /* DECSCUSR: 3/4 = underline cursor, 0/1/2 = block cursor */
+        if (n == 3 || n == 4)
+            t->flags |= 0x0001U;
+        else
+            t->flags &= (uint16_t)~0x0001U;
+        term_mark_row(t, t->cy);
     }
 }
 
@@ -2670,7 +2677,7 @@ void ui_w_term_feed(ui_term_t *t, const char *buf, int len)
             continue;
         }
         if (t->esc == 2) {
-            if (ch == '?')
+            if (ch == '?' || ch == ' ')
                 continue;
             if (ch >= '0' && ch <= '9') {
                 if (t->esc_n == 0)
@@ -2773,14 +2780,22 @@ static void term_draw_row(const gfx_rect_t *r, ui_term_t *t, int row)
                 break;
         }
         s[n] = '\0';
-        style = (rev ^ cur) ? (GFX_TEXT_INVERT | GFX_TEXT_OPAQUE) : GFX_TEXT_OPAQUE;
-        req.x = (int16_t)(r->x + start * TERM_CW);
-        req.y = (int16_t)ry;
-        req.font_id = TERM_FONT;
-        req.len = (int16_t)n;
-        req.style = style;
-        req.text = s;
-        gfx_draw_text_ex(&req);
+        {
+            int cur_underline = (cur && (t->flags & 0x0001U)) ? 1 : 0;
+            int inv = cur_underline ? rev : (rev ^ cur);
+            style = inv ? (GFX_TEXT_INVERT | GFX_TEXT_OPAQUE) : GFX_TEXT_OPAQUE;
+            req.x = (int16_t)(r->x + start * TERM_CW);
+            req.y = (int16_t)ry;
+            req.font_id = TERM_FONT;
+            req.len = (int16_t)n;
+            req.style = style;
+            req.text = s;
+            gfx_draw_text_ex(&req);
+            if (cur_underline) {
+                gfx_fill_rect(req.x, ry + TERM_CH - 2, TERM_CW, 2,
+                              rev ? GFX_PAT_WHITE : GFX_PAT_BLACK);
+            }
+        }
     }
 
     {

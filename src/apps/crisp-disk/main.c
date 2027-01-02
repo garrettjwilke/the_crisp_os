@@ -661,21 +661,13 @@ static int fmt_dialog(const entry_t *e)
     fs_type_info_t types[8];
     ui_win_desc_t d;
     ui_event_t ev;
-    int n, i, nvol, win, done = 0, result = 0, fat_busy = 0;
+    int n, i, win, done = 0, result = 0;
 
     memset(&g_fmt, 0, sizeof(g_fmt));
-    nvol = vol_list(g_vols, MAX_DISKS);
-    for (i = 0; i < nvol; i++) {
-        if (!strcmp(g_vols[i].type, "fat") && strcmp(g_vols[i].dev, e->info.name) != 0)
-            fat_busy = 1;
-    }
     n = disk_fstypes(types, 8);
     for (i = 0; i < n && g_fmt.nfs < MAX_FS; i++) {
         int k = g_fmt.nfs;
         if (!types[i].can_format || !fs_allowed(types[i].name, e->info.sectors))
-            continue;
-        /* The kernel mounts one FAT volume at a time. */
-        if (fat_busy && !strcmp(types[i].name, "fat"))
             continue;
         copy_str(g_fmt.fs[k], types[i].name, sizeof(g_fmt.fs[k]));
         g_fmt.radio[k].label = fs_title(g_fmt.fs[k]);

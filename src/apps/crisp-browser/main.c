@@ -758,23 +758,87 @@ static void display_response(const char *req_url, const char *final_url,
     load_inline_images();
 }
 
+typedef struct {
+    char url[256];
+    int  state;
+    struct pic pic;
+} reflow_img_cache_t;
+
 void browser_reflow_page(void)
 {
+    static reflow_img_cache_t saved[HTML_MAX_IMGS];
+    int nsaved = 0;
     int old_top = g_br.top_line;
+    int need_load = 0;
+    int show_busy;
+    int i, j;
+
     if (!g_br.raw_doc || g_br.raw_doc_len <= 0)
         return;
+
+    show_busy = (g_br.raw_doc_len >= 16384);
+    if (show_busy)
+        ui_busy_begin("Reflowing...", UI_BUSY_CURSOR_ONLY);
+
+    /* Preserve already-decoded (or failed) inline images so resizing or
+     * toggling fullscreen never re-downloads or re-decodes them. */
+    for (i = 0; i < g_br.page->nimgs && nsaved < HTML_MAX_IMGS; i++) {
+        struct html_img *I = &g_br.page->imgs[i];
+        if ((I->state == IMG_LOADED && I->pic.bits) || I->state == IMG_FAILED) {
+            snprintf(saved[nsaved].url, sizeof(saved[nsaved].url), "%s", I->url);
+            saved[nsaved].state = I->state;
+            saved[nsaved].pic = I->pic;
+            I->pic.bits = NULL;
+            nsaved++;
+        }
+    }
+
     html_free(g_br.page);
     if (strcasecmp(g_br.raw_doc_mime, "text/plain") == 0)
         html_parse_plain(g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
     else
         html_parse(g_br.page, (const char *)g_br.raw_doc, render_page_cols(), g_br.cur_url);
+
+    for (i = 0; i < g_br.page->nimgs; i++) {
+        struct html_img *I = &g_br.page->imgs[i];
+        for (j = 0; j < nsaved; j++) {
+            if (saved[j].state != IMG_PENDING && strcmp(saved[j].url, I->url) == 0) {
+                I->state = saved[j].state;
+                I->pic = saved[j].pic;
+                saved[j].pic.bits = NULL;
+                saved[j].state = IMG_PENDING;
+                if (I->state == IMG_LOADED && I->pic.bits) {
+                    int need = (I->pic.h + g_br.fh - 1) / g_br.fh;
+                    if (need < 1) need = 1;
+                    I->box_w = I->pic.w;
+                    I->box_h = I->pic.h;
+                    if (need != I->nlines)
+                        html_img_set_lines(g_br.page, i, need);
+                }
+                break;
+            }
+        }
+        if (I->state == IMG_PENDING)
+            need_load = 1;
+    }
+    for (j = 0; j < nsaved; j++) {
+        if (saved[j].pic.bits) {
+            free(saved[j].pic.bits);
+            saved[j].pic.bits = NULL;
+        }
+    }
+
+    if (show_busy)
+        ui_busy_end();
+
     g_br.top_line = old_top;
     g_br.hover_link = -1;
     g_br.hover_img = -1;
     g_br.focus_ctrl = -1;
     g_br.open_dropdown = -1;
     render_draw_all();
-    load_inline_images();
+    if (need_load)
+        load_inline_images();
 }
 
 static void set_loading(int on)

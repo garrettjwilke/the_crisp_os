@@ -154,12 +154,38 @@ static void expand_subst(const char *in, char *out, size_t cap)
 
 static void expand_tilde(const char *in, char *out, size_t cap)
 {
+    const char *home = getenv("HOME");
+    if (!home)
+        home = "/";
+
+    /* Leading ~ or ~/... */
     if (in[0] == '~' && (in[1] == '\0' || in[1] == '/')) {
-        const char *home = getenv("HOME");
-        if (!home) home = "/";
         snprintf(out, cap, "%s%s", home, in + 1);
         return;
     }
+
+    /* Assignment NAME=VALUE: expand ~ right after '=' and after any ':' (e.g. PATH=~/scripts:$PATH) */
+    const char *eq = strchr(in, '=');
+    if (eq && eq > in) {
+        size_t pos = 0;
+        size_t hlen = strlen(home);
+        const char *p = in;
+        while (p <= eq && pos + 1 < cap)
+            out[pos++] = *p++;
+        while (*p && pos + 1 < cap) {
+            if (*p == '~' && (p == eq + 1 || p[-1] == ':') &&
+                (p[1] == '\0' || p[1] == '/' || p[1] == ':')) {
+                for (size_t i = 0; i < hlen && pos + 1 < cap; i++)
+                    out[pos++] = home[i];
+                p++;
+            } else {
+                out[pos++] = *p++;
+            }
+        }
+        out[pos] = '\0';
+        return;
+    }
+
     strncpy(out, in, cap - 1);
     out[cap - 1] = '\0';
 }
@@ -665,17 +691,24 @@ static int run_simple_text(char *line, int background)
 
     quote_split_prepare(vars, quoted, sizeof(quoted));
 
-    /* Tokenize, tilde, glob */
+    /* Tokenize, tilde, glob (heap-allocate large scratch arrays so recursive
+     * `source` / `.` calls never overflow the 32 KB shell stack). */
     char *rawv[MAX_ARGS];
     int rawc = tokenize(quoted, rawv, MAX_ARGS);
-    char store[MAX_ARGS][512];
+    char (*store)[512] = (char (*)[512])malloc((size_t)MAX_ARGS * 512U);
+    char (*gl)[512] = (char (*)[512])malloc((size_t)MAX_GLOB * 512U);
     char *argv[MAX_ARGS];
     int argc = 0;
+    if (!store || !gl) {
+        free(store);
+        free(gl);
+        puts("sh: out of memory");
+        return 1;
+    }
     for (int i = 0; i < rawc && argc < MAX_ARGS; i++) {
         restore_spaces(rawv[i]);
         char til[512];
         expand_tilde(rawv[i], til, sizeof(til));
-        char gl[MAX_GLOB][512];
         int gn = expand_glob(til, gl, MAX_GLOB);
         for (int g = 0; g < gn && argc < MAX_ARGS; g++) {
             strncpy(store[argc], gl[g], 511);
@@ -684,13 +717,27 @@ static int run_simple_text(char *line, int background)
             argc++;
         }
     }
-    if (argc == 0)
+    free(gl);
+    if (argc == 0) {
+        free(store);
         return 0;
+    }
 
     if (argc == 1 && strchr(argv[0], '=') && argv[0][0] != '=') {
         char *eq = strchr(argv[0], '=');
         *eq = '\0';
         setenv(argv[0], eq + 1, 1);
+        if (strcmp(argv[0], "CURSOR") == 0) {
+            const char *cv = eq + 1;
+            if (strcmp(cv, "underline") == 0) {
+                fputs("\x1b[4 q", stdout);
+                fflush(stdout);
+            } else if (strcmp(cv, "block") == 0) {
+                fputs("\x1b[2 q", stdout);
+                fflush(stdout);
+            }
+        }
+        free(store);
         return 0;
     }
 
@@ -712,6 +759,7 @@ static int run_simple_text(char *line, int background)
         else
             snprintf(rebuilt + n, sizeof(rebuilt) - n, "%s%s", i ? " " : "", argv[i]);
     }
+    free(store);
     return run_pipeline(rebuilt, background);
 }
 
@@ -968,10 +1016,12 @@ static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
 {
     size_t start = *cursor;
     size_t end = *cursor;
-    while (start > 0 && buf[start - 1] != ' ')
+    while (start > 0 && buf[start - 1] != ' ' && buf[start - 1] != '=' && buf[start - 1] != ':')
         start--;
-    while (end < *len && buf[end] != ' ')
+    while (end < *len && buf[end] != ' ' && buf[end] != ':')
         end++;
+
+    int in_assign = (start > 0 && (buf[start - 1] == '=' || buf[start - 1] == ':'));
 
     char word[512];
     size_t wlen = end - start;
@@ -981,6 +1031,7 @@ static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
     word[wlen] = '\0';
 
     char dir[512];
+    char scan_dir[512];
     const char *prefix = word;
     dir[0] = '\0';
     char *slash = strrchr(word, '/');
@@ -994,9 +1045,15 @@ static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
     }
     size_t plen = strlen(prefix);
 
+    /* Expand leading ~/ when opening the directory, while keeping ~/ in typed text */
+    if (dir[0] == '~' && (dir[1] == '\0' || dir[1] == '/'))
+        expand_tilde(dir, scan_dir, sizeof(scan_dir));
+    else
+        snprintf(scan_dir, sizeof(scan_dir), "%s", dir[0] ? dir : ".");
+
     char names[TAB_MATCH_MAX][256];
     int matches = 0;
-    int command_pos = (start == 0);
+    int command_pos = (start == 0 && !in_assign);
 
     if (command_pos && !slash) {
         const char *path_env = getenv("PATH");
@@ -1018,7 +1075,7 @@ static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
         for (int i = 0; builtins[i]; i++)
             tab_add(names, &matches, builtins[i], prefix, plen);
     } else {
-        tab_scan_dir(names, &matches, dir[0] ? dir : ".", prefix, plen);
+        tab_scan_dir(names, &matches, scan_dir, prefix, plen);
     }
 
     if (matches <= 0)
@@ -1048,11 +1105,15 @@ static void tab_complete(char *buf, size_t *len, size_t *cursor, size_t cap)
 
     int unique = (matches == 1);
     if (unique) {
-        int isdir = tab_is_dir(dir[0] ? dir : (command_pos ? NULL : "."), names[0]);
+        int isdir = tab_is_dir(command_pos && !slash ? NULL : scan_dir, names[0]);
         if (command_pos && !slash)
             isdir = 0;
-        if (rlen + 1 < sizeof(repl))
-            repl[rlen++] = isdir ? '/' : ' ';
+        if (rlen + 1 < sizeof(repl)) {
+            if (isdir)
+                repl[rlen++] = '/';
+            else if (!in_assign)
+                repl[rlen++] = ' ';
+        }
     }
     repl[rlen] = '\0';
 
@@ -1092,6 +1153,32 @@ static void format_prompt(char *out, size_t cap)
         strncpy(short_cwd, cwd, sizeof(short_cwd) - 1);
         short_cwd[sizeof(short_cwd) - 1] = '\0';
     }
+    const char *ps1 = getenv("PS1");
+    if (home_ok && ps1 && ps1[0]) {
+        size_t pos = 0;
+        const char *p = ps1;
+        while (*p && pos + 1 < cap) {
+            if (*p == '\\' && p[1]) {
+                const char *ins = NULL;
+                p++;
+                if (*p == 'u') ins = user;
+                else if (*p == 'w') ins = short_cwd;
+                else if (*p == 'h') ins = "the-crisp";
+                else if (*p == '\\') ins = "\\";
+                if (ins) {
+                    while (*ins && pos + 1 < cap)
+                        out[pos++] = *ins++;
+                } else if (pos + 1 < cap) {
+                    out[pos++] = *p;
+                }
+                p++;
+            } else {
+                out[pos++] = *p++;
+            }
+        }
+        out[pos] = '\0';
+        return;
+    }
     if (home_ok)
         snprintf(out, cap, "%s:%s# ", user, short_cwd);
     else
@@ -1105,18 +1192,46 @@ static void source_if_exists(const char *path)
         run_script_file(path);
 }
 
-static void login_setup(void)
+static void ensure_default_bashrc(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0)
+        return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return;
+    const char *def =
+        "# the crisp OS shell config (~/.bashrc)\n"
+        "# Prompt escapes: \\u = username, \\w = directory, \\h = hostname\n"
+        "PS1='\\u:\\w$ '\n"
+        "\n"
+        "# Add custom scripts/bins to PATH:\n"
+        "# PATH=~/scripts:$PATH\n"
+        "\n"
+        "# Cursor style: underline (default) or block\n"
+        "CURSOR=underline\n";
+    (void)write(fd, def, strlen(def));
+    close(fd);
+}
+
+static void login_setup(int is_subshell)
 {
     const char *hm = getenv("HOME_MOUNTED");
     const char *home = getenv("HOME");
     if (hm && strcmp(hm, "1") == 0 && home) {
         char rc[512];
-        snprintf(rc, sizeof(rc), "%s/.profile", home);
-        source_if_exists(rc);
+        if (!getenv("CRISP_PROFILE_LOADED")) {
+            setenv("CRISP_PROFILE_LOADED", "1", 1);
+            snprintf(rc, sizeof(rc), "%s/.profile", home);
+            source_if_exists(rc);
+        }
         snprintf(rc, sizeof(rc), "%s/.bashrc", home);
+        ensure_default_bashrc(rc);
         source_if_exists(rc);
-        char *nargv[3] = { "net", "up", "--auto" };
-        crisp_spawnp("net", 3, nargv, 1);
+        if (!is_subshell) {
+            char *nargv[3] = { "net", "up", "--auto" };
+            crisp_spawnp("net", 3, nargv, 1);
+        }
     }
 }
 
@@ -1132,9 +1247,8 @@ int main(int argc, char **argv)
     if (argc >= 2)
         return run_script_file(argv[1]);
 
-    /* Nested GUI terminals inherit HOME but must not re-run login net-up. */
-    if (!getenv("CRISP_SUBSHELL"))
-        login_setup();
+    /* Interactive shells always source ~/.bashrc; subshells skip .profile & net-up. */
+    login_setup(getenv("CRISP_SUBSHELL") != NULL);
 
     crisp_set_tab_completer(tab_complete);
 

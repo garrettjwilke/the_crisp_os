@@ -29,28 +29,33 @@ typedef struct {
     uint32_t   root_clus;     /* FAT32 root dir cluster */
     uint32_t   data_lba;
     uint32_t   total_clus;
+    uint32_t   fsinfo_lba;    /* FAT32 FSInfo sector LBA (0 if none) */
+    uint32_t   free_clus;     /* cached free cluster count, 0xFFFFFFFF = unknown */
 } fat_state_t;
 
 /* Synthetic inode encoding: we keep a cache of resolved FAT entries.
  * Open files pin their slot so later lookups cannot recycle a live inode.
  * Large files also keep a FatFs-style cluster fragment map for O(1) seeks. */
+#define FAT_MAX_VOLS        4
 #define FAT_ICACHE_SIZE     48
 #define FAT_FASTSEEK_MIN    (64U * 1024U)
 #define FAT_CLMT_MAX        1024U
 typedef struct {
-    bool      used;
-    uint16_t  refs;
-    uint32_t  first_clus;
-    uint32_t  size;
-    uint16_t  mode;
-    uint32_t  entry_lba;   /* directory entry to update when the file grows */
-    uint16_t  entry_idx;
-    uint32_t *clmt;
-    uint32_t  clmt_step;   /* 0 = exact run-length CLMT, >0 = checkpoint stride */
-    uint32_t  clmt_cnt;    /* number of checkpoint entries when clmt_step > 0 */
+    bool         used;
+    uint16_t     refs;
+    fat_state_t *vol;
+    uint32_t     first_clus;
+    uint32_t     size;
+    uint32_t     mtime;       /* last written Unix timestamp (1-sec resolution) */
+    uint16_t     mode;
+    uint32_t     entry_lba;   /* directory entry to update when the file grows */
+    uint16_t     entry_idx;
+    uint32_t    *clmt;
+    uint32_t     clmt_step;   /* 0 = exact run-length CLMT, >0 = checkpoint stride */
+    uint32_t     clmt_cnt;    /* number of checkpoint entries when clmt_step > 0 */
 } fat_icache_t;
 
-static fat_state_t  g_fat;
+static fat_state_t  g_fats[FAT_MAX_VOLS];
 static fat_icache_t g_icache[FAT_ICACHE_SIZE];
 static uint8_t      g_fat_sec[512];
 static uint8_t      g_dir_sec[512];
@@ -88,6 +93,86 @@ static uint32_t le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int fat_is_leap(uint32_t y)
+{
+    return (y % 4U == 0U && (y % 100U != 0U || y % 400U == 0U));
+}
+
+static uint32_t fat_month_days(uint32_t y, uint32_t m)
+{
+    static const uint8_t md[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m < 1U || m > 12U)
+        return 30U;
+    if (m == 2U && fat_is_leap(y))
+        return 29U;
+    return md[m - 1U];
+}
+
+static void unix_to_dos_dt(uint32_t ts, uint16_t *dos_date, uint16_t *dos_time)
+{
+    uint32_t days, rem, year = 1970U, month = 1U, day;
+    uint32_t hour, min, sec;
+
+    /* Clamp pre-1980 timestamps to 1980-01-01 + time-of-day so mtime still advances. */
+    if (ts < 315532800U) {
+        rem = ts % 86400U;
+        year = 1980U;
+        month = 1U;
+        day = 1U;
+    } else {
+        days = ts / 86400U;
+        rem  = ts % 86400U;
+        for (;;) {
+            uint32_t yd = fat_is_leap(year) ? 366U : 365U;
+            if (days < yd)
+                break;
+            days -= yd;
+            year++;
+        }
+        while (month <= 12U) {
+            uint32_t md = fat_month_days(year, month);
+            if (days < md)
+                break;
+            days -= md;
+            month++;
+        }
+        day = days + 1U;
+        if (year > 2107U) {
+            year = 2107U;
+            month = 12U;
+            day = 31U;
+        }
+    }
+    hour = rem / 3600U;
+    min  = (rem % 3600U) / 60U;
+    sec  = rem % 60U;
+    *dos_date = (uint16_t)(((year - 1980U) << 9) | (month << 5) | day);
+    *dos_time = (uint16_t)((hour << 11) | (min << 5) | (sec >> 1));
+}
+
+static uint32_t dos_dt_to_unix(uint16_t dos_date, uint16_t dos_time)
+{
+    uint32_t year, month, day, hour, min, sec, days = 0U, y, m;
+
+    if (dos_date == 0U && dos_time == 0U)
+        return 0U;
+    year  = ((uint32_t)(dos_date >> 9) & 0x7FU) + 1980U;
+    month = (uint32_t)(dos_date >> 5) & 0x0FU;
+    day   = (uint32_t)dos_date & 0x1FU;
+    if (month < 1U || month > 12U || day < 1U || day > 31U)
+        return 0U;
+    hour = (uint32_t)(dos_time >> 11) & 0x1FU;
+    min  = (uint32_t)(dos_time >> 5) & 0x3FU;
+    sec  = ((uint32_t)dos_time & 0x1FU) * 2U;
+
+    for (y = 1970U; y < year; y++)
+        days += fat_is_leap(y) ? 366U : 365U;
+    for (m = 1U; m < month; m++)
+        days += fat_month_days(year, m);
+    days += (day - 1U);
+    return days * 86400U + hour * 3600U + min * 60U + sec;
 }
 
 static char to_lower(char c)
@@ -190,17 +275,17 @@ static void icache_drop_clmt(fat_icache_t *ic)
     ic->clmt_cnt = 0;
 }
 
-static uint32_t icache_put_at(uint32_t first_clus, uint32_t size, uint16_t mode,
-                              uint32_t entry_lba, uint16_t entry_idx)
+static uint32_t icache_put_at(fat_state_t *vol, uint32_t first_clus, uint32_t size,
+                              uint16_t mode, uint32_t entry_lba, uint16_t entry_idx)
 {
     static uint32_t next_slot = 0;
     uint32_t i;
     uint32_t slot;
 
     for (i = 0; i < FAT_ICACHE_SIZE; i++) {
-        /* Files are identified by their directory entry, because every
+        /* Files are identified by their volume + directory entry, because every
          * empty file has cluster 0. */
-        if (g_icache[i].used &&
+        if (g_icache[i].used && g_icache[i].vol == vol &&
             (entry_lba ? (g_icache[i].entry_lba == entry_lba && g_icache[i].entry_idx == entry_idx)
                        : (!g_icache[i].entry_lba && g_icache[i].first_clus == first_clus &&
                           g_icache[i].mode == mode))) {
@@ -219,8 +304,10 @@ static uint32_t icache_put_at(uint32_t first_clus, uint32_t size, uint16_t mode,
             icache_drop_clmt(&g_icache[slot]);
             g_icache[slot].used = true;
             g_icache[slot].refs = 0;
+            g_icache[slot].vol = vol;
             g_icache[slot].first_clus = first_clus;
             g_icache[slot].size = size;
+            g_icache[slot].mtime = 0;
             g_icache[slot].mode = mode;
             g_icache[slot].entry_lba = entry_lba;
             g_icache[slot].entry_idx = entry_idx;
@@ -388,6 +475,7 @@ static void fat_release(vfs_mount_t *mnt, uint32_t ino)
 typedef struct {
     uint32_t first_clus;
     uint32_t size;
+    uint32_t mtime;
     uint8_t  attr;
     uint32_t lba;
     int      idx;
@@ -466,11 +554,12 @@ static int fat_dir_grow(fat_state_t *f, uint32_t dir_clus)
 
 /* Iterate directory entries; if target_name != NULL, match by name; else match by index */
 /* Remember where the entry lives so its size can be written back. */
-static void entry_loc(const uint8_t *e, uint32_t lba, int idx, fat_entry_t *out)
+static void entry_loc(const fat_state_t *f, const uint8_t *e, uint32_t lba, int idx, fat_entry_t *out)
 {
-    uint32_t hi = g_fat.is_fat32 ? (uint32_t)le16(e + 20) : 0U;
+    uint32_t hi = f->is_fat32 ? (uint32_t)le16(e + 20) : 0U;
     out->first_clus = (hi << 16) | (uint32_t)le16(e + 26);
     out->size = le32(e + 28);
+    out->mtime = dos_dt_to_unix(le16(e + 24), le16(e + 22));
     out->attr = e[11];
     out->lba = (e[11] & 0x10) ? 0U : lba;
     out->idx = idx;
@@ -555,7 +644,7 @@ static int fat_scan_dir(fat_state_t *f, uint32_t dir_clus,
                 if (out_name)
                     kstrcpy(out_name, name);
                 if (out_ent)
-                    entry_loc(e, lba, idx, out_ent);
+                    entry_loc(f, e, lba, idx, out_ent);
                 return 0;
             }
         }
@@ -568,6 +657,7 @@ static int fat_resolve(fat_state_t *f, const char *rel, fat_entry_t *out)
     uint32_t cur_clus = f->is_fat32 ? f->root_clus : 0U;
     out->first_clus = cur_clus;
     out->size = 0;
+    out->mtime = 0;
     out->attr = 0x10; /* directory */
     out->lba = 0;
     out->idx = 0;
@@ -645,34 +735,70 @@ static bool try_parse_bpb(blk_dev_t *dev, uint32_t lba, fat_state_t *f)
     f->data_lba = f->root_lba + root_secs;
     f->total_clus = clus_cnt;
     f->root_clus = f->is_fat32 ? le32(g_fat_sec + 44) : 0U;
+    f->fsinfo_lba = 0U;
+    f->free_clus = 0xFFFFFFFFU;
+    if (f->is_fat32) {
+        uint16_t fsi_sec = le16(g_fat_sec + 48);
+        if (fsi_sec > 0U && fsi_sec < rsvd) {
+            f->fsinfo_lba = lba + fsi_sec;
+            if (blk_read(dev, f->fsinfo_lba, 1, g_dir_sec) == 0 &&
+                le32(g_dir_sec + 0) == 0x41615252U &&
+                le32(g_dir_sec + 484) == 0x61417272U &&
+                le32(g_dir_sec + 508) == 0xAA550000U) {
+                uint32_t fc = le32(g_dir_sec + 488);
+                if (fc <= f->total_clus)
+                    f->free_clus = fc;
+            }
+        }
+    }
     return true;
 }
 
 static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
 {
-
     fat_state_t tmp;
+    fat_state_t *slot = NULL;
 
     if (!dev)
         return -1;
-    /* The driver keeps state for one volume. Refuse a second one so that
-     * writes cannot land on the wrong disk. */
-    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
-        const vfs_mount_t *m = vfs_get_mount(i);
-        if (m && m->fs_data == &g_fat && m->dev != dev) {
-            kprintf("fat: %s is already mounted\n", m->path);
-            return -1;
+
+    /* Find a free volume slot (or reuse the existing slot for this device). */
+    for (int s = 0; s < FAT_MAX_VOLS; s++) {
+        bool in_use = false;
+        for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+            const vfs_mount_t *m = vfs_get_mount(i);
+            if (m && m->fs_data == &g_fats[s]) {
+                if (m->dev == dev) {
+                    slot = &g_fats[s];
+                    break;
+                }
+                in_use = true;
+            }
+        }
+        if (slot)
+            break;
+        if (!in_use) {
+            slot = &g_fats[s];
+            break;
         }
     }
-    for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++)
-        icache_drop_clmt(&g_icache[i]);
-    kmemset(g_icache, 0, sizeof(g_icache));
+    if (!slot) {
+        kprintf("fat: max %d volumes already mounted\n", FAT_MAX_VOLS);
+        return -1;
+    }
+
+    for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++) {
+        if (g_icache[i].used && g_icache[i].vol == slot) {
+            icache_drop_clmt(&g_icache[i]);
+            kmemset(&g_icache[i], 0, sizeof(g_icache[i]));
+        }
+    }
     fat_cache_invalidate();
 
     /* Try sector 0 directly (superfloppy / partition) */
     if (try_parse_bpb(dev, 0, &tmp)) {
-        g_fat = tmp;
-        mnt->fs_data = &g_fat;
+        *slot = tmp;
+        mnt->fs_data = slot;
         return 0;
     }
 
@@ -685,8 +811,8 @@ static int fat_mount(vfs_mount_t *mnt, blk_dev_t *dev)
             uint8_t ptype = pe[4];
             uint32_t start = le32(pe + 8);
             if (ptype != 0 && start > 0 && try_parse_bpb(dev, start, &tmp)) {
-                g_fat = tmp;
-                mnt->fs_data = &g_fat;
+                *slot = tmp;
+                mnt->fs_data = slot;
                 return 0;
             }
         }
@@ -849,14 +975,19 @@ static int fat_stat(vfs_mount_t *mnt, const char *rel, vfs_stat_t *st)
     if (fat_resolve(f, rel, &e) != 0)
         return -1;
 
-    uint16_t mode = (e.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
-    st->ino = icache_put_at(e.first_clus, e.size, mode, e.lba, (uint16_t)e.idx);
+    uint16_t mode = (e.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0755U);
+    st->ino = icache_put_at(f, e.first_clus, e.size, mode, e.lba, (uint16_t)e.idx);
     if (st->ino == 0)
         return -1;
     st->mode = mode;
     st->links = 1;
     st->size = e.size;
-    st->mtime = 0;
+    st->mtime = e.mtime;
+    {
+        fat_icache_t *ic = icache_get(st->ino);
+        if (ic && ic->mtime && (ic->mtime & ~1U) == e.mtime)
+            st->mtime = ic->mtime;
+    }
     return 0;
 }
 
@@ -872,13 +1003,13 @@ static int fat_readdir(vfs_mount_t *mnt, const char *rel, uint32_t index, vfs_di
     if (fat_scan_dir(f, dir.first_clus, NULL, index, name, &ent) != 0)
         return -1;
 
-    uint16_t mode = (ent.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
-    out->ino = icache_put_at(ent.first_clus, ent.size, mode, ent.lba, (uint16_t)ent.idx);
+    uint16_t mode = (ent.attr & 0x10) ? (S_IFDIR | 0755U) : (S_IFREG | 0755U);
+    out->ino = icache_put_at(f, ent.first_clus, ent.size, mode, ent.lba, (uint16_t)ent.idx);
     if (out->ino == 0)
         return -1;
     out->mode = mode;
     out->size = ent.size;
-    out->mtime = 0;
+    out->mtime = ent.mtime;
     kstrncpy(out->name, name, VFS_MAX_NAME - 1);
     out->name[VFS_MAX_NAME - 1] = '\0';
     return 0;
@@ -1003,25 +1134,47 @@ static int fat_set_entry(fat_state_t *f, uint32_t clus, uint32_t val)
     return 0;
 }
 
+static void fat_fsinfo_update(fat_state_t *f, int32_t delta)
+{
+    if (f->free_clus == 0xFFFFFFFFU || delta == 0)
+        return;
+    if (delta < 0) {
+        uint32_t sub = (uint32_t)(-delta);
+        f->free_clus = (f->free_clus > sub) ? (f->free_clus - sub) : 0U;
+    } else {
+        f->free_clus += (uint32_t)delta;
+        if (f->free_clus > f->total_clus)
+            f->free_clus = f->total_clus;
+    }
+    if (f->is_fat32 && f->fsinfo_lba) {
+        if (blk_read(f->dev, f->fsinfo_lba, 1, g_dir_sec) == 0 &&
+            le32(g_dir_sec + 0) == 0x41615252U &&
+            le32(g_dir_sec + 484) == 0x61417272U &&
+            le32(g_dir_sec + 508) == 0xAA550000U) {
+            put_le32(g_dir_sec + 488, f->free_clus);
+            blk_write(f->dev, f->fsinfo_lba, 1, g_dir_sec);
+        }
+    }
+}
+
 static uint32_t fat_alloc_clus(fat_state_t *f)
 {
     uint32_t eoc = f->is_fat32 ? 0x0FFFFFFFU : (f->is_fat12 ? 0x0FFFU : 0xFFFFU);
     for (uint32_t c = 2; c < f->total_clus + 2U; c++) {
-        uint32_t nxt = fat_next_clus(f, c);
         /* free clusters read as 0 */
         uint32_t raw;
         if (f->is_fat12) {
             raw = fat12_get(f, c);
         } else if (f->is_fat32) {
             uint32_t off = c * 4U;
-            if (blk_read(f->dev, f->fat_lba + (off >> 9), 1, g_fat_sec) != 0)
+            if (fat_cache_read(f->dev, f->fat_lba + (off >> 9)) != 0)
                 return 0;
-            raw = le32(g_fat_sec + (off & 511U)) & 0x0FFFFFFFU;
+            raw = le32(g_fat_cache + (off & 511U)) & 0x0FFFFFFFU;
         } else {
             uint32_t off = c * 2U;
-            if (blk_read(f->dev, f->fat_lba + (off >> 9), 1, g_fat_sec) != 0)
+            if (fat_cache_read(f->dev, f->fat_lba + (off >> 9)) != 0)
                 return 0;
-            raw = le16(g_fat_sec + (off & 511U));
+            raw = le16(g_fat_cache + (off & 511U));
         }
         if (raw == 0) {
             if (fat_set_entry(f, c, eoc) != 0)
@@ -1030,7 +1183,7 @@ static uint32_t fat_alloc_clus(fat_state_t *f)
             kmemset(g_dir_sec, 0, 512);
             for (uint8_t s = 0; s < f->sec_per_clus; s++)
                 blk_write(f->dev, lba + s, 1, g_dir_sec);
-            (void)nxt;
+            fat_fsinfo_update(f, -1);
             return c;
         }
     }
@@ -1039,36 +1192,86 @@ static uint32_t fat_alloc_clus(fat_state_t *f)
 
 static void fat_free_chain(fat_state_t *f, uint32_t clus)
 {
+    int32_t freed = 0;
     while (clus >= 2 && clus < 0x0FFFFFF8U) {
         uint32_t nxt = fat_next_clus(f, clus);
         fat_set_entry(f, clus, 0);
+        freed++;
         clus = nxt;
+    }
+    if (freed > 0)
+        fat_fsinfo_update(f, freed);
+}
+
+static int fat_sfn_valid_char(char c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+        return 1;
+    switch (c) {
+    case '$': case '%': case '\'': case '-': case '_': case '@':
+    case '~': case '`': case '!': case '(': case ')': case '{':
+    case '}': case '^': case '#': case '&':
+        return 1;
+    default:
+        return 0;
     }
 }
 
 static int name_to_83(const char *name, uint8_t out[11])
 {
+    const char *start = name;
+    const char *last_dot = NULL;
+    const char *p;
+    int o = 0;
+
     kmemset(out, ' ', 11);
-    int i = 0, o = 0;
-    while (name[i] && name[i] != '.' && o < 8) {
-        char c = name[i++];
+    if (!name || !name[0])
+        return -1;
+    if ((name[0] == '.' && name[1] == '\0') ||
+        (name[0] == '.' && name[1] == '.' && name[2] == '\0'))
+        return -1;
+
+    /* Skip leading dots and spaces so dotfiles (.bashrc, .crisp_user, .config)
+     * get a valid VFAT 8.3 short alias alongside their LFN entry. */
+    while (*start == '.' || *start == ' ')
+        start++;
+    if (!*start) {
+        out[0] = '_';
+        return 0;
+    }
+
+    for (p = start; *p; p++) {
+        if (*p == '.')
+            last_dot = p;
+    }
+
+    for (p = start; *p && p != last_dot && o < 8; p++) {
+        char c = *p;
+        if (c == '.' || c == ' ')
+            continue;
         if (c >= 'a' && c <= 'z')
             c = (char)(c - 'a' + 'A');
+        if (!fat_sfn_valid_char(c))
+            c = '_';
         out[o++] = (uint8_t)c;
     }
-    while (name[i] && name[i] != '.')
-        i++;
-    if (name[i] == '.') {
-        i++;
+    if (o == 0)
+        out[0] = '_';
+
+    if (last_dot && last_dot[1]) {
         o = 8;
-        while (name[i] && o < 11) {
-            char c = name[i++];
+        for (p = last_dot + 1; *p && o < 11; p++) {
+            char c = *p;
+            if (c == '.' || c == ' ')
+                continue;
             if (c >= 'a' && c <= 'z')
                 c = (char)(c - 'a' + 'A');
+            if (!fat_sfn_valid_char(c))
+                c = '_';
             out[o++] = (uint8_t)c;
         }
     }
-    return out[0] != ' ' ? 0 : -1;
+    return 0;
 }
 
 typedef struct {
@@ -1103,21 +1306,10 @@ static int fat_make_short(fat_state_t *f, uint32_t dir_clus, const char *name, u
     uint8_t base[11];
     if (name_to_83(name, base) != 0)
         return -1;
-    if (!fat_short_taken(f, dir_clus, base)) {
-        int plain = 1;
-        const char *p = name;
-        while (*p) {
-            char c = *p++;
-            if (c == ' ' || c == '+' || c == ',' || c == ';' || c == '=' || c == '[' || c == ']')
-                plain = 0;
-        }
-        if (plain && kstrlen(name) <= 12)
-            {
-                /* Keep the generated 8.3 alias even when the visible name needs LFN. */
-            }
+    /* Dotfiles always get a ~N alias so e.g. '.bashrc' never collides with 'bashrc'. */
+    if (name[0] != '.' && !fat_short_taken(f, dir_clus, base)) {
         kmemcpy(out, base, 11);
-        if (!fat_short_taken(f, dir_clus, out))
-            return 0;
+        return 0;
     }
     for (int n = 1; n < 100; n++) {
         char tmp[16];
@@ -1228,7 +1420,7 @@ static int fat_find_named(fat_state_t *f, uint32_t dir_clus, const char *name,
                     *lfn_n = nlf;
                 }
                 if (out_ent)
-                    entry_loc(e, lba, idx, out_ent);
+                    entry_loc(f, e, lba, idx, out_ent);
                 return 0;
             }
         }
@@ -1314,10 +1506,17 @@ static int fat_write_lfn_name(fat_state_t *f, const fat_slot_t *slots, int nlf,
                 }
             }
         } else {
+            uint16_t ddate, dtime;
+            unix_to_dos_dt(rtc_unix_time(), &ddate, &dtime);
             kmemcpy(e, sfn, 11);
             e[11] = attr;
+            put_le16(e + 14, dtime);
+            put_le16(e + 16, ddate);
+            put_le16(e + 18, ddate);
             if (f->is_fat32)
                 put_le16(e + 20, (uint16_t)(clus >> 16));
+            put_le16(e + 22, dtime);
+            put_le16(e + 24, ddate);
             put_le16(e + 26, (uint16_t)clus);
             put_le32(e + 28, 0);
         }
@@ -1339,15 +1538,23 @@ static int fat_delete_slots(fat_state_t *f, const fat_slot_t *slots, int n)
     return 0;
 }
 
-static int fat_update_entry(fat_state_t *f, const fat_icache_t *ic)
+static int fat_update_entry(fat_state_t *f, fat_icache_t *ic)
 {
     uint8_t *e;
+    uint32_t now;
+    uint16_t ddate, dtime;
 
     if (!ic->entry_lba)
         return 0;
     if (blk_read(f->dev, ic->entry_lba, 1, g_dir_sec) != 0)
         return -1;
     e = g_dir_sec + ic->entry_idx * 32;
+    now = rtc_unix_time();
+    unix_to_dos_dt(now, &ddate, &dtime);
+    ic->mtime = now;
+    put_le16(e + 18, ddate);
+    put_le16(e + 22, dtime);
+    put_le16(e + 24, ddate);
     put_le16(e + 26, (uint16_t)ic->first_clus);
     if (f->is_fat32)
         put_le16(e + 20, (uint16_t)(ic->first_clus >> 16));
@@ -1355,10 +1562,11 @@ static int fat_update_entry(fat_state_t *f, const fat_icache_t *ic)
     return blk_write(f->dev, ic->entry_lba, 1, g_dir_sec) != 0 ? -1 : 0;
 }
 
-static fat_icache_t *icache_at(const fat_slot_t *slot)
+static fat_icache_t *icache_at(fat_state_t *vol, const fat_slot_t *slot)
 {
     for (uint32_t i = 0; i < FAT_ICACHE_SIZE; i++) {
-        if (g_icache[i].used && g_icache[i].entry_lba == slot->lba &&
+        if (g_icache[i].used && g_icache[i].vol == vol &&
+            g_icache[i].entry_lba == slot->lba &&
             g_icache[i].entry_idx == slot->idx)
             return &g_icache[i];
     }
@@ -1514,7 +1722,7 @@ static int fat_create(vfs_mount_t *mnt, const char *rel, uint16_t mode, uint32_t
     if (fat_write_lfn_name(f, slots, nlf, leaf, sfn, attr, clus) != 0)
         return -1;
     if (out_ino) {
-        *out_ino = icache_put_at(clus, 0, attr == 0x10 ? (S_IFDIR | 0755U) : (S_IFREG | 0644U),
+        *out_ino = icache_put_at(f, clus, 0, attr == 0x10 ? (S_IFDIR | 0755U) : (S_IFREG | 0755U),
                                  attr == 0x10 ? 0U : slots[nlf].lba, (uint16_t)slots[nlf].idx);
         if (*out_ino == 0)
             return -1;
@@ -1535,7 +1743,7 @@ static int fat_unlink_name(fat_state_t *f, uint32_t dir_clus, const char *leaf, 
     if (fat_delete_slots(f, &short_slot, 1) != 0)
         return -1;
     if (free_data) {
-        fat_icache_t *ic = icache_at(&short_slot);
+        fat_icache_t *ic = icache_at(f, &short_slot);
         if (ic) {
             ic->entry_lba = 0;
             if (!ic->refs) {
@@ -1596,7 +1804,7 @@ static int fat_rename(vfs_mount_t *mnt, const char *old_rel, const char *new_rel
     put_le32(g_dir_sec + slots[nlf].idx * 32 + 28, ent.size);
     if (blk_write(f->dev, slots[nlf].lba, 1, g_dir_sec) != 0)
         return -1;
-    moved = icache_at(&old_slot);
+    moved = icache_at(f, &old_slot);
     if (moved) {
         moved->entry_lba = slots[nlf].lba;
         moved->entry_idx = (uint16_t)slots[nlf].idx;
@@ -1610,7 +1818,29 @@ static int fat_statfs(vfs_mount_t *mnt, vfs_statfs_t *out)
     kmemset(out, 0, sizeof(*out));
     kstrcpy(out->fs_name, f->is_fat32 ? "fat32" : (f->is_fat12 ? "fat12" : "fat16"));
     out->total_blocks = f->total_secs;
-    out->free_blocks = 0;
+    if (f->free_clus == 0xFFFFFFFFU) {
+        uint32_t fc = 0U;
+        for (uint32_t c = 2U; c < f->total_clus + 2U; c++) {
+            uint32_t raw;
+            if (f->is_fat12) {
+                raw = fat12_get(f, c);
+            } else if (f->is_fat32) {
+                uint32_t off = c * 4U;
+                if (fat_cache_read(f->dev, f->fat_lba + (off >> 9)) != 0)
+                    break;
+                raw = le32(g_fat_cache + (off & 511U)) & 0x0FFFFFFFU;
+            } else {
+                uint32_t off = c * 2U;
+                if (fat_cache_read(f->dev, f->fat_lba + (off >> 9)) != 0)
+                    break;
+                raw = le16(g_fat_cache + (off & 511U));
+            }
+            if (raw == 0U)
+                fc++;
+        }
+        f->free_clus = fc;
+    }
+    out->free_blocks = f->free_clus * (uint32_t)f->sec_per_clus;
     out->block_size = 512;
     return 0;
 }
@@ -1622,6 +1852,17 @@ static int fat_sync(vfs_mount_t *mnt)
     if (f && f->dev && f->dev->scsi_id == 0xFF)
         return floppy_sync();
     return 0;
+}
+
+static int fat_chmod(vfs_mount_t *mnt, const char *rel, uint16_t mode)
+{
+    vfs_stat_t st;
+    (void)mode;
+    if (!mnt || !rel)
+        return -1;
+    if (rel[0] == '\0')
+        return 0;
+    return fat_stat(mnt, rel, &st) == 0 ? 0 : -1;
 }
 
 const fs_ops_t fat_ops = {
@@ -1637,7 +1878,7 @@ const fs_ops_t fat_ops = {
     .unlink   = fat_unlink,
     .rename   = fat_rename,
     .rmdir    = fat_unlink,
-    .chmod    = NULL,
+    .chmod    = fat_chmod,
     .symlink  = NULL,
     .readlink = NULL,
     .statfs   = fat_statfs,

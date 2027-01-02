@@ -1058,8 +1058,13 @@ void desk_prefs_reload(int apply_theme)
         ui_win_invalidate(g_dock, 0);
     }
     if (g_panel > 0) {
-        panel_refresh();
-        ui_win_invalidate(g_panel, 0);
+        if (old.panel_corner != g_prefs.panel_corner) {
+            panel_close();
+            panel_open();
+        } else {
+            panel_refresh();
+            ui_win_invalidate(g_panel, 0);
+        }
     }
     saver_prefs_changed();
 }

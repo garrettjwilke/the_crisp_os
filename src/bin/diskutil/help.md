@@ -12,7 +12,7 @@
 `diskutil format fd0 hfs MacDisk`
 `diskutil format sd4 hfs+ Work`
 
-- The system disks `sd0` to `sd3` (HD00, HD10, HD20, HD30) are protected. They cannot be formatted, renamed, or overwritten with an image.
+- The system disks `sd4` to `sd6` (HD40, HD50, HD60) are protected. They cannot be formatted, renamed, or overwritten with an image.
 
 - Rename a mounted disk. Its `/media` path changes the next time it mounts:
 `diskutil rename fd0 Work`

@@ -77,11 +77,11 @@ void prefs_init(struct nugsurf_prefs *p)
     p->open_tabs_bg = 0;
     p->simple_render = 0;
 
-    p->inline_imgs = 1;
+    p->inline_imgs = 0;
     p->img_placeholders = 1;
     p->img_max_h = 260;
 
-    p->restore_tabs = 1;
+    p->restore_tabs = 0;
     p->save_tabs_on_quit = 0;
     p->session_save_all = 0;
     p->prompt_save_sess = 1;

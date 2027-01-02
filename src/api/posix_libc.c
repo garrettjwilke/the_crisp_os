@@ -423,11 +423,61 @@ int crisp_proc_list(sys_procinfo_t *out, int max)
     return sys_call2(SYS_PROCTAB, (uint32_t)(uintptr_t)out, (uint32_t)max);
 }
 
+static int spawn_or_shebang(const char *path, int argc, char **argv, int wait)
+{
+    int rc = crisp_spawn(path, argc, argv, wait);
+    if (rc >= 0)
+        return rc;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    char hdr[128];
+    ssize_t n = read(fd, hdr, sizeof(hdr) - 1);
+    close(fd);
+    if (n < 2 || hdr[0] != '#' || hdr[1] != '!')
+        return -1;
+    hdr[n] = '\0';
+
+    char *p = hdr + 2;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    char *eol = p;
+    while (*eol && *eol != '\n' && *eol != '\r')
+        eol++;
+    *eol = '\0';
+    if (!*p)
+        return -1;
+
+    char *interp = p;
+    char *opt = NULL;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (*p) {
+        *p++ = '\0';
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p)
+            opt = p;
+    }
+
+    char *sargv[34];
+    int sargc = 0;
+    sargv[sargc++] = interp;
+    if (opt)
+        sargv[sargc++] = opt;
+    sargv[sargc++] = (char *)path;
+    for (int i = 1; i < argc && sargc < 33; i++)
+        sargv[sargc++] = argv[i];
+    sargv[sargc] = NULL;
+    return crisp_spawn(interp, sargc, sargv, wait);
+}
+
 int crisp_spawnp(const char *file, int argc, char **argv, int wait)
 {
     if (!file || !file[0]) return -1;
     if (strchr(file, '/'))
-        return crisp_spawn(file, argc, argv, wait);
+        return spawn_or_shebang(file, argc, argv, wait);
 
     const char *path_env = getenv("PATH");
     if (!path_env) path_env = "/bin";
@@ -443,7 +493,7 @@ int crisp_spawnp(const char *file, int argc, char **argv, int wait)
             strcpy(full + dlen + 1, file);
             struct stat st;
             if (stat(full, &st) == 0 && S_ISREG(st.st_mode))
-                return crisp_spawn(full, argc, argv, wait);
+                return spawn_or_shebang(full, argc, argv, wait);
         }
         if (!sep) break;
         p = sep + 1;
@@ -849,27 +899,41 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
     size_t len = 0;
     size_t cursor = 0;
     int hist_idx = g_hist_count;
+    int ret = -1;
+    struct termios saved_t;
+    int have_t = (tcgetattr(STDIN_FILENO, &saved_t) == 0);
+    if (have_t && (saved_t.c_lflag & (ICANON | ISIG))) {
+        struct termios raw_t = saved_t;
+        raw_t.c_lflag &= ~(ICANON | ISIG);
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw_t);
+    }
     buf[0] = '\0';
 
     if (prompt)
         fputs(prompt, stdout);
     fputs("\x1b[?25h", stdout);
+    fflush(stdout);
 
     for (;;) {
         int c = getchar();
         if (c == EOF) {
             buf[len] = '\0';
-            return -1;
+            ret = -1;
+            break;
         }
         if (c == '\r' || c == '\n') {
             fputs("\x1b[?25l\n\x1b[?25h", stdout);
+            fflush(stdout);
             buf[len] = '\0';
-            return (int)len;
+            ret = (int)len;
+            break;
         }
-        if (c == 0x03) { /* Ctrl-C */
+        if (c == 0x03) { /* Ctrl-C: cancel current line and return empty */
             fputs("\x1b[?25l^C\n\x1b[?25h", stdout);
+            fflush(stdout);
             buf[0] = '\0';
-            return -1;
+            ret = 0;
+            break;
         }
         if (c == 0x01) { /* Ctrl-A: start of line */
             cursor = 0;
@@ -917,8 +981,10 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
         } else if (c == 0x04) { /* Ctrl-D: forward delete (or EOF on empty line) */
             if (len == 0) {
                 fputs("\x1b[?25l\n\x1b[?25h", stdout);
+                fflush(stdout);
                 buf[0] = '\0';
-                return -1;
+                ret = -1;
+                break;
             }
             if (cursor < len) {
                 memmove(buf + cursor, buf + cursor + 1, len - cursor);
@@ -1005,4 +1071,7 @@ int crisp_readline(const char *prompt, char *buf, size_t cap, crisp_char_filter_
             }
         }
     }
+    if (have_t && (saved_t.c_lflag & (ICANON | ISIG)))
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved_t);
+    return ret;
 }

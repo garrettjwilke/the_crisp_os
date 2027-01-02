@@ -175,7 +175,7 @@ int crisp_setup_create_home(const char *user, int start_desktop)
     setup_write_file(p,
         "Welcome to your home directory on the crisp OS!\n"
         "\n"
-        "This disk (HD20_the_crisp_home.hda) is separate from the OS,\n"
+        "This disk (HD50_the_crisp_home.hda) is separate from the OS,\n"
         "so you can rebuild the OS anytime without losing your files.\n"
         "\n"
         "XDG folders created for you:\n"

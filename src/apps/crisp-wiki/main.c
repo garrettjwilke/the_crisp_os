@@ -1617,7 +1617,7 @@ int main(int argc, char **argv)
 	wiki_article_init(&g_art);
 	try_open_corpus();
 	if (!g_pack_ok)
-		ui_alert(WIKI_TITLE, "No corpus at /wiki.\nAttach HD30_nugwiki.hda on SCSI ID 3.");
+		ui_alert(WIKI_TITLE, "No corpus at /wiki.\nAttach HD40_nugwiki.hda on SCSI ID 4.");
 
 	memset(&g_query, 0, sizeof(g_query));
 	g_query.buf = g_query_buf;

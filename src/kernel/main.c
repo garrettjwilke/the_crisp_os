@@ -372,6 +372,7 @@ void kmain(void)
     floppy_init();
     net_init();
     boot_splash_step(60, "Mounting root filesystem...");
+    kbd_late_probe();
     vfs_init();
 
     if (vfs_mount("root", "/", "crispfs") == 0)
