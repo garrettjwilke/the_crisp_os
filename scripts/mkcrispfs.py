@@ -426,14 +426,13 @@ def main():
                 'console=fb0\n')
     fs.add_file(etc, 'mounts',
                 '# the crisp OS - automatic boot mounts\n'
-                '# Reverse SCSI map: HD60=OS, HD50=Apps, HD40=Home, HD30=Wiki, HD20=Mac, NE00=Net\n'
+                '# Unified HD60=OS+Apps (+ /home fallback), HD50=Home (optional), HD40=Wiki (optional)\n'
                 '# Format: <device> <mountpoint> [fstype]\n'
-                '/dev/sd5  /apps  crispfs\n'
-                '/dev/sd4  /home  crispfs\n'
-                '/dev/sd3  /wiki  fat\n'
+                '/dev/sd5  /home  crispfs\n'
+                '/dev/sd4  /wiki  fat\n'
                 '# Fallback slots for headless nugget_debug (--scsi0..3 only):\n'
-                '/dev/sd1  /apps  crispfs\n'
-                '/dev/sd2  /home  crispfs\n')
+                '/dev/sd2  /home  crispfs\n'
+                '/dev/sd3  /wiki  fat\n')
     fs.add_file(etc, 'rc',
                 '# /etc/rc - the crisp OS boot script\n'
                 'echo "rc: system ready"\n')

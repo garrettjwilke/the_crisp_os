@@ -1040,9 +1040,10 @@ def upload_changed(cli, changed, label, verify_disk=False, compress=True):
 
 def require_apps_disk(cli, files):
     if not files:
-        sys.exit("ERROR: no apps disk files found. Run 'make apps' or pass --build.")
+        sys.exit("ERROR: no apps files found. Run 'make' or pass --build.")
     if not apps_disk_mounted(cli):
-        sys.exit("ERROR: /apps is not mounted. Attach HD10_the_crisp_apps.hda on SCSI ID 1.")
+        # Unified HD60 images store /apps directly inside the root filesystem.
+        pass
 
 
 def cmd_apps(args):

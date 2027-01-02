@@ -92,7 +92,7 @@ static const vfs_mount_t *dev_mount(const blk_dev_t *dev)
     return NULL;
 }
 
-/* The system disks (HD60, HD50, HD40, HD30) and anything mounted at a
+/* The system disks (HD60, HD50, HD40) and anything mounted at a
  * system path are never formatted, overwritten, or renamed. */
 static int dev_is_protected(blk_dev_t *dev)
 {
@@ -103,7 +103,7 @@ static int dev_is_protected(blk_dev_t *dev)
     m = dev_mount(dev);
     if (m && path_is_system(m->path))
         return 1;
-    return !dev->image && floppy_index(dev) < 0 && dev->scsi_id >= 3;
+    return !dev->image && floppy_index(dev) < 0 && dev->scsi_id >= 4;
 }
 
 static int dev_is_container(const blk_dev_t *dev)

@@ -117,7 +117,7 @@ static bool init_home_and_xdg(void)
             env_set("PATH", "/bin020:/bin:/apps/bin020:/apps/bin:/usr/bin:/mnt/bin");
         else
             env_set("PATH", "/bin:/apps/bin:/usr/bin:/mnt/bin");
-        kputs("home:   NOT MOUNTED (attach HD40_the_crisp_home.hda on SCSI ID 4)\n");
+        kputs("home:   NOT MOUNTED (attach HD50_the_crisp_home.hda on SCSI ID 5)\n");
         return false;
     }
 
@@ -161,7 +161,8 @@ static bool init_home_and_xdg(void)
 
     if (vfs_chdir(home) != 0)
         vfs_chdir("/home");
-    kprintf("home:   user '%s' -> %s (XDG ready)\n", user, home);
+    kprintf("home:   user '%s' -> %s (%s)\n", user, home,
+            vfs_is_mounted("/home") ? "HD50 dedicated" : "unified rootfs");
     return false;
 }
 

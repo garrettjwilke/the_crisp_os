@@ -23,7 +23,7 @@
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD60_the_crisp_os_DEBUG.hda"
+          "media": "../build/the_crisp_os_DEBUG.hda"
         }
       }
     },
@@ -33,7 +33,7 @@
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD50_the_crisp_apps_DEBUG.hda"
+          "media": "../build/HD50_the_crisp_home.hda"
         }
       }
     },
@@ -43,17 +43,7 @@
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD40_the_crisp_home.hda"
-        }
-      }
-    },
-    {
-      "bus": "SCSI",
-      "slot": "3",
-      "model": "ScsiHardDisk",
-      "function": {
-        "HardDisk": {
-          "media": "../build/HD30_nugwiki.hda"
+          "media": "../build/HD40_nugwiki.hda"
         }
       }
     },

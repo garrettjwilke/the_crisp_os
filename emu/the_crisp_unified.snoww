@@ -23,7 +23,7 @@
       "model": "ScsiHardDisk",
       "function": {
         "HardDisk": {
-          "media": "../build/HD60_the_crisp_os_unified.hda"
+          "media": "../build/HD60_the_crisp_os.hda"
         }
       }
     },
